@@ -1405,7 +1405,8 @@ class Desk:
         country = values.get("Country")
         text = pack.build(self.s, self.deps.config(), values, specific_details(body),
                           self.today(), answers.pack_lines(self.state, country),
-                          salary=answers.saved_salary(self.state, country))
+                          salary=answers.saved_salary(self.state, country),
+                          interviews=answers.saved_interviews(self.state, country))
         letter = self.cover_letter(job_id, values, body, resume_pdf)
         if self.deps.write:
             try:

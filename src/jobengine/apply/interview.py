@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from jobengine.apply import facts as facts_mod
+from jobengine.apply.phrase import as_phrase
 
 log = logging.getLogger("jobengine.apply")
 
@@ -140,8 +141,9 @@ def their_words(detail: str) -> str:
 
 def thanks_text(template: str, *, first: str | None, company: str, role: str,
                 detail: str | None, name: str) -> str:
-    detail_line = (f"I especially enjoyed hearing about {their_words(detail)}. "
-                   if detail else "")
+    phrase = as_phrase(detail)  # F25-02: "hearing about simplify your ..." read wrong
+    detail_line = (f"I especially enjoyed hearing about {their_words(phrase)}. "
+                   if phrase else "")
     body = template.replace("\\n", "\n").format(
         greeting=f"Hi {first}," if first else "Hello,", company=company, role=role or "open",
         detail=detail_line, name=name)
