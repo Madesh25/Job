@@ -4,6 +4,7 @@ project_id = "job-search-engine-509510"
 region     = "europe-west1"
 
 # Optional secrets that already have a value (secrets.tf optional_secret_readers).
+# Add "vertex-api-key" once it has a value (Gemini on Vertex AI for Cloud Run).
 optional_secrets = ["jooble-api-key", "github-token"]
 
 # false until go-live: every Cloud Scheduler job stays paused.

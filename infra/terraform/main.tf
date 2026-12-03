@@ -10,6 +10,7 @@ locals {
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "sts.googleapis.com", # GitHub's token is exchanged here (Workload Identity Federation)
+    "aiplatform.googleapis.com", # Gemini on Vertex AI (on since 28 Oct)
   ]
 }
 

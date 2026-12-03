@@ -89,7 +89,12 @@ Setup (done 28 Oct in project job-search-engine-509510):
 2. A service account `job-engine-ai` with only the role Vertex AI User (`roles/aiplatform.user`).
    Not the runner account: that one can read the bot's secrets.
 3. An API key bound to that service account, restricted to the Agent Platform API, in `.env`
-   as `VERTEX_API_KEY` (never in a chat). For Cloud Run later: secret `vertex-api-key`.
+   as `VERTEX_API_KEY` (never in a chat).
+4. Cloud Run: the same key as the secret `vertex-api-key` (`gcloud secrets create vertex-api-key
+   --data-file=-`, typed by you), listed in `optional_secrets` of `infra/terraform/terraform.tfvars`
+   so the runtime accounts may read it. The next deploy logs "Mounting optional secret
+   vertex-api-key" (dev and prod). Without it Cloud Run has no Gemini and every `gemini-...`
+   stage falls back to Claude Haiku.
 
 `/health` shows "Google AI: ..., Vertex AI, paid by your Google Cloud credit: OK" after one
 tiny call, or why Google refused it. When the credit ends, Google charges nothing unless

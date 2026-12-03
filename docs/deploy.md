@@ -137,6 +137,7 @@ or `gcloud secrets versions add NAME --data-file=-` for a new value). Names are 
 | `LUSHA_API_KEY` (optional) | not mounted | `lusha-api-key` |
 | `GEMINI_API_KEY` (optional, docs/ai-models.md) | not mounted | `gemini-api-key` |
 | `DEEPSEEK_API_KEY` (optional, docs/ai-models.md) | not mounted | `deepseek-api-key` |
+| `VERTEX_API_KEY` (optional, Gemini on Vertex AI, docs/ai-models.md) | `vertex-api-key` | `vertex-api-key` |
 
 Optional secrets are mounted only when they exist: the deploy checks each name and logs
 "Mounting optional secret ..." or "... not found: skipped". Create one, give the runtime
@@ -154,7 +155,7 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
       ```bash
       for s in notion-token-dev telegram-token-dev telegram-chat-id telegram-webhook-secret-dev \
                anthropic-key-dev gmail-m02-token adzuna-app-id adzuna-app-key \
-               jooble-api-key github-token; do
+               jooble-api-key github-token vertex-api-key; do
         gcloud secrets add-iam-policy-binding $s --project $PROJECT \
           --member serviceAccount:job-engine-dev-runner@$PROJECT.iam.gserviceaccount.com \
           --role roles/secretmanager.secretAccessor
@@ -165,7 +166,8 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
       `telegram-webhook-secret-prod`, `anthropic-key-prod`, `gmail-m02-token`,
       `gmail-main-token`, `adzuna-*`, `apollo-api-key`, `hunter-api-key`, `snov-client-*`,
       and the optional ones you created: `jooble-api-key`, `github-token`,
-      `prospeo-api-key`, `tomba-api-*`, `lusha-api-key`). An optional secret the runtime
+      `prospeo-api-key`, `tomba-api-*`, `lusha-api-key`, `gemini-api-key`,
+      `deepseek-api-key`, `vertex-api-key`). An optional secret the runtime
       account cannot read makes the deploy fail, so grant access before the next deploy.
       The dev account must not be able to read any prod secret.
 - [ ] After go-live, delete the old refresh-token-only secrets.
