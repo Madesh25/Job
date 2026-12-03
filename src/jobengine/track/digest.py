@@ -44,7 +44,7 @@ def run_weekly_digest(deps: TrackDeps, now: datetime, main_title: str | None = N
     lines.append(f"Unsent drafts: {drafts} cold mails, {followup_drafts} follow-ups")
     due = commands.followups_due(contacts, today, commands.followup_days(deps, config), 0)
     lines.append(f"Follow-ups due: {len(due)}")
-    lines.append(commands.strategy_line(config, today))
+    lines.append(commands.strategy_line(config, today, deps.state, deps.s))
     lines.append(costs.month_line(deps.state, today))
     agency_line = agencies.digest_line(agencies.load(deps.s), deps.state, today)
     if agency_line:  # feature 7

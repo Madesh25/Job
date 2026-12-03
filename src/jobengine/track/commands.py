@@ -133,8 +133,12 @@ def sources_text(deps: TrackDeps) -> str:
     return "\n".join(lines)
 
 
-def strategy_line(config: ConfigStore, today: date) -> str:
-    updated = config.get_date_prefix("last_strategy_update")
+def strategy_line(config: ConfigStore, today: date, state: Any = None, s: Any = None) -> str:
+    """The digest's gate line. It reads the date the /fetch gate itself uses (F25-01, 3 Dec):
+    outside prod a newer /update stamp in bot_state wins, as in /rules; prod reads Config."""
+    from jobengine.sweep.gate import last_update
+
+    updated = last_update(config, state, s)
     days = config.get_int("strategy_refresh_days")
     if updated is None or days is None:
         return "Strategy gate: /fetch is blocked (Config last_strategy_update missing)."
