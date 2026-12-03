@@ -304,6 +304,10 @@ contacts:
   # job's "Contacts to find" column (you may change it before Approve). With connections at
   # the company: 1 email (the recruiter, else a hiring manager) and referral asks to them.
   # Notion Config contacts.find.apply_high / apply_low / with_connections win over these.
+  # 3 Dec: contact finders left out of every look-up and of /credits. Your decision is in
+  # Notion Config contacts.providers_off = snov (Snov's free plan answers HTTP 403
+  # "FreePlan" to every API call); "none" there turns all on. Config wins over this list.
+  providers_off: []
   find:
     on: true        # false (or Config contacts.find.on = false): contacts.per_job for all
     apply_high: 3   # recruiter, hiring manager, team lead

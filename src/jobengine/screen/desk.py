@@ -2597,10 +2597,12 @@ class Desk:
             # 22 Oct: the counters above are the bot's own count (only simulated on the PC);
             # the providers' own numbers are the truth.
             from jobengine.contacts import balance
+            from jobengine.contacts.finder import providers_off
             from jobengine.contacts.providers.base import real_request
 
             lines += ["", "Real credits left (asked from each provider now, free):",
-                      *balance.lines(self.s, lambda name: real_request(self.s))]
+                      *balance.lines(self.s, lambda name: real_request(self.s),
+                                     providers_off(self.s, config))]
         return [Reply("\n".join(lines))]
 
     def domain_answer(self, replied_to: str, text: str) -> list[Reply] | None:
