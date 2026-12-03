@@ -30,7 +30,7 @@ from jobengine.mail import sender as mail_sender
 from jobengine.mail import timing as mail_timing
 from jobengine.mail.drafter import MailDeps
 from jobengine.notion_repo import FakeJobsRepo, JobsRepo, select_filter
-from jobengine.reference import Reference
+from jobengine.reference import GENERAL_WORDS, Reference
 from jobengine.resume import builder as resume_builder
 from jobengine.resume.builder import BuildOutcome, ResumeDeps
 from jobengine.safety import contact_lookups, paid_api_allowed
@@ -46,7 +46,7 @@ from jobengine.screen import (
     waiting,
 )
 from jobengine.screen.jd_capture import Capture, Captures
-from jobengine.screen.models import JobRow, ScreenSummary, split_gaps
+from jobengine.screen.models import JobRow, ScreenSummary, clean_gap, split_gaps
 from jobengine.screen.runner import (
     SECTION_PREFIX,
     ScreenDeps,
@@ -283,8 +283,19 @@ def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = Non
     return f"Why: {text}"
 
 
+def owned_gap(ref: Any, gap: str) -> bool:
+    """True when Skills Inventory or Term Map backs the gap, also without its trailing
+    general words ("Azure Cloud" is your Azure)."""
+    if ref.lookup(gap) is not None:
+        return True
+    words = gap.split()
+    while len(words) > 1 and words[-1].casefold() in GENERAL_WORDS:
+        words.pop()
+    return len(words) < len(gap.split()) and ref.lookup(" ".join(words)) is not None
+
+
 def gaps_line(row: JobRow) -> str:
-    gaps = split_gaps(row.gaps)
+    gaps = [g for g in (clean_gap(x) for x in split_gaps(row.gaps)) if g]
     if not gaps:
         return "Gaps: none"
     more = f" and {len(gaps) - TOP_GAPS} more" if len(gaps) > TOP_GAPS else ""
@@ -1115,8 +1126,9 @@ class Desk:
     def _pick_gaps(self, values: dict[str, Any]) -> list[str]:
         """The job's gaps that are skill names (not sentences) and not yours yet."""
         ref = self.reference()
-        return [g for g in split_gaps(values.get("Gaps"))
-                if len(g.split()) <= MAX_SKILL_WORDS and ref.lookup(g) is None][:MAX_PICK]
+        gaps = [g for g in (clean_gap(x) for x in split_gaps(values.get("Gaps"))) if g]
+        return [g for g in gaps
+                if len(g.split()) <= MAX_SKILL_WORDS and not owned_gap(ref, g)][:MAX_PICK]
 
     def _picker(self, pick: dict[str, Any], edit: bool) -> Reply:
         job = short_id(str(pick["job"]))
@@ -2793,12 +2805,15 @@ class Desk:
         owned: dict[str, str] = {}  # gaps of old screenings you have now (casefold -> name)
         for _pid, values in self.repo.query_rows():
             gaps = []
-            for g in split_gaps(values.get("Gaps")):
-                if g.casefold() in NO_GAP:
+            for raw in split_gaps(values.get("Gaps")):
+                if raw.casefold() in NO_GAP:
                     continue
+                g = clean_gap(raw)  # F25-03: "Strong experience with Azure Cloud" -> Azure Cloud
+                if g is None:
+                    continue  # a field or a sentence, not a skill
                 # 3 Dec (Phase 24): Microsoft Azure, CloudFormation and GitLab were ranked
                 # (and AZ-104 planned on them) although Skills Inventory backs them now.
-                if ref.lookup(g) is not None:
+                if owned_gap(ref, g):
                     owned.setdefault(g.casefold(), g)
                     continue
                 gaps.append(g)
