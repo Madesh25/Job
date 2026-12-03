@@ -313,6 +313,8 @@ def test_optional_secrets_are_mounted_only_when_they_exist():
     assert "JOOBLE_API_KEY=jooble-api-key" in dev
     for prod_only in ("prospeo", "tomba", "lusha"):
         assert prod_only not in dev, prod_only
+    # Gemini on Vertex AI (3 Dec): without the key Cloud Run has no Gemini at all.
+    assert "VERTEX_API_KEY=vertex-api-key" in prod and "VERTEX_API_KEY=vertex-api-key" in dev
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("JOOBLE_API_KEY=", "GITHUB_TOKEN=", "LUSHA_API_KEY=", "PROSPEO_API_KEY="):
         assert key in example, key

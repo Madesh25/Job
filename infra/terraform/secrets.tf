@@ -3,6 +3,10 @@
 # ever sits in this code or in Terraform's state.
 #
 # The dev runtime account never reads a prod secret.
+#
+# vertex-api-key (Gemini on Vertex AI, llm.py and docs/ai-models.md) is the API key of the
+# job-engine-ai account, which has only Vertex AI User and reads no secret. Dev may read it
+# too: dev calls Gemini only if config/dev.yaml stops forcing Claude Haiku.
 
 locals {
   # name -> the runtime accounts that read it ("dev", "prod")
@@ -37,6 +41,7 @@ locals {
     "lusha-api-key"        = ["prod"]
     "gemini-api-key"       = ["prod"]
     "deepseek-api-key"     = ["prod"]
+    "vertex-api-key"       = ["dev", "prod"]
     "apollo-api-key-2"     = ["prod"]
     "hunter-api-key-2"     = ["prod"]
     "snov-client-id-2"     = ["prod"]
