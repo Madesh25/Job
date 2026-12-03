@@ -587,9 +587,12 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
                 f"Nothing was found for {company} ({domain}) on {nothing_on:%d %b}: the paid "
                 f"look-ups are skipped until {date.fromordinal(again):%d %b} so no credits are "
                 "spent again. Another domain (answer the domain question) searches again.")
+        off = providers_off(deps.s, config)
         for name, provider in WATERFALL:
             if not open_slots() or nothing_on is not None:
                 break
+            if name in off:
+                continue  # 3 Dec: switched off (Snov's free plan has no API)
             if deps.s.app_env == "prod" and not paid_api_allowed(name, deps.s):
                 result.notes.append(f"{name}: paid calls are off (DRY_RUN), skipped")
                 continue
@@ -706,6 +709,19 @@ def _provider_step(deps: ContactDeps, book: CreditBook, name: str, provider: Any
 
 # Bot State key + account: a provider that refused for the month (ProviderResult.month_off).
 OFF_KEY = "contacts.off:"
+OFF_SWITCH = "contacts.providers_off"  # Notion Config: "snov" or "snov, tomba"; "none": all on
+
+
+def providers_off(s: Settings, config: ConfigStore | None) -> set[str]:
+    """The contact finders switched off: Notion Config contacts.providers_off, else
+    base.yaml contacts.providers_off (3 Dec, your decision: Snov, whose free plan answers
+    HTTP 403 "FreePlan" to every API call)."""
+    value = config.get(OFF_SWITCH) if config is not None else None
+    if value is None:
+        value = (s.contacts or {}).get("providers_off") or []
+    names = value.split(",") if isinstance(value, str) else list(value)
+    off = {str(n).strip().lower() for n in names if str(n).strip()}
+    return set() if off <= {"none"} else off - {"none"}
 
 BUSY_CHECK = "prospeo: busy (HTTP 429), the location check stopped"
 MAX_CONFIRM = 3  # Prospeo look-ups per job for people another site found without a location

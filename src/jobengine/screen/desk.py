@@ -1868,7 +1868,7 @@ class Desk:
         """The contact providers that can be asked now: a key set (first or second
         account) and not refused for this month (Snov's free plan, Phase 12 P12-11). None
         when look-ups answer from test files (every provider counts there)."""
-        from jobengine.contacts.finder import OFF_KEY
+        from jobengine.contacts.finder import OFF_KEY, providers_off
 
         s = self.s
         if not paid_api_allowed("hunter", s):
@@ -1881,8 +1881,10 @@ class Desk:
                 "tomba": (s.tomba_api_key and s.tomba_api_secret)
                 or (s.tomba_api_key_2 and s.tomba_api_secret_2)}
         month = self.today().strftime("%Y-%m")
+        off = providers_off(s, self.deps.config())  # 3 Dec: switched off by you (Snov)
         return {p for p, key in keys.items()
-                if key and (self.state.get(OFF_KEY + p) or {}).get("month") != month}
+                if key and p not in off
+                and (self.state.get(OFF_KEY + p) or {}).get("month") != month}
 
     def outreach_command(self) -> list[Reply]:
         if self.contacts is None:
@@ -2597,10 +2599,12 @@ class Desk:
             # 22 Oct: the counters above are the bot's own count (only simulated on the PC);
             # the providers' own numbers are the truth.
             from jobengine.contacts import balance
+            from jobengine.contacts.finder import providers_off
             from jobengine.contacts.providers.base import real_request
 
             lines += ["", "Real credits left (asked from each provider now, free):",
-                      *balance.lines(self.s, lambda name: real_request(self.s))]
+                      *balance.lines(self.s, lambda name: real_request(self.s),
+                                     providers_off(self.s, config))]
         return [Reply("\n".join(lines))]
 
     def domain_answer(self, replied_to: str, text: str) -> list[Reply] | None:

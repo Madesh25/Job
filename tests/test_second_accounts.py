@@ -173,3 +173,19 @@ def test_only_a_second_account_is_used_on_its_own():
     result = find_contacts(d, PL)
     assert "tomba_2" in d.calls and "tomba" not in d.calls
     assert "Tomba-2 1/25" in result.message
+
+
+def test_a_finder_switched_off_is_not_asked_for_its_credits():
+    """3 Dec: /credits asked Snov every time and printed its whole 403 "FreePlan" answer."""
+    from jobengine.contacts import balance
+
+    s = load_settings("local", {"SNOV_CLIENT_ID": "id", "SNOV_CLIENT_SECRET": "secret"})
+    asked = []
+
+    def request_for(name):
+        asked.append(name)
+        return lambda *a, **k: {"data": {"email": "x"}}
+
+    text = balance.lines(s, request_for, {"snov"})
+    assert "Snov: off (contacts.providers_off), not asked" in text
+    assert "snov" not in asked

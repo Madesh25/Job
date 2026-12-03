@@ -111,13 +111,17 @@ CHECKS: dict[str, tuple[str, Callable[[Settings], Any], Callable[[Settings, Requ
 }
 
 
-def lines(s: Settings, request_for: Callable[[str], Request]) -> list[str]:
+def lines(s: Settings, request_for: Callable[[str], Request],
+          off: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """One line per account with a key (second accounts too, 23 Oct): what the provider
-    itself says is left."""
+    itself says is left. A provider in `off` (contacts.providers_off) is not asked."""
     from jobengine.contacts.finder import accounts
 
     out = []
     for name, (label, has_key, check) in CHECKS.items():
+        if name in off:
+            out.append(f"{label}: off (contacts.providers_off), not asked")
+            continue
         for account, settings in accounts(name, s):
             if not has_key(settings):
                 continue  # 23 Oct: a second account is asked even without a first key

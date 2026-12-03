@@ -320,3 +320,25 @@ def test_after_a_429_the_provider_is_not_called_again_in_the_look_up():
     assert looked_up.busy == {"prospeo"}
     assert looked_up.request("hunter")("GET", "https://api.hunter.io/v2/x") == {"ok": True}
     assert _breaker(d).busy == set()  # the next look-up tries Prospeo again
+
+
+def test_a_finder_switched_off_is_never_asked():
+    """3 Dec (your decision): Snov's free plan has no API, so Notion Config
+    contacts.providers_off = snov leaves it out of every look-up; "none" turns all on."""
+    from jobengine.config_store import ConfigStore
+    from jobengine.contacts.finder import providers_off
+
+    d = make()
+    base = d.config()
+    d.config = lambda: ConfigStore.from_values({**base.all(), "contacts.providers_off": "snov"})
+    find_contacts(d, PL)
+    assert "snov" not in d.calls and d.calls  # the others still searched
+    s = d.s
+    assert providers_off(s, ConfigStore.from_values({})) == set()
+    assert providers_off(s, ConfigStore.from_values(
+        {"contacts.providers_off": "Snov, tomba"})) == {"snov", "tomba"}
+    assert providers_off(s, ConfigStore.from_values({"contacts.providers_off": "none"})) == set()
+    yaml_off = s.model_copy(update={"contacts": {**s.contacts, "providers_off": ["snov"]}})
+    assert providers_off(yaml_off, ConfigStore.from_values({})) == {"snov"}
+    assert providers_off(yaml_off, ConfigStore.from_values(
+        {"contacts.providers_off": "none"})) == set()  # Config wins
