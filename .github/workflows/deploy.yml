@@ -130,5 +130,7 @@ jobs:
         run: |
           URL="$(gcloud run services describe "${SERVICE}" --project "${PROJECT}" \
             --region "${REGION}" --format='value(status.url)')"
-          test "$(curl -fsS "${URL}/healthz")" = "ok"
+          # /health, not /healthz: Cloud Run reserves paths ending in z and answers them
+          # with its own 404 page before the request reaches the app.
+          test "$(curl -fsS "${URL}/health")" = "ok"
           echo "Deployed ${SERVICE} ${SHA} at ${URL}"
