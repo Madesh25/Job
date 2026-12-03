@@ -3669,6 +3669,11 @@ class Desk:
         now = daily_report.local(self.tracking_now(), config)
         if not board_watch.due(self.s, config, self.state, now):
             return []
+        if self.notify is not None:  # 3 Dec: commands wait behind it, as for the link check
+            self.notify(Reply(f"\U0001F50E Weekly job board check started: "
+                              f"{len(self.reference().companies)} Target Companies to look "
+                              "at, this takes a few minutes. Commands you send now are "
+                              "answered as soon as it ends."))
         with tempfile.TemporaryDirectory() as folder:  # the saved pages are not needed here
             checks = self.board_reader(now.date(), Path(folder))
         week = board_watch.record(self.state, now.date(), checks)
@@ -3713,6 +3718,13 @@ class Desk:
             lambda name: bool(agency_by_name(name, config)))
         if not picked:
             return []
+        if self.notify is not None:
+            # 3 Dec (Phase 24): on the PC it ran silently on a Thursday catch-up and every
+            # command waited minutes behind it; it says so first, like the link check.
+            self.notify(Reply(f"\U0001F6C2 New companies check started: {len(picked)} "
+                              "companies from the visa sponsor lists to look at, this takes "
+                              "a few minutes. Commands you send now are answered as soon "
+                              "as it ends."))
         fits = sponsors.place_check(self.s, config)
         found = []
         for candidate in picked:

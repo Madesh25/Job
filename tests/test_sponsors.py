@@ -174,6 +174,33 @@ def test_the_bot_suggests_them_on_saturday():
     assert set(sponsors.checked(d.state, TODAY)) == {"cloudy software", "dune data"}
 
 
+def test_the_check_says_please_wait_first():
+    """3 Dec (Phase 24): a Thursday catch-up ran silently and every command waited minutes
+    behind it, so it says so before it starts, like the weekly link check."""
+    d = fake_desk(settings(), FAKE_TODAY, now=Clock())
+    d._track_now = saturday
+    d.permits = lambda: PermitList({"Cloudy Software Ltd": 120})
+    d.ind_names = lambda config: ["Dune Data Nederland B.V."]
+    d.sponsor_reader = lambda candidate, today, fits: sponsors.Checked(candidate)
+    told = []
+    d.notify = told.append
+    assert d.sponsor_tick() == []
+    assert [r.text for r in told] == [
+        "🛂 New companies check started: 2 companies from the visa sponsor lists to look at, "
+        "this takes a few minutes. Commands you send now are answered as soon as it ends."]
+
+
+def test_no_notice_when_there_is_nothing_to_check():
+    d = fake_desk(settings(), FAKE_TODAY, now=Clock())
+    d._track_now = saturday
+    d.permits = lambda: None
+    d.ind_names = lambda config: []
+    told = []
+    d.notify = told.append
+    assert d.sponsor_tick() == []
+    assert told == []
+
+
 def test_nothing_found_sends_nothing():
     d = fake_desk(settings(), FAKE_TODAY, now=Clock())
     d._track_now = saturday
