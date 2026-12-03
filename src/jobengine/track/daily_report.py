@@ -194,8 +194,9 @@ def text(entry: Mapping[str, Any], day: date, *, month_cost: str, credits: str,
     # S1 (23 Nov): the day in one line first; the details follow.
     lines = [f"📊 Daily report, {day:%a %d %b}", scorecard.line(entry), *warned]
     if not entry.get("sweeps") and not any(_n(entry, f"screened.{v}") for v in VERDICTS):
-        lines.append("Nothing ran today: 0 new jobs, 0 screened. If the schedule is on, "
-                     "something stopped it: check /health and send Claude Code the bot log.")
+        lines.append("No /fetch or /screen today: 0 new jobs, 0 screened. If the schedule is "
+                     "on, something stopped it: check /health and send Claude Code the bot "
+                     "log.")  # F25-06: other commands may have run
     if not short:
         lines += [fetch_line(entry), screen_line(entry), resume_line(entry),
                   outreach_line(entry),

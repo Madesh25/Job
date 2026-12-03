@@ -28,6 +28,7 @@ import base64
 import hashlib
 import html
 import json
+import logging
 import secrets
 import threading
 from collections.abc import Callable, Mapping
@@ -41,6 +42,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from jobengine import http
 from jobengine.gmail_client import SENDER_SCOPES, refresh_error
 from jobengine.settings import GMAIL_TOKEN_DIR, Settings
+
+log = logging.getLogger("jobengine.gmail")
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -282,7 +285,7 @@ def status(s: Settings, config: Any, today: date, folder: Path = GMAIL_TOKEN_DIR
            check: Callable[[str | None], str | None] = refresh_error) -> str:
     """/gmailtoken: each token, whether Google accepts it now and when it stops working."""
     if s.app_env != "local":
-        return NOT_LOCAL
+        return cloud_status(s, check)
     days = token_days(config)
     lines = ["Gmail tokens:"]
     for account in ACCOUNTS:
@@ -304,6 +307,45 @@ def status(s: Settings, config: Any, today: date, folder: Path = GMAIL_TOKEN_DIR
     if days > 0:
         lines[-1] += (" Once the Google app is published (In production) tokens stop "
                       "expiring: then set Config gmail.token_days = 0 to end the reminders.")
+    return "\n".join(lines)
+
+
+def failing_tokens(s: Settings,
+                   check: Callable[[str | None], str | None] = refresh_error) -> list[str]:
+    """The accounts whose token is set but Google refuses it now (the daily report)."""
+    out = []
+    for account in ACCOUNTS:
+        token = current_token(s, account)
+        if not token:
+            continue
+        try:
+            if check(token) is not None:
+                out.append(account)
+        except Exception:  # a check that fails is not a token problem
+            log.info("Gmail token %s not checked", account, exc_info=True)
+    return out
+
+
+# The Secret Manager secret of each account's token on Cloud Run (docs/deploy.md B2).
+SECRETS = {"m02": "gmail-m02-token", "mm": "gmail-mm-token"}
+
+
+def cloud_status(s: Settings, check: Callable[[str | None], str | None] = refresh_error) -> str:
+    """/gmailtoken on Cloud Run (F25-06, 3 Dec): it only said the tokens are in Secret
+    Manager. Now each token's state, and how to replace one (a sign-in needs your PC)."""
+    lines = ["Gmail tokens (Cloud Run, from Secret Manager):"]
+    for account in ACCOUNTS:
+        token = current_token(s, account)
+        if not token:
+            lines.append(f"- {account} ({expected_email(s, account)}): not set")
+            continue
+        problem = check(token)
+        state = "OK" if problem is None else f"NOT working ({problem})"
+        lines.append(f"- {account} ({expected_email(s, account)}): {state}")
+    lines += ["", "Replace one: make a new token with python -m jobengine.gmail_auth on a "
+              "computer with a browser, then in Cloud Shell: gcloud secrets versions add "
+              f"{SECRETS['m02']} --data-file=- (or {SECRETS['mm']}), paste the token JSON on "
+              "one line, Enter, Ctrl+D. The next deploy (or a new revision) reads it."]
     return "\n".join(lines)
 
 

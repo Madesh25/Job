@@ -5,6 +5,7 @@ import pytest
 
 from jobengine import http
 from jobengine.config_store import ConfigStore
+from jobengine.contacts.credits import SIMULATED
 from jobengine.contacts.finder import (
     NONE_FOUND,
     answer_domain,
@@ -65,7 +66,7 @@ def test_cache_jd_then_apollo_fills_the_mix_and_stops():
         in lines
     assert "Recruiter/TA: Ola Example [Job posting, Poland]" in lines
     assert "Mailbox: careers@vistula.example.com [Job posting]" in lines
-    assert lines[-2] == "4 of 4 found. Credits: Apollo 2/75, Hunter 0/25, Snov 0/50"
+    assert lines[-2] == "4 of 4 found. Credits: Apollo 2/75, Hunter 0/25, Snov 0/50" + SIMULATED
     # 16 Oct: the answer says when the providers were not really asked.
     assert lines[-1].startswith("Contact lookups: test data: Apollo, Hunter, Snov")
 

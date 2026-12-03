@@ -8,7 +8,7 @@ time for today, so a European clock change (last Sunday of March and October) sh
 from __future__ import annotations
 
 from datetime import datetime, time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from jobengine.mail import timing
 from jobengine.screen import check, schedule
@@ -31,6 +31,15 @@ def _start(window: str) -> time:
     """The start of a "12:30 to 15:30" window."""
     hour, minute = window.split(" ", 1)[0].split(":")
     return time(int(hour), int(minute))
+
+
+def _token_part(config: Any) -> str:
+    """F25-06 (3 Dec): "Gmail tokens every 7 days" only while Config gmail.token_days says
+    so; the Google app was published on 12 Nov (token_days 0)."""
+    from jobengine.gmail_renew import token_days
+
+    days = token_days(config)
+    return f"; Gmail tokens every {days} days" if days > 0 else ""
 
 
 def text(desk: Desk) -> str:
@@ -108,5 +117,5 @@ def text(desk: Desk) -> str:
               "Friday evening before /fetch closes: /update research, for your Saturday review",
               "", "Your part: read the morning summary (2 min); apply at 22:00 and tap I applied;"
               " answer replies; Saturday /newcompanies (and /update once a month); Sunday "
-              "spot check and the audit with Opus; Gmail tokens every 7 days."]
+              "spot check and the audit with Opus" + _token_part(config) + "."]
     return "\n".join(lines)
