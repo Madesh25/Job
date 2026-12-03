@@ -1,4 +1,4 @@
-# Job Engine: one container for the Telegram webhook, the scheduled tasks and /healthz.
+# Job Engine: one container for the Telegram webhook, the scheduled tasks and /health.
 # Secrets are never baked in: Cloud Run passes them from Secret Manager as env variables.
 FROM python:3.12-slim
 

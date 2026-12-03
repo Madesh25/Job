@@ -72,8 +72,9 @@ def message(update_id, text, chat=CHAT):
     return {"update_id": update_id, "message": {"chat": {"id": int(chat)}, "text": text}}
 
 
-def test_healthz_says_only_ok():
-    r = Harness().http.get("/healthz")
+@pytest.mark.parametrize("path", ["/health", "/healthz"])
+def test_health_says_only_ok(path):
+    r = Harness().http.get(path)
     assert r.status_code == 200 and r.text == "ok"
 
 

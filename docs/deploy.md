@@ -12,7 +12,7 @@ hand**; nothing in Part B is done from code. Work through it top to bottom.
 
 | Path | Who may call it | Does |
 |---|---|---|
-| `GET /healthz` | anyone | `ok` and nothing else |
+| `GET /health` (and `/healthz` locally) | anyone | `ok` and nothing else. On Cloud Run use `/health`: paths ending in z are reserved there and get Google's own 404 page |
 | `POST /telegram/webhook` | Telegram (secret header `X-Telegram-Bot-Api-Secret-Token`) | dedupes the update, answers 200 at once, handles it in the background worker (same handler as long polling, so the chat ID lock still applies) |
 | `POST /tasks/daily` | Cloud Scheduler (OIDC token) | daily check (Module 07), then the strategy reminder (Module 08) |
 | `POST /tasks/digest` | Cloud Scheduler | weekly digest |

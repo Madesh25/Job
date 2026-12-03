@@ -261,6 +261,9 @@ def create_app(
     def denied(exc: AuthError) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
 
+    # Cloud Run's front end answers /healthz itself (a Google 404 page: paths ending in z
+    # are reserved), so the deploy check uses /health; /healthz stays for local runs.
+    @app.get("/health")
     @app.get("/healthz")
     def healthz() -> PlainTextResponse:
         return PlainTextResponse("ok")
