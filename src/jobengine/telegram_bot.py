@@ -120,6 +120,7 @@ HELP_TEXT = (
 
 
 MESSAGE_LIMIT = 4000  # Telegram allows 4096 characters per message
+ENV_LABEL = re.compile(r"^(\[(?:DEV|LOCAL)\]) ")  # safety.telegram_text's label
 
 
 def split_text(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
@@ -491,7 +492,12 @@ class TelegramClient:
         `buttons` are (label, callback data) pairs shown in one row under the message. A text
         longer than Telegram allows goes as several messages (the buttons under the last);
         before 1 Oct long answers such as /alertcheck were cut off."""
-        parts = split_text(text)
+        # F25-06 (3 Dec): only the first part of a long text started with [DEV]; each part
+        # now carries the label safety.telegram_text put on the text.
+        label = ENV_LABEL.match(text)
+        tag = f"{label.group(1)} " if label else ""
+        parts = split_text(text, MESSAGE_LIMIT - len(tag))
+        parts = [parts[0], *(p if p.startswith(tag) else tag + p for p in parts[1:])]
         result: Any = None
         for i, part in enumerate(parts):
             payload: dict[str, Any] = {"chat_id": chat_id, "text": part}

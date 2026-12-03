@@ -68,7 +68,7 @@ def test_the_report_text_and_an_empty_day():
         "🔑 Gmail token m02: 5 day(s) left",
         "📌 Waiting for you: 4 job(s) in /pending, 2 need a description (/jd)."]
     empty = daily_report.text({}, DAY, month_cost="", credits="Credits: -")
-    assert "Nothing ran today: 0 new jobs, 0 screened." in empty
+    assert "No /fetch or /screen today: 0 new jobs, 0 screened." in empty
     assert "🔎 Fetch: no /fetch ran today." in empty
 
 

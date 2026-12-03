@@ -3130,6 +3130,13 @@ class Desk:
             except Exception as exc:  # the report still comes without these two counts
                 log.warning("daily report: could not count waiting jobs: %s", exc)
         entry = day_ledger.day(self.state, today)
+        # F25-06 (3 Dec): both Gmail tokens failed in /today, but the report said "Problems
+        # 0". A token Google refuses now counts as a problem of the day (shown, not stored).
+        bad = gmail_renew.failing_tokens(self.s)
+        if bad:
+            entry = {**entry, "problems": int(float(entry.get("problems") or 0)) + len(bad),
+                     "failed": [*(entry.get("failed") or []),
+                                *(f"Gmail token {a}" for a in bad)]}
         history = [day_ledger.day(self.state, today - timedelta(days=k))
                    for k in range(1, daily_report.HISTORY_DAYS + 1)]
         book = CreditBook(config, today)
