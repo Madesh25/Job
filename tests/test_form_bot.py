@@ -290,11 +290,13 @@ def test_only_named_read_requests_pass_the_guard():
                                continue_=lambda: passed.append(url), abort=lambda: None)
 
     read = "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting"
+    place = "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation"
     send = "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiSubmitSingleApplicationFormAction"
     guard(route("POST", read))
+    guard(route("POST", place))  # F25-04: the Location box's place search
     guard(route("POST", send))
     guard(route("POST", "https://jobs.ashbyhq.com/api/non-user-graphql"))
-    assert passed == [read]
+    assert passed == [read, place]
     assert [b.split(" ", 1)[1] for b in blocked] == [send,
                                                      "https://jobs.ashbyhq.com/api/non-user-graphql"]
 

@@ -729,9 +729,13 @@ def _launch(playwright: Any) -> Any:
 # Requests that only read the job and build the form, though they are POSTs (16 Nov, real
 # forms: Ashby showed no form while they were blocked). Exactly these, nothing else: they are
 # sent when the page opens, before anything is filled, and carry none of your answers.
+# F25-04 (3 Dec, checked on Snowflake's Ashby form): the Location box asks
+# ApiAutocompleteGeoLocation for places while you type (a GraphQL query with only the typed
+# text, for example "Chennai"); blocked, no place showed and Location stayed empty.
 READ_ONLY_POSTS = frozenset({
     "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting",
     "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiOrganizationFromHostedJobsPageName",
+    "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation",
 })
 
 
