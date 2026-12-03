@@ -486,6 +486,9 @@ class Desk:
         self._permits: tuple[date, Any] | None = None
         self.permits_note = ""
         self.out_dir = ROOT_DIR / "out"
+        # Cloud Run has no out/ folder (it lives on your PC): the copy kept in the repo,
+        # config/ie_permits.xlsx, is read when out/ has none (Phase 24, 3 Dec).
+        self.repo_permits_dir = ROOT_DIR / "config"
         self.get_file: Callable[[str], tuple[str, str, bytes]] = \
             lambda url: http.get_file(url, s=self.s)
         # Reads one public page (the employer's link behind an Adzuna job).
@@ -551,6 +554,25 @@ class Desk:
             self._permits = (today, found)
         return self._permits[1]
 
+    def _repo_permits(self) -> Any:
+        """The copy kept in the repo (config/ie_permits.xlsx), or None. Cloud Run has no
+        out/ folder and gov.ie refuses Google's address too (403), so without it the Irish
+        permits line never shows there (Phase 24 stage 1, 3 Dec). The file is public
+        (gov.ie "Permits issued to companies"); a new year's file is a small PR."""
+        from jobengine import ie_permits
+
+        saved = ie_permits.local_file(self.repo_permits_dir)
+        if saved is None:
+            return None
+        try:
+            found = ie_permits.load_file(saved)
+        except Exception as exc:  # a broken copy: gov.ie is tried as before
+            log.info("Irish permits file not read: %s", exc)
+            return None
+        self.permits_note = (f"read from config/{saved.name} ({len(found.counts)} companies, "
+                             "the copy kept in the repo)")
+        return found
+
     def _saved_permits(self, today: date) -> Any:
         """The Irish permits list from the copy you saved (out/ie_permits.xlsx), or None.
         A copy more than PERMITS_OLD_DAYS old is said once a month (a warning: the Error
@@ -559,7 +581,7 @@ class Desk:
 
         saved = ie_permits.local_file(self.out_dir)
         if saved is None:
-            return None
+            return self._repo_permits()
         try:
             found = ie_permits.load_file(saved)
         except Exception as exc:  # a broken copy: gov.ie is tried as before
@@ -4922,6 +4944,7 @@ def fake_desk(s: Settings, today: date, now: Callable[[], datetime] | None = Non
 
     desk.get_file = no_file
     desk.out_dir = ROOT_DIR / "out" / "fake"  # never your real out/ie_permits file
+    desk.repo_permits_dir = ROOT_DIR / "out" / "fake"  # nor the repo copy in config/
     desk.table_query = lambda source: {"results": []}  # no Notion in --fake
     desk.skills_added = []  # type: ignore[attr-defined]
     desk.add_skill = lambda name, level, note: desk.skills_added.append(  # type: ignore[attr-defined]
