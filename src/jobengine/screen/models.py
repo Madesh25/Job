@@ -218,6 +218,36 @@ def split_gaps(text: str | None) -> list[str]:
     return join_list([p.strip() for p in parts if p.strip()])
 
 
+# F25-03 (3 Dec, DEV bot): screening sometimes writes a requirement as the job phrased it:
+# "Strong experience with Azure Cloud", "At least 4 years of experience in CI/CD", "Deep dive
+# into Salesforce DX", or a field ("Engineering"). /gaps ranked those as skills.
+_GAP_LEAD_IN = re.compile(
+    r"^(?:deep\s+dive\s+into\s+|"
+    r"(?:(?:strong|solid|deep|good|proven|extensive|excellent|hands-on|demonstrated)\s+)?"
+    r"(?:(?:at\s+least|minimum(?:\s+of)?|min\.?|over)\s+)?"
+    r"(?:\d+\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?)?"
+    r"(?:(?:professional|working|hands-on|commercial|practical)\s+)?"
+    r"(?:experience|knowledge|expertise|familiarity|proficiency|understanding)\s+"
+    r"(?:with|in|of|on|using|across)\s+)", re.I)
+FIELD_WORDS = frozenset({
+    "engineering", "information technology", "computer science", "computer engineering",
+    "it", "technology", "science", "mathematics", "a related field", "related field",
+    "bachelor's degree", "master's degree", "degree",
+})
+MAX_GAP_WORDS = 5  # longer, after the lead-in is gone: a sentence, not a skill
+
+
+def clean_gap(gap: str | None) -> str | None:
+    """The skill a Gaps item names, or None when it names none (a field, a sentence)."""
+    text = " ".join(str(gap or "").split()).strip(" .;:-")
+    text = _GAP_LEAD_IN.sub("", text).strip(" .;:-")
+    if not text or text.casefold() in FIELD_WORDS or text.casefold() in ("none", "n/a"):
+        return None
+    if len(text.split()) > MAX_GAP_WORDS:
+        return None
+    return text
+
+
 # Phase 9 P9-12, P9-15: a list such as "SLOs, SLIs, and Error Budgets" split at its commas
 # left the gap "and Error Budgets".
 _LEADING_JOIN = re.compile(r"^(?:and|or|&)\s+", re.I)
