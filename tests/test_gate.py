@@ -51,3 +51,21 @@ def test_prod_gate_ignores_bot_state():
     state.set("last_strategy_update", {"date": "2026-09-25"})
     prod = load_settings("prod", {})
     assert strategy_gate(config("2026-08-01"), TODAY, state, prod) is not None
+
+
+# ---------------------------------------------------------------- F25-01 (3 Dec): the digest
+
+
+def test_digest_line_agrees_with_the_gate():
+    from jobengine.track.commands import strategy_line
+
+    state = FakeBotState()
+    state.set("last_strategy_update", {"date": "2026-09-25"})
+    stale = config("2026-08-01")
+    dev, prod = load_settings("dev", {}), load_settings("prod", {})
+    assert strategy_gate(stale, TODAY, state, dev) is None
+    assert strategy_line(stale, TODAY, state, dev) == (
+        "Strategy gate: /fetch stays open for 24 more days (then run /update).")
+    assert strategy_line(stale, TODAY, state, prod) == (
+        "Strategy gate: /fetch is blocked. Run /update.")
+    assert strategy_line(stale, TODAY) == "Strategy gate: /fetch is blocked. Run /update."
