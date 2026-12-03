@@ -84,6 +84,21 @@ def screening_lines(config: ConfigStore, s: Any) -> list[str]:
     ]
 
 
+def contacts_line(config: ConfigStore, s: Any, mix: Any) -> str:
+    """How many contacts a job gets: the "Contacts to find" numbers screening writes (LOG-18,
+    #420), or the Config contacts.mix when contacts.find.on is off. 3 Dec (Phase 24): /rules
+    still showed only the mix."""
+    from jobengine.screen.runner import find_numbers
+
+    numbers = find_numbers(config, s)
+    if numbers is None:
+        return (f"- contacts per job: {mix.peer} peer, {mix.hiring} hiring, "
+                f"{mix.recruiter} recruiter")
+    return (f"- contacts per job (Contacts to find): {numbers['apply_high']} for Apply high, "
+            f"{numbers['apply_low']} for Apply low, {numbers['with_connections']} when your "
+            "LinkedIn connections work there; a number you set on the job wins")
+
+
 def rules_text(config: ConfigStore, blocks: list[dict[str, Any]],
                rows: list[tuple[str, dict[str, Any]]], today: date, state: Any, s: Any,
                resume: dict[str, Any] | None = None) -> str:
@@ -91,7 +106,9 @@ def rules_text(config: ConfigStore, blocks: list[dict[str, Any]],
     mix = parse_mix(config.get("contacts.mix"), config.get("contacts.per_job"))
     fill_min = config.get("resume.fill_min") or resume.get("fill_min", 88)
     fill_max = config.get("resume.fill_max") or resume.get("fill_max", 96)
-    lines = [f"V16 rules: {V16_URL}", target_line(s), "Non-negotiables:"]
+    # 3 Dec (Phase 24): the V16 bullets say what is never done ("Add a term not backed
+    # ..."); under a bare "Non-negotiables:" they read as instructions.
+    lines = [f"V16 rules: {V16_URL}", target_line(s), "Non-negotiables (never do these):"]
     lines += [f"- {rule}" for rule in non_negotiables(blocks)] or ["- (none found on the page)"]
     lines += [
         "Thresholds:",
@@ -99,7 +116,7 @@ def rules_text(config: ConfigStore, blocks: list[dict[str, Any]],
         f"{config.get('ghosted.days') or 14} more",
         f"- strategy refresh every {config.get('strategy_refresh_days') or 30} days",
         f"- resume fill {fill_min} to {fill_max}%",
-        f"- contacts per job: {mix.peer} peer, {mix.hiring} hiring, {mix.recruiter} recruiter",
+        contacts_line(config, s, mix),
         *screening_lines(config, s),
         "Adopted strategy tips:",
     ]

@@ -91,3 +91,15 @@ def test_the_column_is_written_only_where_the_database_has_it():
     NotionJobsRepo(new, "ds").update("p1", {"Screen verdict": "Apply high",
                                             "Contacts to find": 3})
     assert new.sent[0]["properties"]["Contacts to find"] == {"number": 3}
+
+
+def test_the_yaml_switch_is_read_although_yaml_makes_on_a_boolean():
+    """3 Dec: base.yaml `contacts.find.on: false` loads as {True: False}; it was ignored."""
+    from jobengine.screen.runner import find_numbers
+
+    s = S
+    off = s.model_copy(update={"contacts": {**s.contacts,
+                                            "find": {True: False, "apply_high": 3}}})
+    assert find_numbers(ConfigStore.from_values({}), off) is None
+    assert find_numbers(ConfigStore.from_values({}), s) == {
+        "apply_high": 3, "apply_low": 2, "with_connections": 1}

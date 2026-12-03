@@ -252,18 +252,18 @@ CONTACTS_TO_FIND = {"Apply high": 3, "Apply low": 2}
 WITH_CONNECTIONS = 1
 
 
-def contacts_to_find(config: Any, s: Settings, verdict: str, row: JobRow,
-                     connections_at: Callable[[str, str], int] | None) -> int | None:
-    """The "Contacts to find" number screening writes: 3 for Apply high, 2 for Apply low, 1
-    when your connections work there (referrals do the rest). None: leave the column as it
-    is (a Skip, or a number you set yourself)."""
-    if row.contacts_to_find is not None or verdict not in CONTACTS_TO_FIND:
-        return None
+def find_numbers(config: Any, s: Settings) -> dict[str, int] | None:
+    """The "Contacts to find" numbers in force ({"apply_high", "apply_low",
+    "with_connections"}), or None when Config contacts.find.on is off (contacts.per_job
+    then). /rules shows them too (3 Dec)."""
     base = (s.contacts or {}).get("find") or {}
     switch = config.get("contacts.find.on") if config is not None else None
-    if str(switch if switch not in (None, "") else base.get("on", True)).strip().lower() in (
+    # YAML reads the key `on:` as the boolean True (3 Dec), so `on: false` in base.yaml was
+    # never seen; both spellings count.
+    default = base.get("on", base.get(True, True))
+    if str(switch if switch not in (None, "") else default).strip().lower() in (
             "false", "off", "no", "0"):
-        return None  # off: every job uses Config contacts.per_job, as before
+        return None
 
     def number(key: str, default: int) -> int:
         value = config.get(f"contacts.find.{key}") if config is not None else None
@@ -272,6 +272,22 @@ def contacts_to_find(config: Any, s: Settings, verdict: str, row: JobRow,
         except (TypeError, ValueError):
             return default
 
+    return {"apply_high": number("apply_high", CONTACTS_TO_FIND["Apply high"]),
+            "apply_low": number("apply_low", CONTACTS_TO_FIND["Apply low"]),
+            "with_connections": number("with_connections", WITH_CONNECTIONS)}
+
+
+def contacts_to_find(config: Any, s: Settings, verdict: str, row: JobRow,
+                     connections_at: Callable[[str, str], int] | None) -> int | None:
+    """The "Contacts to find" number screening writes: 3 for Apply high, 2 for Apply low, 1
+    when your connections work there (referrals do the rest). None: leave the column as it
+    is (a Skip, or a number you set yourself)."""
+    if row.contacts_to_find is not None or verdict not in CONTACTS_TO_FIND:
+        return None
+    numbers = find_numbers(config, s)
+    if numbers is None:
+        return None  # off: every job uses Config contacts.per_job, as before
+
     if connections_at is not None:
         try:
             known = connections_at(row.company, row.country or "")
@@ -279,9 +295,8 @@ def contacts_to_find(config: Any, s: Settings, verdict: str, row: JobRow,
             log.info("connections not read for %s", row.company, exc_info=True)
             known = 0
         if known:
-            return number("with_connections", WITH_CONNECTIONS)
-    key = "apply_high" if verdict == "Apply high" else "apply_low"
-    return number(key, CONTACTS_TO_FIND[verdict])
+            return numbers["with_connections"]
+    return numbers["apply_high" if verdict == "Apply high" else "apply_low"]
 
 
 def plan_props(
