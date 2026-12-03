@@ -61,7 +61,7 @@ from jobengine.screen.runner import (
     unscreened_rows,
     waiting_for_jd,
 )
-from jobengine.screen.tiering import fresh, rank_key
+from jobengine.screen.tiering import days_old, fresh, rank_key
 from jobengine.screen.visa import agency_by_name
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.strategy import runner as strategy_runner
@@ -327,7 +327,18 @@ COUNTRY_WORDS = {"pl": "Poland", "poland": "Poland", "polska": "Poland",
                  "ie": "Ireland", "ireland": "Ireland",
                  "remote": REMOTE_EU, "eu": REMOTE_EU, "europe": REMOTE_EU, "other": REMOTE_EU}
 CHOOSE_COUNTRY = ("Which country do you want to review now? Only that country's jobs come, "
-                  "one at a time, so you switch the VPN once.")
+                  "one at a time.")  # F25-05: no VPN since 27 Oct
+# F25-05 (3 Dec, DEV bot): /pending offered jobs posted a month ago first (no /fetch since
+# 24 Nov, and the Sunday link check does not run while Scheduler is paused). A job posted
+# more than PENDING_OLD_DAYS ago now comes after the newer ones and its card says its age;
+# nothing is expired or hidden.
+PENDING_OLD_DAYS = 14
+
+
+def old_job_age(row: JobRow, today: date) -> int | None:
+    """The job's age in days when it is older than PENDING_OLD_DAYS, else None."""
+    age = days_old(row, today)
+    return age if age is not None and age > PENDING_OLD_DAYS else None
 
 
 def country_label(country: str | None) -> str:
@@ -611,10 +622,11 @@ class Desk:
         ref, today = self.reference(), self.today()
         rows = pending_rows(self.repo)
 
-        def key(row: JobRow) -> tuple[int, int, int]:
+        def key(row: JobRow) -> tuple[int, int, int, int]:
             tier, top, score = rank_key(row, ref, today)
+            newer = 0 if old_job_age(row, today) is not None else 1  # F25-05: old jobs last
             # A company that got Irish permits last year likely sponsors again (feature 6).
-            return tier, top, score + (2 if self.irish_permits(row) else 0)
+            return newer, tier, top, score + (2 if self.irish_permits(row) else 0)
 
         return sorted(rows, key=key, reverse=True)
 
@@ -796,6 +808,9 @@ class Desk:
         posted = row.posted_date.isoformat() if row.posted_date else "unknown"
         if fresh(row, self.today()):
             posted += " 🆕"
+        age = old_job_age(row, self.today())
+        if age is not None:
+            posted += f" ({age} days ago)"
         place = ", ".join(p for p in (row.city, row.country) if p) or "unknown place"
         lines = [
             f"[{index + 1}/{total}] {row.screen_verdict}",
@@ -824,6 +839,9 @@ class Desk:
         place = ", ".join(p for p in (row.city, row.country) if p) or "unknown place"
         if fresh(row, self.today()):
             place += " · 🆕"
+        age = old_job_age(row, self.today())
+        if age is not None:
+            place += f" · posted {age} days ago"
         _jd, kind = description(body)
         counts = match_counts(body)
         if kind != "full" and not any(counts.values()) and not row.gaps:
