@@ -152,3 +152,31 @@ def test_an_old_copy_is_told_once_a_month(tmp_path, caplog):
            and "is 45 days old" in r.getMessage()]
     assert len(old) == 1
     assert "It is old: download" in d.permits_note
+
+
+def test_the_repo_copy_is_read_when_out_has_none(tmp_path, caplog):
+    """Phase 24 stage 1 (3 Dec): Cloud Run has no out/ folder and gov.ie answers 403, so
+    /health wrote two Error Log warnings. The copy in config/ is read instead."""
+    d = make_desk()
+    d.out_dir = tmp_path / "out"  # empty, like Cloud Run
+    repo = tmp_path / "config"
+    repo.mkdir()
+    (repo / "ie_permits.xlsx").write_bytes(workbook())
+    d.repo_permits_dir = repo
+    d.get_file = lambda url: pytest.fail("gov.ie asked")
+    d.repo.rows["pl-clean"].update({"Country": "Ireland", "Company": "Tulip Data"})
+    row = next(r for r in d.all_ranked() if r.page_id == "pl-clean")
+    assert d.irish_permits(row) == ("Tulip Data Ireland Ltd", 7)
+    assert d.permits_note == ("read from config/ie_permits.xlsx (2 companies, "
+                              "the copy kept in the repo)")
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_the_repo_copy_in_config_is_readable():
+    """The real file in the repo parses (public gov.ie data, one row per employer)."""
+    from jobengine import ie_permits
+    from jobengine.settings import ROOT_DIR
+
+    saved = ie_permits.local_file(ROOT_DIR / "config")
+    assert saved is not None
+    assert len(ie_permits.load_file(saved).counts) > 1000
