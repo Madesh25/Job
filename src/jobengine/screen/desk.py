@@ -2762,8 +2762,19 @@ class Desk:
         names: dict[str, str] = {}
         rows = 0
         per_job: list[list[str]] = []
+        ref = self.reference()
+        owned: dict[str, str] = {}  # gaps of old screenings you have now (casefold -> name)
         for _pid, values in self.repo.query_rows():
-            gaps = [g for g in split_gaps(values.get("Gaps")) if g.casefold() not in NO_GAP]
+            gaps = []
+            for g in split_gaps(values.get("Gaps")):
+                if g.casefold() in NO_GAP:
+                    continue
+                # 3 Dec (Phase 24): Microsoft Azure, CloudFormation and GitLab were ranked
+                # (and AZ-104 planned on them) although Skills Inventory backs them now.
+                if ref.lookup(g) is not None:
+                    owned.setdefault(g.casefold(), g)
+                    continue
+                gaps.append(g)
             if not gaps:
                 continue
             rows += 1
@@ -2772,6 +2783,9 @@ class Desk:
             for gap in dict.fromkeys(g.casefold() for g in gaps):
                 names.setdefault(gap, next(g for g in gaps if g.casefold() == gap))
                 counts.setdefault(gap, []).append(company)
+        if not counts and owned:
+            return [Reply("No gaps left: every gap screening recorded is a skill you have now "
+                          "(Skills Inventory or Term Map).")]
         if not counts:
             return [Reply("No gaps recorded yet. Screening and resume building add them.")]
         ranked = sorted(counts.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:limit]
@@ -2782,6 +2796,11 @@ class Desk:
             jobs = f"{len(companies)} job{'s' if len(companies) != 1 else ''}"
             lines.append(f"{i}. {names[key]}: {jobs} ({shown}{more})")
         lines += learning.plan(per_job, self.s.learning.get("certificates") or {})
+        if owned:
+            shown = ", ".join(sorted(owned.values(), key=str.casefold)[:6])
+            more = f" and {len(owned) - 6} more" if len(owned) > 6 else ""
+            lines.append(f"Left out, you have them now (Skills Inventory or Term Map): "
+                         f"{shown}{more}.")
         lines.append("")
         lines.append("Learned one? Add it to Skills Inventory as Hands-on or Production: "
                      "screening and resumes then count it as yours.")
