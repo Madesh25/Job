@@ -125,6 +125,8 @@ class SweepDeps:
     details: Callable[..., Any] | None = None
     # Opens a job link for the closed-job check of each /fetch (10 Nov). None: no check.
     closed_page: fulltext.PageGetter | None = None
+    # P19: SmartRecruiters jobs are checked through its postings API (its pages answer 400)
+    closed_json: Callable[[str], Any] | None = None
 
 
 def fake_deps(s: Settings, repo: JobsRepo | None = None) -> SweepDeps:
@@ -174,6 +176,7 @@ def real_deps(s: Settings) -> SweepDeps:
         links=lambda *args: _find_links(s, *args),
         details=lambda *args: _fill_details(s, client, *args),
         closed_page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
+        closed_json=lambda url: http.get_json(url, s=s),
     )
 
 
@@ -930,7 +933,8 @@ def run_sweep(
                 select_filter("Status", *expired_check.FETCH_STATUSES))]
             closed = expired_check.after_fetch(
                 open_rows, deps.closed_page, today, state,
-                {**link_cfg, "blocked_hosts": fulltext.blocked_hosts(s)}, repo.update)
+                {**link_cfg, "blocked_hosts": fulltext.blocked_hosts(s)}, repo.update,
+                get_json=deps.closed_json)
             summary.closed_jobs = [f"{row.company}, {row.role}: {why}"
                                    for row, why in closed.closed]
             summary.closed_checked = closed.checked

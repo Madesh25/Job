@@ -190,7 +190,8 @@ def is_workday(url: str | None) -> bool:
 
 def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
                 state: Any, cfg: dict[str, Any],
-                update: Callable[[str, dict[str, Any]], None]) -> Result:
+                update: Callable[[str, dict[str, Any]], None],
+                get_json: Callable[[str], Any] | None = None) -> Result:
     """The link check of one /fetch: closed jobs become Expired and leave /pending. Each job
     is checked again after `recheck_days`; LinkedIn jobs by their age only."""
     from datetime import timedelta
@@ -225,8 +226,25 @@ def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
             to_open.append(row)
         else:
             result.left += 1
-    reasons = run_all(lambda row: link.closed_reason(row.url or "", get_page, today), to_open,
-                      max(1, int(cfg["workers"])))
+    from jobengine import http
+
+    refused: set[str] = set()
+
+    def page(url: str) -> Any:
+        try:
+            return get_page(url)
+        except http.HttpError as exc:
+            if "ConnectError" in str(exc):
+                refused.add(url)
+            raise
+
+    reasons = run_all(lambda row: link.closed_reason(row.url or "", page, today, get_json),
+                      to_open, max(1, int(cfg["workers"])))
+    # P19 / F25-17 (4 Dec): egnyte.jobvite.com, careers.cgi.com and xebiacee.greenhouse.io
+    # gave ConnectError from Cloud Run: each such page is tried once more, after the others.
+    reasons = [link.closed_reason(row.url or "", get_page, today, get_json)
+               if why is None and (row.url or "") in refused else why
+               for row, why in zip(to_open, reasons, strict=True)]
     for row, why in zip(to_open, reasons, strict=True):
         result.checked += 1
         saved[row.page_id] = today.isoformat()
