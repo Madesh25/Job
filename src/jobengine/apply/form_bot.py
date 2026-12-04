@@ -314,6 +314,12 @@ def choice(options: Sequence[str], value: str) -> int | None:
     return None
 
 
+# A question that only applies after a certain answer to the one before it.
+FOLLOW_UP = re.compile(r"^\s*if (?:you )?(?:answered|selected|chose|picked)\b|"
+                       r"\bplease specify\b|^\s*if (?:yes|other|so)\b", re.I)
+FOLLOW_UP_NOTE = "a follow-up to another question: left empty (answer it if it applies)"
+
+
 def plan(fields: Sequence[Field], values: Mapping[str, str],
          saved: Sequence[Mapping[str, str]], resume: str | None = None) -> list[Answer]:
     """An answer for every field, or the reason it stays empty. Nothing is guessed.
@@ -344,6 +350,11 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             continue
         if f.kind == "checkbox" and CONSENT.search(norm(f.label)):
             out.append(Answer(f, note="a consent box: you tick it yourself"))
+            continue
+        if FOLLOW_UP.search(f.label):
+            # P3 / F25-18 (4 Dec, MongoDB): "If you answered MongoDB Employee, MongoDB Event,
+            # or Other, please specify here" got "No, never" while its question was empty.
+            out.append(Answer(f, note=FOLLOW_UP_NOTE))
             continue
         if f.kind == "combobox" and f.options:
             out.append(Answer(f, value=f.options[0], source="form"))
@@ -733,6 +744,7 @@ SHOWN_JS = r"""
 """
 
 
+READBACK_MS = 500  # P3: a React form clears a typed value a moment after it is typed
 # P1 / F25-10 (4 Dec, DEV on Cloud Run): a dry run of ABN AMRO's careers page went over the
 # 2 GiB of the instance ("Memory limit of 2048 MiB exceeded"), which restarted with no reply.
 # Chromium now starts lean: /dev/shm is memory on Cloud Run, no GPU, one renderer process.
@@ -898,6 +910,42 @@ def _tick(box: Any) -> None:
         raise RuntimeError("the box stayed unticked")
 
 
+# Every field's value as the form holds it now (P3): a React form may clear what was typed.
+READBACK_JS = r"""
+(refs) => refs.map(ref => {
+  const el = document.querySelector('[data-je-field="' + ref + '"]');
+  if (!el) { return null; }
+  if (el.tagName === 'SELECT') { return String(el.selectedIndex); }
+  return el.value == null ? '' : String(el.value);
+})
+"""
+TYPED = frozenset({"file", "radio", "checkbox", "combobox"})  # read back another way or not
+
+
+def _read_back(page: Any, answers: Sequence[Answer]) -> None:
+    """P3 / F25-18 (4 Dec, MongoDB on Greenhouse): "Filled 13 of 18" while the screenshot
+    showed First Name empty. Each typed or chosen field is read back after filling; one that
+    holds nothing (or another option) is not counted as filled and is listed for you."""
+    by_frame: dict[int, list[Answer]] = {}
+    for a in filled(answers):
+        if a.field.kind not in TYPED:
+            by_frame.setdefault(a.field.frame, []).append(a)
+    for frame, group in by_frame.items():
+        try:
+            now = page.frames[frame].evaluate(READBACK_JS, [a.field.ref for a in group])
+        except Exception as exc:  # the page changed: the count stays as it was
+            log.info("dry run: fields not read back: %s", exc)
+            continue
+        for a, value in zip(group, now, strict=False):
+            if value is None:
+                continue
+            if a.field.kind == "select":
+                if a.option is not None and value != str(a.option):
+                    a.note = "the form did not keep the choice: choose it yourself"
+            elif not str(value).strip() and (a.value or "").strip():
+                a.note = "empty after filling (the form cleared it): fill it yourself"
+
+
 def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> None:
     """Type, choose and attach; never a button, never Enter, never submit."""
     for a in filled(answers):
@@ -1058,6 +1106,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     ai(result.answers)
                     step("the AI answered the open questions")
                 _fill(page, result.answers, resume_path)
+                page.wait_for_timeout(READBACK_MS)  # let the form's own scripts run first
+                _read_back(page, result.answers)
                 step("form filled")
                 if check is not None:
                     check(page)
