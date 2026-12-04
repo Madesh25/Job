@@ -169,10 +169,12 @@ def test_gate_failure_retries_then_leaves_out_the_broken_parts(deps, tmp_path):
     out = build_resume(deps, JOB)
     assert len(llm.calls) == 3
     assert "gate_errors_to_fix" in llm.calls[1]["user"]
-    # The unbacked skill (Istio) is left out: the master's skills tables are used as they are.
+    # The unbacked skill (Istio) is left out; P7 (4 Dec): the rest of the skills changes stay,
+    # and the note names the rule.
     assert out.status == "built"
     assert "Istio" not in str(out.plan.skills_main + out.plan.skills_also)
-    assert any(line.startswith("Left out (broke a rule): skills changes") for line in out.changes)
+    left = next(line for line in out.changes if line.startswith("Left out (broke a rule): "))
+    assert "skills items that broke a rule ('Istio' is not backed by Skills Inventory" in left
     assert deps.jobs.rows[JOB]["Status"] == "Resume built"
 
 

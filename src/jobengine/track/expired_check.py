@@ -180,6 +180,14 @@ def _order(row: JobRow) -> tuple[int, int]:
     return rank, -newest.toordinal()  # newest first in each group
 
 
+def is_workday(url: str | None) -> bool:
+    from urllib.parse import urlsplit
+
+    from jobengine.http import SLOW_HOSTS, host_in
+
+    return host_in((urlsplit(url or "").hostname or "").lower(), SLOW_HOSTS)
+
+
 def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
                 state: Any, cfg: dict[str, Any],
                 update: Callable[[str, dict[str, Any]], None]) -> Result:
@@ -209,6 +217,10 @@ def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
         elif not openable(row.url, cfg.get("blocked_hosts") or ()):
             result.not_opened += 1
             saved[row.page_id] = today.isoformat()
+        elif is_workday(row.url):
+            # P4 / F25-11 (4 Dec): 28 Workday job pages asked in a burst during /fetch made
+            # Workday refuse Cloud Run (429). The Sunday link check opens them, one at a time.
+            result.not_opened += 1
         elif len(to_open) < int(cfg["max_links"]):
             to_open.append(row)
         else:

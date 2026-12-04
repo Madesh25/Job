@@ -141,6 +141,11 @@
     "Type": "Setting"
   },
   {
+    "Key": "screening.snippet_waits",
+    "Value": "false",
+    "Type": "Setting"
+  },
+  {
     "Key": "contacts.cache_months",
     "Value": "6",
     "Type": "Setting"

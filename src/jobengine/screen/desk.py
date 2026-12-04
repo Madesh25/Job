@@ -358,6 +358,20 @@ CHOOSE_COUNTRY = ("Which country do you want to review now? Only that country's 
 PENDING_OLD_DAYS = 14
 
 
+# P5 / F25-12 (4 Dec): Adzuna's site refuses Cloud Run and shows its pages only in Europe,
+# so a job that has only Adzuna's snippet says how to get its text.
+ADZUNA_ONLY = ("🔎 Adzuna only: its link opens only from Europe (a VPN from India); or "
+               "/jd <link> and paste the company's own job page.")
+
+
+def adzuna_only(row: JobRow, kind: str | None) -> bool:
+    """The job's link is Adzuna's and its description is not the full one."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(row.url or "").hostname or "").lower()
+    return "adzuna." in host and kind != "full"
+
+
 def old_job_age(row: JobRow, today: date) -> int | None:
     """The job's age in days when it is older than PENDING_OLD_DAYS, else None."""
     age = days_old(row, today)
@@ -391,6 +405,7 @@ LINKEDIN_PASTE = ("Open the link, save the page (Ctrl+S; Chrome or Edge: \"Webpa
                   "description, paste it and tap Done. The bot saves it in Notion, screens the "
                   "job (one AI call), shows its card, then the next job.")
 MIN_PASTE_CHARS = 80  # a /done paste shorter than this is not a job description (10 Nov)
+SNIPPET_PASTE_CHARS = 600  # shorter: asked once whether it is really the whole job (F25-30)
 JD_DAYS = 3  # /jd shows the jobs posted in the last 3 days (10 Nov, your request)
 JD_BOARD_KEY = "jd_board"  # bot_state: {"board": the /jd board you tapped, None for all}
 SAVED_PAGE_WHICH = ("{name}: which job is it? Open it with /jd first (or send /jd <the job's "
@@ -867,13 +882,15 @@ class Desk:
             place += f" · posted {age} days ago"
         _jd, kind = description(body)
         counts = match_counts(body)
+        adzuna = adzuna_only(row, kind)
         if kind != "full" and not any(counts.values()) and not row.gaps:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:
             match = [gaps_line(row), why_line(row, body, self.irish_permits(row))]
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
-                 f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match]
+                 f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
+                 *([ADZUNA_ONLY] if adzuna else [])]
         if row.url:
             lines.append(short_link(row.url) or row.url)
         keys = []
@@ -4222,7 +4239,7 @@ class Desk:
         # Rows with no description wait for /jd, whatever their board (8 Oct).
         waiting.note(self.state, (r.page_id for r in summary.results
                                   if r.verdict == "Unscreened"
-                                  and r.description_kind == "none"), self.today())
+                                  and r.description_kind in ("none", "snippet")), self.today())
         return self._summary_text(summary), summary
 
     # ------------------------------------------------------------ /autopilot
@@ -4553,6 +4570,13 @@ class Desk:
             return [Reply(f"Only {len(text)} characters collected: that is not a job "
                           "description. Paste the whole text (or send the saved page), then "
                           "/done.")]
+        if len(text) < SNIPPET_PASTE_CHARS and capture.fields.get("short_ok") != str(len(text)):
+            # F25-30 (4 Dec): 145 characters were saved and screened as the description.
+            capture.fields["short_ok"] = str(len(text))
+            self.captures.save(capture)
+            return [Reply(f"Only {len(text)} characters: this looks like a snippet, not the "
+                          "whole job page. Paste more (or send the saved page), or send /done "
+                          "again to use it anyway.")]
         assert capture.page_id is not None
         self.captures.clear()
         return self._save_description(capture.page_id, text, "pasted")
