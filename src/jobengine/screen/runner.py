@@ -651,7 +651,7 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
         # (Phase 12 P12-01, 28 Oct: an Adzuna link matched only with its utm part).
         from urllib.parse import urlsplit
 
-        from jobengine.mail.fill import job_link
+        from jobengine.mail.fill import job_link, same_job_key
 
         wanted = job_link(ref)
         parts = urlsplit(wanted)
@@ -659,7 +659,8 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
         if wanted and base:
             near = {"property": "URL", "url": {"contains": base}}
             for pid, values in repo.query_rows(near):
-                if job_link(str(values.get("URL") or "")) == wanted:
+                # P8: a trailing slash or a referral code does not make another job either
+                if same_job_key(str(values.get("URL") or "")) == same_job_key(ref):
                     return job_row(pid, values)
     return None
 
