@@ -274,6 +274,20 @@ DECLINE = re.compile(r"\b(prefer not|decline|don t wish|do not wish|rather not|d
                      r"don t want|not to (say|answer|disclose)|wish not)\b")
 RELOCATE = re.compile(r"\brelocat")
 NEVER = re.compile(r"\bnever\b")
+# P13 / F25-27 (4 Dec, MongoDB on Greenhouse): "How did you learn about this job?" found no
+# option for "Company careers page" ("Company Website" was one). Matched by meaning.
+CAREERS = re.compile(r"\b(?:careers? (?:page|site|website|portal)|company (?:web ?)?site|"
+                     r"company website|corporate (?:web)?site|employer (?:web)?site|website|"
+                     r"careers?)\b")
+
+
+def _careers_pick(texts: Sequence[str]) -> int | None:
+    """The one careers-page option; with several, the one that says careers, then company."""
+    hits = [i for i, text in enumerate(texts) if CAREERS.search(text)]
+    for word in ("career", "company"):
+        if len(hits) > 1:
+            hits = [i for i in hits if word in texts[i]] or hits
+    return hits[0] if len(hits) == 1 else None
 NOT_ABLE = re.compile(r"\b(unable|not able|cannot|can t)\b")
 
 
@@ -311,6 +325,8 @@ def choice(options: Sequence[str], value: str) -> int | None:
                     if fits.search(text) and not NOT_ABLE.search(text)]
             if len(hits) == 1:
                 return hits[0]
+    if CAREERS.search(want):
+        return _careers_pick(texts)
     return None
 
 
@@ -686,6 +702,7 @@ async ({ref, value}) => {
     if (i < 0 && words.length > 1) {
       i = texts.findIndex(t => words.every(w => t.split(' ').includes(w)));
     }
+    if (i < 0 && CAREERS.test(want)) { i = careersPick(texts); }
     for (const re of [DECLINE, /\brelocat/, /\bnever\b/]) {
       if (i < 0 && re.test(want)) {
         const hits = texts.map((t, k) => re.test(t) && !NOT_ABLE.test(t) ? k : -1)
@@ -694,6 +711,19 @@ async ({ref, value}) => {
       }
     }
     return i;
+  };
+  // P13 (4 Dec): "Company careers page" picks "Company Website" (MongoDB on Greenhouse).
+  const CAREERS = new RegExp('\\b(careers? (page|site|website|portal)|company (web ?)?site|' +
+    'company website|corporate (web)?site|employer (web)?site|website|careers?)\\b');
+  const careersPick = texts => {
+    let hits = texts.map((t, k) => CAREERS.test(t) ? k : -1).filter(k => k >= 0);
+    for (const word of ['career', 'company']) {
+      if (hits.length > 1) {
+        const some = hits.filter(k => texts[k].includes(word));
+        if (some.length) { hits = some; }
+      }
+    }
+    return hits.length === 1 ? hits[0] : -1;
   };
   const DECLINE = new RegExp('\\b(prefer not|decline|don t wish|do not wish|rather not|' +
     'do not want|don t want|not to (say|answer|disclose)|wish not)\\b');
