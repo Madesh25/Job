@@ -416,7 +416,8 @@ REPORT_BUTTONS = 4  # reason buttons under /fetchreport
 MAX_SKILL_BUTTONS = 8  # skills offered under /gaps
 MAX_SKILL_WORDS = 3  # longer gaps are sentences ("Experience designing CI/CD pipelines")
 LINKEDIN_PASTE = ("Open the link, save the page (Ctrl+S; Chrome or Edge: \"Webpage, Single "
-                  "File\"; Firefox: \"Web Page, complete\") and send the file here. Or copy the "
+                  "File\"; Firefox: \"Web Page, complete\") and send the file here (for another "
+                  "job: send /jd <link> first, then the file). Or copy the "
                   "description, paste it and tap Done. The bot saves it in Notion, screens the "
                   "job (one AI call), shows its card, then the next job.")
 MIN_PASTE_CHARS = 80  # a /done paste shorter than this is not a job description (10 Nov)
@@ -4609,10 +4610,45 @@ class Desk:
         limit = int(self.s.screening.get("max_blocks", 90))
         chunks = textblocks.chunks(textblocks.tidy(text), size, limit)
         self.repo.append_body(page_id, [f"Description source: {how} (full)", *chunks])
+        self._fold_old_snippets(page_id)
         replies = [Reply(f"Saved the description ({len(text)} characters). Screening it now...")]
         replies.append(Reply(self.screen(page_id)))
         replies.extend(self._card_for(page_id))
         return replies
+
+    def _fold_old_snippets(self, page_id: str) -> None:
+        """P14 / F25-31 (4 Dec, Lufthansa): the page kept the Adzuna snippet, a pasted snippet
+        and their "snippet only" notes above the full description, so it read as if the job
+        still had a snippet only. Once a full description is saved, the older snippet sections
+        and those notes give way to one line. Never stops the save."""
+        from jobengine.screen.runner import DESCRIPTION_HEADER, SECTION_PREFIX
+        from jobengine.screen.tiering import SNIPPET_NOTE
+
+        assert self.repo is not None
+        try:
+            blocks = self.repo.body_blocks(page_id)
+            starts = [i for i, (_id, text) in enumerate(blocks)
+                      if text.startswith(DESCRIPTION_HEADER)]
+            if len(starts) < 2:
+                return
+            old: list[str] = []
+            for n, start in enumerate(starts[:-1]):  # every description before the newest
+                end = starts[n + 1]
+                section = blocks[start:end]
+                stop = next((k for k, (_i, t) in enumerate(section)
+                             if k and t.startswith(SECTION_PREFIX)), len(section))
+                body = "\n".join(t for _i, t in section[1:stop])
+                if "(snippet only)" in section[0][1] or len(body) < SNIPPET_PASTE_CHARS:
+                    old += [block_id for block_id, _t in section[:stop]]
+            old += [block_id for block_id, text in blocks[:starts[-1]]
+                    if text.startswith("Note:") and SNIPPET_NOTE in text]
+            old = list(dict.fromkeys(old))
+            if old:
+                self.repo.replace_blocks(page_id, old[0], old, [
+                    f"Older snippet text removed ({self.today().isoformat()}): the full "
+                    "description below replaces it."])
+        except Exception as exc:  # the full description is saved; the tidy can wait
+            log.info("old snippet sections of %s not folded: %s", page_id, exc)
 
     def saved_page_file(self, name: str, data: bytes) -> list[Reply]:
         """A job page you saved in the browser and sent as a file (10 Nov, screen/
