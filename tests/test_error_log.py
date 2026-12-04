@@ -374,3 +374,13 @@ def test_a_long_list_keeps_counting_what_it_does_not_show():
     old = "x\nSites: " + ", ".join(f"s{i}.com" for i in range(1, 9)) + " (+3)"
     text = error_log.merged_example(old, problem)
     assert text.endswith("s8.com (+4)")  # new1.com is counted, s1.com was there already
+
+
+def test_different_warnings_with_the_same_bare_format_are_two_rows(table):
+    """P16 / F25-14 (4 Dec): "gmail failed: m02: JSONDecodeError ..." and "jooble skipped:
+    JOOBLE_API_KEY missing" were both logged as "%s: %s" and shared one row titled "…"."""
+    emit(logging.WARNING, "%s: %s", "gmail failed", "m02: JSONDecodeError: Expecting value")
+    emit(logging.WARNING, "%s: %s", "jooble skipped", "JOOBLE_API_KEY missing")
+    assert error_log.flush() == 2
+    titles = sorted(row["Problem"] for row in table.created)
+    assert titles == ["gmail failed: …: …", "jooble skipped: …: …"]
