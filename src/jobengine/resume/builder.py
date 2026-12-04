@@ -848,6 +848,71 @@ def tidy_rows(plan: Plan, master: MasterResume) -> None:
 BULLET_ERROR = re.compile(r"^(j\d+b\d+):")
 
 
+SKILL_ITEM_ERROR = re.compile(
+    r"^skills: (['\"])(.+)\1 (?:is a known gap|is only a Learning|is not backed|appears twice)")
+SKILL_LABEL_ERROR = re.compile(r"^skills: label (['\"])(.+?)\1 ")
+
+
+def _salvage_skills(plan: Plan, errors: list[str], master: MasterResume,
+                    check: Callable[[Plan], list[str]]) -> tuple[Plan, str]:
+    """P7 / F25-20 (4 Dec, ABN AMRO): one skills rule broken dropped every skills change, so
+    the Azure job led with AWS and GCP. Now, in this order, the first that passes the rules:
+    (1) the plan's table without the items and labels that broke a rule; (2) the master's rows
+    in the plan's order; (3) the master's table as it is. The note names the rule."""
+    from jobengine.resume import gate
+
+    why = errors[0].removeprefix("skills: ")
+    bad_items = {gate.item_key(m.group(2)) for e in errors if (m := SKILL_ITEM_ERROR.match(e))}
+    bad_labels = {m.group(2).casefold() for e in errors if (m := SKILL_LABEL_ERROR.match(e))}
+    originals = master.skills_main + master.skills_also
+
+    def repaired(rows: list[Any]) -> list[Any]:
+        out, seen = [], set()
+        for row in rows:
+            row = row.model_copy(deep=True)
+            if row.label.casefold() in bad_labels:
+                original = gate.identify_row(row, originals)
+                if original is not None:
+                    row.label = original.label
+            items = []
+            for item in row.items:
+                key = gate.item_key(item)
+                if key in bad_items and key not in {gate.item_key(i) for i in master.all_items()}:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append(item)
+            row.items = items
+            if items:
+                out.append(row)
+        return out
+
+    first = plan.model_copy(deep=True)
+    first.skills_main, first.skills_also = repaired(plan.skills_main), repaired(plan.skills_also)
+    if not any(e.startswith("skills:") for e in check(first)):
+        return first, f"skills items that broke a rule ({why})"
+
+    unchanged = Plan.unchanged(master)
+
+    def in_plan_order(master_rows: list[Any], plan_rows: list[Any]) -> list[Any]:
+        place: dict[str, int] = {}
+        for i, row in enumerate(plan_rows):
+            original = gate.identify_row(row, originals)
+            if original is not None:
+                place.setdefault(original.label.casefold(), i)
+        return sorted(master_rows, key=lambda r: place.get(r.label.casefold(), len(plan_rows)))
+
+    second = plan.model_copy(deep=True)
+    second.skills_main = in_plan_order(unchanged.skills_main, plan.skills_main)
+    second.skills_also = in_plan_order(unchanged.skills_also, plan.skills_also)
+    if not any(e.startswith("skills:") for e in check(second)):
+        return second, f"skills changes except the row order ({why})"
+    third = plan.model_copy(deep=True)
+    third.skills_main, third.skills_also = unchanged.skills_main, unchanged.skills_also
+    return third, f"skills changes ({why})"
+
+
 def salvage(
     plan: Plan, errors: list[str], master: MasterResume, check: Callable[[Plan], list[str]],
 ) -> tuple[Plan, list[str], list[str]]:
@@ -859,10 +924,10 @@ def salvage(
     Returns the plan, its remaining errors and what was left out."""
     left_out: list[str] = []
     fixed = plan.model_copy(deep=True)
-    if any(e.startswith("skills:") for e in errors):
-        unchanged = Plan.unchanged(master)
-        fixed.skills_main, fixed.skills_also = unchanged.skills_main, unchanged.skills_also
-        left_out.append("skills changes")
+    skill_errors = [e for e in errors if e.startswith("skills:")]
+    if skill_errors:
+        fixed, note = _salvage_skills(fixed, skill_errors, master, check)
+        left_out.append(note)
     bad = {m.group(1) for e in errors if (m := BULLET_ERROR.match(e))}
     if bad:
         fixed.bullet_edits = [e for e in fixed.bullet_edits if e.id not in bad]

@@ -119,3 +119,16 @@ def test_sites_that_refuse_the_bot_do_not_take_the_places_of_real_checks():
     result = expired_check.after_fetch(rows, get, TODAY, FakeBotState(), cfg, lambda *a: None)
     assert opened == ["https://careers.acme.example/jobs/7"]
     assert result.checked == 1 and result.not_opened == 4 and result.left == 0
+
+
+def test_workday_job_pages_wait_for_the_sunday_check():
+    """P4 / F25-11 (4 Dec, Cloud Run): 28 Workday job pages asked in a burst during /fetch
+    made Workday refuse (429). The /fetch link check leaves them to the Sunday check."""
+    get, opened = pages()
+    state = FakeBotState()
+    rows = [row("ing", "https://ing.wd3.myworkdayjobs.com/ICSGBLCOR/job/Warszawa/X_REQ-1"),
+            row("open", "https://open.example/2")]
+    result = expired_check.after_fetch(rows, get, TODAY, state, CFG, lambda pid, props: None)
+    assert opened == ["https://open.example/2"]
+    assert result.checked == 1 and result.not_opened == 1
+    assert "ing" not in (state.get(expired_check.FETCH_KEY) or {})  # asked again later

@@ -397,6 +397,15 @@ class _Run:
                 return ScreenResult(page_id=row.page_id, verdict="Unscreened",
                                     description_kind=kind)
             years_fix: dict[str, Any] = {}
+        elif kind == "snippet" and snippet_waits(self.config):
+            # P6 / F25-29 (4 Dec, your choice Y-4 a): a job with only a snippet (Adzuna's
+            # 300 characters) was screened on it and mostly landed in Needs review. It now
+            # waits for /jd like a job with no description; the free checks still skip it.
+            years_fix = years_update(row, jd)
+            early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
+            if early is None:
+                return ScreenResult(page_id=row.page_id, verdict="Unscreened",
+                                    description_kind=kind)
         else:
             years_fix = years_update(row, jd)
             early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
@@ -651,7 +660,7 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
         # (Phase 12 P12-01, 28 Oct: an Adzuna link matched only with its utm part).
         from urllib.parse import urlsplit
 
-        from jobengine.mail.fill import job_link
+        from jobengine.mail.fill import job_link, same_job_key
 
         wanted = job_link(ref)
         parts = urlsplit(wanted)
@@ -659,7 +668,8 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
         if wanted and base:
             near = {"property": "URL", "url": {"contains": base}}
             for pid, values in repo.query_rows(near):
-                if job_link(str(values.get("URL") or "")) == wanted:
+                # P8: a trailing slash or a referral code does not make another job either
+                if same_job_key(str(values.get("URL") or "")) == same_job_key(ref):
                     return job_row(pid, values)
     return None
 
@@ -712,6 +722,21 @@ def _usage_line(run: _Run) -> str | None:
     return usage.line() if usage is not None else None
 
 
+def snippet_waits(config: Any) -> bool:
+    """Notion Config screening.snippet_waits (default on): snippet-only jobs wait for /jd
+    instead of being screened on the snippet (P6, your choice of 4 Dec)."""
+    value = config.get("screening.snippet_waits") if config is not None else None
+    return str(value or "true").strip().lower() not in ("false", "off", "no", "0")
+
+
+def snippet_only_url(url: str | None) -> bool:
+    """The job's link is still Adzuna's: its description is Adzuna's snippet (the direct-link
+    step replaces the link when it finds the company's own page)."""
+    from urllib.parse import urlsplit
+
+    return "adzuna." in (urlsplit(url or "").hostname or "").lower()
+
+
 def pending_rows(repo: JobsRepo) -> list[JobRow]:
     """Rows waiting for your decision: Status Screened and an Apply or Needs review verdict."""
     rows = repo.query_rows({"and": [select_filter("Status", "Screened"),
@@ -739,5 +764,5 @@ def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
             for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
             if v.get("Status") in WAITING_STATUSES
             and ((v.get("Board") == "LinkedIn" and "linkedin." in str(v.get("URL") or ""))
-                 or pid in known)]
+                 or pid in known or snippet_only_url(v.get("URL")))]  # P6: Adzuna snippets
     return sorted(rows, key=lambda r: (r.board != "LinkedIn", r.board or ""))

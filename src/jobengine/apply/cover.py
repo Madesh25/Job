@@ -63,15 +63,42 @@ def pdf_text(pdf: bytes | None) -> str:
         return ""
 
 
-def _names(term: str, text: str) -> bool:
-    """The resume names the term, as words: "ci cd pipelines" is shown by "CI/CD pipelines"
-    (Phase 23 4-03, 8 Nov: it stayed in "not on it" after it was added)."""
+def _named(term: str, text: str) -> bool:
     if re.search(rf"(?<![\w]){re.escape(term)}(?![\w])", text, re.I):
         return True
     from jobengine.sweep.normalize import canon
 
     wanted = canon(term)
     return bool(wanted) and f" {wanted} " in f" {canon(text)} "
+
+
+def main_words(term: str) -> list[str]:
+    """P7 / F25-20 (4 Dec, ABN AMRO): "Azure (VNet, Azure Monitor)", "Kubernetes (AKS)" and
+    "CI/CD pipelines" stayed "not on it" while the bullets said Azure, AKS and CI/CD. The
+    words a term is known by: the name before the brackets, each name in them, and the name
+    without its trailing general words ("CI/CD pipelines" -> "CI/CD")."""
+    from jobengine.reference import GENERAL_WORDS
+
+    head, _, inner = term.partition("(")
+    head = head.strip()
+    parts = [p.strip(" )") for p in inner.split(",")]
+    out = [w for w in [head, *parts] if w]
+    words = head.split()
+    while len(words) > 1 and words[-1].casefold() in GENERAL_WORDS:
+        words.pop()
+    short = " ".join(words)
+    # Only a short form that is still a tool name ("CI/CD", "SRE"); "Azure DevOps" never
+    # becomes "Azure".
+    if words and short != head and ("/" in short or short.isupper()):
+        out.append(short)
+    return list(dict.fromkeys(out))
+
+
+def _names(term: str, text: str) -> bool:
+    """The resume names the term, as words: "ci cd pipelines" is shown by "CI/CD pipelines"
+    (Phase 23 4-03, 8 Nov: it stayed in "not on it" after it was added), or by one of its
+    main words (P7)."""
+    return _named(term, text) or any(_named(w, text) for w in main_words(term))
 
 
 def cover(terms: list[str], resume_text: str) -> tuple[list[str], list[str]]:

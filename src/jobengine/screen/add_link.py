@@ -204,6 +204,8 @@ def company_from_host(url: str) -> str:
     name = labels[-1] if labels else ""
     if not name or name in HOST_WORDS or name.isdigit():
         return ""
+    if len(name) <= 2:  # P8 / F25-21 (4 Dec): careers.ey.com gave "Ey": a two-letter name is EY
+        return name.upper()
     return name[:1].upper() + name[1:]
 
 

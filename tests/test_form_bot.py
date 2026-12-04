@@ -106,8 +106,18 @@ FORM = """<!doctype html><html><head><title>Apply: DevOps Engineer</title></head
     fetch('https://jobs.example.com/autosave', {method: 'POST', body: 'x'}).catch(() => {});
   });
 </script></body></html>"""
+# A visible reCAPTCHA v2 checkbox (304 x 78): it stops the dry run.
 CAPTCHA = ("<html><body><label for=a>Email</label><input id=a>"
-           "<div class='g-recaptcha'></div></body></html>")
+           "<div class='g-recaptcha' style='width:304px;height:78px'></div></body></html>")
+# P2 / F25-09 (4 Dec, Snowflake on Ashby): invisible reCAPTCHA Enterprise, badge and frames
+# hidden: nothing to solve, so it does not stop the dry run.
+HIDDEN_CAPTCHA = (
+    "<html><body><label for=a>Email</label><input id=a>"
+    "<div class='grecaptcha-badge' style='visibility:hidden;width:256px;height:60px'>"
+    "<iframe src='https://www.google.com/recaptcha/enterprise/anchor?k=x' width=256 height=60>"
+    "</iframe></div><div style='visibility:hidden'><iframe "
+    "src='https://www.google.com/recaptcha/enterprise/bframe?k=x' width=400 height=580>"
+    "</iframe></div></body></html>")
 
 
 def _browser_ready() -> bool:
@@ -165,6 +175,14 @@ def test_a_captcha_stops_the_dry_run(tmp_path, monkeypatch):
                               folder=tmp_path, prepare=_serve(CAPTCHA))
     assert result.stopped.startswith("the page asks for a captcha")
     assert result.answers == []
+
+
+@browser
+def test_an_invisible_recaptcha_does_not_stop_the_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 100)
+    result = form_bot.dry_run(settings(), "https://jobs.example.com/apply", VALUES, [],
+                              folder=tmp_path, prepare=_serve(HIDDEN_CAPTCHA))
+    assert not (result.stopped or "").startswith("the page asks for a captcha")
 
 
 def test_dryrun_sends_the_screenshot_and_the_answers(tmp_path, monkeypatch):

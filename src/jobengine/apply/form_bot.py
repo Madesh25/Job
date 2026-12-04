@@ -544,8 +544,20 @@ READ_JS = r"""
     return label || el.name || el.id || '';
   };
   const blockers = [];
-  if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
-    'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile')) {
+  /* P2 / F25-09 (4 Dec, Snowflake on Ashby): invisible reCAPTCHA Enterprise loads its badge
+     and both frames with visibility hidden; a person sees nothing and solves nothing, Google
+     only scores the visit. A captcha counts only when its challenge can be seen: not
+     hidden, not display none, not transparent, with a size. The bot still never solves one. */
+  const challenge = n => {
+    if (n.closest('.grecaptcha-badge')) { return false; }
+    const st = getComputedStyle(n);
+    const box = n.getBoundingClientRect();
+    return st.visibility !== 'hidden' && st.display !== 'none' &&
+      parseFloat(st.opacity || '1') > 0 && box.width > 0 && box.height > 0;
+  };
+  if ([...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
+    'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile')]
+    .some(challenge)) {
     blockers.push('captcha');
   }
   if ([...document.querySelectorAll('input[type=password]')].some(shown)) {
@@ -733,11 +745,20 @@ SHOWN_JS = r"""
 
 
 READBACK_MS = 500  # P3: a React form clears a typed value a moment after it is typed
+# P1 / F25-10 (4 Dec, DEV on Cloud Run): a dry run of ABN AMRO's careers page went over the
+# 2 GiB of the instance ("Memory limit of 2048 MiB exceeded"), which restarted with no reply.
+# Chromium now starts lean: /dev/shm is memory on Cloud Run, no GPU, one renderer process.
+LEAN_ARGS = ("--disable-dev-shm-usage", "--disable-gpu", "--renderer-process-limit=1",
+             "--disable-extensions", "--disable-background-networking")
+# What a form never needs: in a dry run these are not loaded (they are not "sent" either,
+# so they are not counted as blocked).
+HEAVY_TYPES = frozenset({"image", "media", "font"})
 
 
 def _launch(playwright: Any) -> Any:
     path = os.environ.get(CHROMIUM_ENV) or None
-    return playwright.chromium.launch(headless=True, executable_path=path)
+    return playwright.chromium.launch(headless=True, executable_path=path,
+                                      args=list(LEAN_ARGS))
 
 
 # Requests that only read the job and build the form, though they are POSTs (16 Nov, real
@@ -763,6 +784,10 @@ def _guard(s: Settings, blocked: list[str],
         url = request.url
         if url.startswith(("data:", "blob:", "about:")):
             route.continue_()
+            return
+        if (getattr(request, "resource_type", "") in HEAVY_TYPES
+                and not (sending and sending.on)):
+            route.abort()  # P1: images, media and fonts are not needed to fill a form
             return
         if (request.method.upper() not in SAFE_METHODS and url not in READ_ONLY_POSTS
                 and not (sending and sending.on)):
@@ -1091,7 +1116,9 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             folder.mkdir(parents=True, exist_ok=True)
             safe = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60] or "form"
             path = folder / f"{now():%Y%m%d-%H%M%S}-{safe}.png"
-            page.screenshot(path=str(path), full_page=True)
+            # P1: on Cloud Run the disk is memory and a full-page shot of a long page is
+            # heavy: the visible part only there; the whole page on your PC.
+            page.screenshot(path=str(path), full_page=s.app_env == "local")
             result.screenshot = path
         except Exception as exc:
             log.warning("dry run of %s failed: %s", url, exc)

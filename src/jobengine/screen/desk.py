@@ -318,6 +318,9 @@ def match_counts(body: list[str]) -> dict[str, int]:
 ONE_AT_A_TIME = ("Check the resume: tap Approve resume, or Rebuild to change it. Then you "
                  "get the job link to apply, and the next job comes after I applied or Not "
                  "applying.")
+# P1 (4 Dec): bot_state {"job", "started"} while a dry run runs; left set when the instance
+# died in it (out of memory), and the next start-up says so.
+DRYRUN_RUNNING_KEY = "dryrun.running"
 PENDING_COUNTRY = "pending.country"  # bot_state: {"country": <Country option> | None,
 #                                                  "scope": "today" | "week" | "all"}
 # Phase 23 3-01 (8 Nov): a bare /pending in Telegram shows the jobs today's /fetch found
@@ -344,6 +347,20 @@ CHOOSE_COUNTRY = ("Which country do you want to review now? Only that country's 
 # more than PENDING_OLD_DAYS ago now comes after the newer ones and its card says its age;
 # nothing is expired or hidden.
 PENDING_OLD_DAYS = 14
+
+
+# P5 / F25-12 (4 Dec): Adzuna's site refuses Cloud Run and shows its pages only in Europe,
+# so a job that has only Adzuna's snippet says how to get its text.
+ADZUNA_ONLY = ("🔎 Adzuna only: its link opens only from Europe (a VPN from India); or "
+               "/jd <link> and paste the company's own job page.")
+
+
+def adzuna_only(row: JobRow, kind: str | None) -> bool:
+    """The job's link is Adzuna's and its description is not the full one."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(row.url or "").hostname or "").lower()
+    return "adzuna." in host and kind != "full"
 
 
 def old_job_age(row: JobRow, today: date) -> int | None:
@@ -379,6 +396,7 @@ LINKEDIN_PASTE = ("Open the link, save the page (Ctrl+S; Chrome or Edge: \"Webpa
                   "description, paste it and tap Done. The bot saves it in Notion, screens the "
                   "job (one AI call), shows its card, then the next job.")
 MIN_PASTE_CHARS = 80  # a /done paste shorter than this is not a job description (10 Nov)
+SNIPPET_PASTE_CHARS = 600  # shorter: asked once whether it is really the whole job (F25-30)
 JD_DAYS = 3  # /jd shows the jobs posted in the last 3 days (10 Nov, your request)
 JD_BOARD_KEY = "jd_board"  # bot_state: {"board": the /jd board you tapped, None for all}
 SAVED_PAGE_WHICH = ("{name}: which job is it? Open it with /jd first (or send /jd <the job's "
@@ -855,13 +873,14 @@ class Desk:
             place += f" · posted {age} days ago"
         _jd, kind = description(body)
         counts = match_counts(body)
+        adzuna = adzuna_only(row, kind)
         if kind != "full" and not any(counts.values()) and not row.gaps:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:
             match = [gaps_line(row), why_line(row, body, self.irish_permits(row))]
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}", f"{row.company}, {row.role}",
-                 f"📍 {place}", *match]
+                 f"📍 {place}", *match, *([ADZUNA_ONLY] if adzuna else [])]
         if row.url:
             lines.append(short_link(row.url) or row.url)
         keys = []
@@ -1527,10 +1546,15 @@ class Desk:
                     facts=facts_mod.facts(self.s, config), saved=saved, job=job or url,
                     state=self.state, day=now.date().isoformat())
                 finish = form_submit.finisher(form_submit.tick_privacy(config), verify)
-        result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
-                                  ai=self._form_ai(values, body, profile, saved),
-                                  resume=self._approved_resume(row.page_id) if row else None,
-                                  finish=finish, stop=stop)
+        self.state.set(DRYRUN_RUNNING_KEY, {"job": job or url, "started": now.isoformat(
+            timespec="minutes")})  # P1: if the instance dies, the next start says so
+        try:
+            result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
+                                      ai=self._form_ai(values, body, profile, saved),
+                                      resume=self._approved_resume(row.page_id) if row else None,
+                                      finish=finish, stop=stop)
+        finally:
+            self.state.set(DRYRUN_RUNNING_KEY, {})
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
         replies = []
@@ -1542,6 +1566,9 @@ class Desk:
             replies.append(Reply(f"Dry run screenshot{f': {job}' if job else ''}{sent}",
                                  document=(result.screenshot.name,
                                            result.screenshot.read_bytes())))
+            if self.s.app_env != "local":  # P1: Cloud Run's disk is memory; the bytes are sent
+                result.screenshot.unlink(missing_ok=True)
+                result.screenshot = None
         buttons: list[tuple[str, str]] = []
         if not result.stopped and result.submitted != form_submit.UNCLEAR:
             run_id = form_review.record(self.state, job=job, job_id=row.page_id if row else "",
@@ -1554,6 +1581,21 @@ class Desk:
         text = run_log.brief(form_bot.report(result, job), form_bot.report(result, job, True))
         replies.append(Reply(text[:MAX_TEXT], buttons))
         return replies
+
+    def interrupted_dry_run(self) -> Reply | None:
+        """At start-up: the dry run that was running when the bot stopped (P1, F25-10: on
+        Cloud Run an instance that runs out of memory restarts and you got no reply)."""
+        try:
+            left = self.state.get(DRYRUN_RUNNING_KEY) or {}
+        except Exception:  # Notion down at start-up: nothing to say
+            return None
+        if not left.get("job"):
+            return None
+        self.state.set(DRYRUN_RUNNING_KEY, {})
+        return Reply(f"⚠️ The dry run of {left['job']} (started {left.get('started', '?')}) "
+                     "stopped without a result: the bot restarted while it ran (on Cloud Run "
+                     "most likely out of memory). Try it again; if it stops again, apply on "
+                     "this one yourself and tell Claude Code.")
 
     def _submitted(self, job_id: str, job: str, result: Any, now: datetime) -> list[Reply]:
         """A form the bot submitted and the company confirmed: the job is Applied today."""
@@ -1665,7 +1707,8 @@ class Desk:
     def _fill_queued(self, by: str, now: datetime) -> list[Reply]:
         from jobengine.apply import queue
 
-        jobs = queue.take(self.state, by, now)
+        parallel = queue.parallel_for(self.s)  # P1: one browser at a time on Cloud Run
+        jobs = queue.take(self.state, by, now, parallel)
         if not jobs:
             return []
         gate = self._submit_open(self.deps.config(), now)
@@ -1678,7 +1721,7 @@ class Desk:
             with run_log.joined(run):
                 return self.dry_run_job(job, submit=True)
 
-        for job, got in zip(jobs, queue.run_parallel(jobs, fill), strict=True):
+        for job, got in zip(jobs, queue.run_parallel(jobs, fill, parallel), strict=True):
             queue.finish(self.state, job, gate_open=gate)
             if isinstance(got, Exception):
                 replies.append(Reply(f"Dry run of {job} failed: {got}"))
@@ -4186,7 +4229,7 @@ class Desk:
         # Rows with no description wait for /jd, whatever their board (8 Oct).
         waiting.note(self.state, (r.page_id for r in summary.results
                                   if r.verdict == "Unscreened"
-                                  and r.description_kind == "none"), self.today())
+                                  and r.description_kind in ("none", "snippet")), self.today())
         return self._summary_text(summary), summary
 
     # ------------------------------------------------------------ /autopilot
@@ -4517,6 +4560,13 @@ class Desk:
             return [Reply(f"Only {len(text)} characters collected: that is not a job "
                           "description. Paste the whole text (or send the saved page), then "
                           "/done.")]
+        if len(text) < SNIPPET_PASTE_CHARS and capture.fields.get("short_ok") != str(len(text)):
+            # F25-30 (4 Dec): 145 characters were saved and screened as the description.
+            capture.fields["short_ok"] = str(len(text))
+            self.captures.save(capture)
+            return [Reply(f"Only {len(text)} characters: this looks like a snippet, not the "
+                          "whole job page. Paste more (or send the saved page), or send /done "
+                          "again to use it anyway.")]
         assert capture.page_id is not None
         self.captures.clear()
         return self._save_description(capture.page_id, text, "pasted")

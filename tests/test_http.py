@@ -290,22 +290,38 @@ def test_a_workday_429_pauses_every_workday_site_once_then_leaves_workday(transp
 
 def test_workday_job_pages_follow_the_workday_pause(transport, monkeypatch):
     """19 Nov /fetch: the job-link lookup asked McKesson's Workday site during the pause, and
-    the closed-job check asked 31 Workday job pages after it, all refused."""
+    the closed-job check asked 31 Workday job pages after it, all refused.
+    P4 / F25-11 (4 Dec, Cloud Run): one refusal left all 31 Workday sites for 6 hours. Now
+    the site that refused waits alone; a second site refusing in a row stops all of Workday."""
     calls, responses = transport
     now = [100.0]
     monkeypatch.setattr(http, "_clock", lambda: now[0])
     monkeypatch.setattr(http, "_sleep", lambda w: now.__setitem__(0, now[0] + w))
     page = "https://mastercard.wd1.myworkdayjobs.com/CorporateCareers/job/Dublin/SRE_R-1"
+    other = "https://ing.wd3.myworkdayjobs.com/ICSGBLCOR/job/Warszawa/X_REQ-1"
     responses.append(httpx.Response(429, headers={"content-type": "text/html"}))
     with pytest.raises(http.HttpError) as info:
         http.get_page(page, s=S)
     assert info.value.status == 429
     asked = len(calls)
-    for url in (page, "https://ing.wd3.myworkdayjobs.com/ICSGBLCOR/job/Warszawa/X_REQ-1"):
-        with pytest.raises(http.HttpError, match="not asked again"):
-            http.get_page(url, s=S)
     with pytest.raises(http.HttpError, match="not asked again"):
-        http.post_json(WORKDAY, json={}, s=S)  # the job boards wait too
+        http.get_page(page, s=S)  # the site that refused waits
+    assert len(calls) == asked
+    responses.append(httpx.Response(200, html="<p>ing job</p>"))
+    assert http.get_page(other, s=S)[1] == "<p>ing job</p>"  # another Workday site goes on
+    responses.append(httpx.Response(200, json={"total": 0}))
+    assert http.post_json(WORKDAY, json={}, s=S) == {"total": 0}  # and the job boards
+
+    # Two different sites refused in a row: all of Workday is left alone.
+    responses.append(httpx.Response(429, headers={"content-type": "text/html"}))
+    with pytest.raises(http.HttpError):
+        http.get_page("https://pwc.wd3.myworkdayjobs.com/Global/job/Krakow/SRE_1", s=S)
+    responses.append(httpx.Response(429, headers={"content-type": "text/html"}))
+    with pytest.raises(http.HttpError):
+        http.get_page(other, s=S)
+    asked = len(calls)
+    with pytest.raises(http.HttpError, match="not asked again"):
+        http.post_json(WORKDAY, json={}, s=S)
     assert len(calls) == asked
     responses.append(httpx.Response(200, html="<p>job</p>"))
     assert http.get_page("https://jobs.lever.co/acme/1", s=S)[1] == "<p>job</p>"  # others go on

@@ -1539,6 +1539,9 @@ def run(
 
     register_menu(client, s)
     client.send_message(str(s.telegram_chat_id), telegram_text("Job Engine bot started.", s))
+    note = desk.interrupted_dry_run() if desk is not None else None  # P1
+    if note is not None:
+        client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
     offset: int | None = None
     started = time.time()
     next_check = clock()

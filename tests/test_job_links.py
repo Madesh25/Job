@@ -779,6 +779,8 @@ def test_a_site_that_could_not_be_checked_is_noted_once_and_waits_for_jd():
     assert (result.unchecked, result.not_yet, result.ghosts) == (1, 0, [])
     assert d.repo.rows["p0"]["Screen verdict"] == "Unscreened"
     assert "could not be checked" in d.repo.rows["p0"]["body"][-1]
+    # P5 (4 Dec): the note says which step failed
+    assert "(no careers page found for it)" in d.repo.rows["p0"]["body"][-1]
     later = deps([row()], state=state)
     later.repo, later.today = d.repo, TODAY + timedelta(days=job_links.RETRY_DAYS + 1)
     job_links.run(later, BOARDS)

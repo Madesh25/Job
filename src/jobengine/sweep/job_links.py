@@ -1576,6 +1576,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 return
             result.boards_learned.extend(learned)
 
+    careers_seen: dict[str, str] = {}  # page id -> the careers page this lookup used (P5)
+
     def lookup(page_id: str, values: dict[str, Any]) -> str | None:
         """One job: its link on the company's site, written to Notion. The label or None."""
         # "DevOps Engineer @ Scalo" (Adzuna) is searched for as "DevOps Engineer"
@@ -1587,6 +1589,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if found is None:
             careers = careers_page(company, country, page_id)
             if careers:
+                careers_seen[page_id] = careers
                 found = from_site(deps, careers, company, role, city, country, job_boards)
         # With a careers page read, a search for the exact job finds no more (30 Oct:
         # 0 of 20), so the searches go to the next companies instead.
@@ -1657,7 +1660,12 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if seen:
             why = "the job is on its job list, but its page could not be read"
         elif not getattr(_CHECK, "read", False):
-            why = "no job list found on its site, or the site did not answer"
+            # P5 / F25-12 (4 Dec, Lufthansa Systems from Adzuna): the note did not say which
+            # step failed; now it names the careers page that did not answer, or says none
+            # was found.
+            where = careers_seen.get(page_id, "")
+            why = (f"its careers page {where} did not answer or listed no jobs" if where
+                   else "no careers page found for it")
         elif getattr(_CHECK, "partial", False):  # 2 Nov: Infor's list needs the browser
             why = "its job list needs the browser, and no browser page was left for it"
         elif company_key(company) in incomplete:  # 2 Nov: Capgemini's board, Dutch jobs
