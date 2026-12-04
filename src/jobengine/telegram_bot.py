@@ -1696,7 +1696,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    from jobengine import logsetup
+
+    logsetup.setup(logging.INFO)  # P17: JSON with a severity on Cloud Run, plain on the PC
     try:
         s = get_settings()
         if s.bot_mode == "webhook" and not args.fake:

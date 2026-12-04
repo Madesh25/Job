@@ -47,3 +47,13 @@ variable "scheduler_enabled" {
   type        = bool
   default     = false
 }
+
+variable "alert_email" {
+  description = <<-EOT
+    P17 (4 Dec): where Cloud Monitoring mails a crash ("Memory limit" exceeded, an ERROR in
+    the bot's logs) and a failed uptime check on /health. Empty (the default): no alert is
+    made. Put it in terraform.tfvars only (never in this repository).
+  EOT
+  type        = string
+  default     = ""
+}

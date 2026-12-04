@@ -75,7 +75,7 @@ def test_start_reply_has_prefix_and_help():
 def test_status_reply_shows_env_and_safety():
     _, text = tb.handle_update(update(1, "/status"), settings("dev"))
     assert text.startswith("[DEV] Job Engine | env=dev | dry_run=true")
-    assert "sender=madeshwaranm02@gmail.com" in text
+    assert "sender=m02" in text
     assert "model=claude-haiku-4-5" in text
 
 

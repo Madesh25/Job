@@ -61,5 +61,6 @@ your PC with your own Google login; the bot and GitHub never run it.
 | `secrets.tf` | secret containers and read access (dev never reads a prod secret) |
 | `run.tf` | Cloud Run `job-engine-dev` and `job-engine-prod`, public invoker |
 | `scheduler.tf` | the 12 Cloud Scheduler jobs of B4 |
+| `monitoring.tf` | P17: mail on out of memory or an ERROR, uptime check of /health (only with `alert_email` set) |
 | `outputs.tf` | the GitHub repository variables |
 | `imports.tf.example` | adopting what exists |
