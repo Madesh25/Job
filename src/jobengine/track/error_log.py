@@ -236,6 +236,12 @@ def problem_of(record: logging.LogRecord) -> Problem | None:
     else:  # the line in the code that logged it, and why
         lines = str(record.msg).splitlines() or [""]
         shape = _blank(_FORMAT.sub("…", lines[0]))
+        if not re.search(r"[A-Za-z]{3}", shape):
+            # P16 / F25-14 (4 Dec): log.warning("%s: %s", ...) gave "gmail failed: m02: ..."
+            # and "jooble skipped: ..." one row titled "…". The message's own words before
+            # its first colon tell them apart.
+            head = _blank(first_line.split(":", 1)[0])
+            shape = f"{head}: {shape}" if head else shape
     pattern = f"{level}|{stage}|{cause}|{shape[:200]}"
     title = redact(_blank(first_line) if level == LEVEL_ERROR else shape)[:TITLE_CHARS]
     created = record.created
