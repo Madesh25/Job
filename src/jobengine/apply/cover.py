@@ -39,6 +39,11 @@ Rules (never break them):
 - No greeting placeholders like [Name], no address block, no subject line. Start with
   "Dear Hiring Team," and end with "Kind regards," and the candidate's name from RESUME.
 - No em dashes or en dashes.
+- Sound like a person, not a template: short sentences, plain words. The first two lines
+  tell one concrete thing from RESUME (a migration, a pipeline, a platform you ran) and what
+  it changed. Never write "express my interest", "aligns with", "I am drawn to",
+  "Additionally", "proficient in", "enterprise-grade", "leverage", "passionate",
+  "dynamic", "thrilled", "I am confident that", "valuable asset".
 """ + facts_mod.RULES + """
 Answer with JSON only: {"letter": "<the letter>"}"""
 
@@ -144,8 +149,32 @@ def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
     return line + "."
 
 
+# P10 / F25-22 (4 Dec, EY): the letter read as AI-written ("I am writing to express my
+# interest in", "aligns with my professional focus", "I am drawn to", "Additionally").
+# What still slips past the prompt is said plainly.
+STOCK_PHRASES = (
+    (r"\bI am writing to express my (?:strong )?interest in\b", "I am applying for"),
+    (r"\bI would like to express my (?:strong )?interest in\b", "I am applying for"),
+    (r"\b(?:aligns|align) (?:closely |well )?with\b", "fits"),
+    (r"\bI am (?:particularly )?drawn to\b", "I want"),
+    (r"(?m)(?:^|(?<=[.!?] ))Additionally,\s*", ""),
+    (r"\bproficient in\b", "experienced with"),
+    (r"\benterprise-grade\b", "large"),
+    (r"\bleverag(?:e|ing)\b", "use"),
+    (r"\bI am confident that\b", "I think"),
+)
+
+
+def plain_words(text: str) -> str:
+    for pattern, plain in STOCK_PHRASES:
+        text = re.sub(pattern, plain, text, flags=re.I)
+    # A sentence that now starts in lowercase (after "Additionally, " went) gets its capital.
+    return re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), text)
+
+
 def _clean(text: str) -> str:
     text = text.replace(chr(0x2014), ", ").replace(chr(0x2013), "-")  # em, en dash
+    text = plain_words(text)
     return "\n\n".join(" ".join(p.split()) for p in text.split("\n\n") if p.strip())
 
 
