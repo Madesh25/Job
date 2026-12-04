@@ -1200,7 +1200,7 @@ def handle_callback(
         with Typing(client, sender):
             run_screen(client, s, sender, desk, limit=int(count), scope=scope or "all")
         return
-    with Typing(client, sender), SlowWatch(client, sender, data):
+    with Typing(client, sender), SlowWatch(client, sender, data, s=s):
         if desk is None:
             replies = [Reply("Buttons are not available in this bot.")]
         else:
@@ -1436,6 +1436,9 @@ SLOW_SECONDS = 90.0
 SLOW_TEXT = ("Still working on it (over {seconds} seconds). Where it is now has been written "
              "to the bot window. If nothing comes in 5 more minutes, restart the bot and send "
              "Claude Code the bot window lines.")
+# P15 / F25-26 (4 Dec): on Cloud Run there is no bot window to read or restart.
+SLOW_TEXT_CLOUD = ("Still working on it (over {seconds} seconds). Where it is now is in the "
+                   "logs and the Run Log. If nothing comes in 5 more minutes, send /bug.")
 
 
 class SlowWatch:
@@ -1444,8 +1447,9 @@ class SlowWatch:
     "typing" for minutes with nothing in the log)."""
 
     def __init__(self, client: TelegramClient, chat_id: str, what: str,
-                 seconds: float = SLOW_SECONDS):
+                 seconds: float = SLOW_SECONDS, s: Settings | None = None):
         self.client, self.chat_id, self.what, self.seconds = client, chat_id, what, seconds
+        self.s = s
         self._timer: threading.Timer | None = None
 
     def _fire(self) -> None:
@@ -1456,8 +1460,11 @@ class SlowWatch:
         except (RuntimeError, ValueError, OSError):  # stderr closed or not a real file
             log.exception("could not write the stacks")
         try:
+            cloud = self.s is not None and self.s.app_env != "local"
+            text = (SLOW_TEXT_CLOUD if cloud else SLOW_TEXT).format(seconds=int(self.seconds))
+            # P15: through the labelled path like every reply ([DEV] on DEV)
             self.client.send_message(self.chat_id,
-                                     SLOW_TEXT.format(seconds=int(self.seconds)))
+                                     telegram_text(text, self.s) if self.s else text)
         except TelegramError as exc:
             log.warning("could not send the slow note: %s", exc)
 

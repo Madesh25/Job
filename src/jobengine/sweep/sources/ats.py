@@ -483,9 +483,11 @@ class WorkdayTurns:
     bot_state, so the next /fetch, even after a restart, leaves Workday alone until the
     rest time (http.SLOW_CLOSE) is over instead of being refused again."""
 
-    def __init__(self, cfg: Mapping[str, Any], state: Any, now: datetime) -> None:
+    def __init__(self, cfg: Mapping[str, Any], state: Any, now: datetime,
+                 where: str = "this PC") -> None:
         self.state = state
         self.now = now
+        self.where = where  # P15 / F25-15 (4 Dec): "Cloud Run" when the bot runs there
         self.per_run = max(1, int(cfg.get("workday_sites_per_run", 10)))
         self.every = timedelta(hours=float(cfg.get("workday_read_every_hours", 20)))
         saved: Mapping[str, Any] = {}
@@ -539,7 +541,7 @@ class WorkdayTurns:
         until = self.resting()
         if until is not None and not self.now_read:
             hours = max(1, round((until - self.now).total_seconds() / 3600))
-            return (f"Workday: not asked (it refused this PC earlier; asked again in about "
+            return (f"Workday: not asked (it refused {self.where} earlier; asked again in about "
                     f"{hours} h); its {self.total} sites wait")
         text = f"Workday: {self.now_read} of {self.total} sites read"
         if self.recent:
@@ -547,7 +549,7 @@ class WorkdayTurns:
         if self.waiting:
             text += f"; {self.waiting} in the next runs"
         if left > 0:
-            text += (f"; Workday refused this PC, asked again in about "
+            text += (f"; Workday refused {self.where}, asked again in about "
                      f"{max(1, round(left / 3600))} h")
         return text
 
@@ -557,8 +559,8 @@ class WorkdayTurns:
             self.refused_until = max(self.refused_until or self.now,
                                      self.now + timedelta(seconds=left))
             # One Error Log row a day (Site problem, rate limited) instead of one per site.
-            log.info("Workday refused this PC (HTTP 429): no Workday site is asked until %s",
-                     self.refused_until.strftime("%d %b %H:%M UTC"))
+            log.info("Workday refused %s (HTTP 429): no Workday site is asked until %s",
+                     self.where, self.refused_until.strftime("%d %b %H:%M UTC"))
         if self.state is None:
             return
         cutoff = self.now - timedelta(days=WORKDAY_FORGET_DAYS)
@@ -1576,7 +1578,8 @@ def fetch(
     # LOG-08: fewer searches per Workday site (each one is a request Workday counts).
     wd_terms = tuple(cfg.get("workday_search_terms") or terms)
     wd_pages = int(cfg.get("workday_pages_per_term", 1))
-    turns = WorkdayTurns(cfg, state, now or datetime.now(UTC))
+    turns = WorkdayTurns(cfg, state, now or datetime.now(UTC),
+                         "this PC" if s.app_env == "local" else "Cloud Run")
     workers = max(1, int(s.sweep.get("workers", 8)))
     detector = Detector(s, page, get, state, today)
     active = [c for c in companies if c.active]
