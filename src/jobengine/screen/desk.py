@@ -251,6 +251,21 @@ def same_page(a: str, b: str) -> bool:
     return short_id(a) == short_id(b)
 
 
+def matched_skills(body: list[str]) -> list[str]:
+    """Your skills the newest screening matched to the job (its Strong rows first, then
+    Transferable): the stack line of a LinkedIn note (P11)."""
+    start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
+    if start is None:
+        return []
+    found: dict[str, list[str]] = {"Strong": [], "Transferable": []}
+    for line in body[start + 1:]:
+        if MATRIX_LINE.match(line):
+            parts = [p.strip() for p in line.split("|")]
+            if parts[0] in found and len(parts) > 2 and parts[2] and parts[2] != "none":
+                found[parts[0]].append(parts[2].split("(")[0].strip())
+    return [*found["Strong"], *found["Transferable"]]
+
+
 def match_rows(body: list[str]) -> list[tuple[str, str]]:
     """(Strong | Transferable | Gap, the requirement) of the newest "Screening (" section."""
     start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
@@ -2135,7 +2150,10 @@ class Desk:
             return [Reply(f"No LinkedIn connection at {values.get('Company') or 'this company'} "
                           "in the 🤝 LinkedIn Connections table.")]
         today = self.today()
-        reply = Reply(self.referral_messages(values, matches)[:MAX_TEXT])
+        from jobengine.contacts import linkedin_notes
+
+        stack = linkedin_notes.stack_words(matched_skills(self.repo.read_body(job_id)))
+        reply = Reply(self.referral_messages(values, matches, stack)[:MAX_TEXT])
         pid = short_id(job_id)
         open_ones = [m for m in matches[:connections.MAX_SHOWN] if not m.asked_on(today)]
         if open_ones and self.connections is not None:  # LOG-02: mark them Asked
@@ -2176,8 +2194,8 @@ class Desk:
                       f"Referral first and the next asks leave them out for "
                       f"{connections.ASKED_DAYS} days.")]
 
-    def referral_messages(self, values: dict[str, Any],
-                          matches: list[connections.Match]) -> str:
+    def referral_messages(self, values: dict[str, Any], matches: list[connections.Match],
+                          stack: str | None = None) -> str:
         """A LinkedIn message per connection (the peer note), to send yourself."""
         from jobengine.contacts import linkedin_notes
 
@@ -2216,7 +2234,8 @@ class Desk:
             asked = m.asked_on(today)
             note = linkedin_notes.note(template, name=p.name, role=values.get("Role") or "",
                                        company=company, link=values.get("URL") or "",
-                                       me=str(me or ""), status=values.get("Status"))
+                                       me=str(me or ""), status=values.get("Status"),
+                                       stack=stack or linkedin_notes.DEFAULT_STACK)
             head = f"{p.name} ({p.position or m.kind}, {m.country or 'location unknown'})"
             if asked:
                 head += f": asked on {asked:%d %b}, wait before asking again"
@@ -2382,11 +2401,13 @@ class Desk:
         templates = {kind: config.get(f"linkedin.note_{kind}") or base.get(kind)
                      for kind in ("peer", "recruiter", "hiring")}
         me = config.get("linkedin.signature") or self.s.apply_pack.get("linkedin_signature")
+        stack = linkedin_notes.stack_words(matched_skills(self.repo.read_body(job_id)))
         text = linkedin_notes.notes(
             rows, role=values.get("Role") or "",
             company=without_region(values.get("Company") or ""),
             link=values.get("URL") or "", me=str(me or ""),
-            templates={k: v for k, v in templates.items() if v}, status=values.get("Status"))
+            templates={k: v for k, v in templates.items() if v}, status=values.get("Status"),
+            stack=stack)
         return [Reply(text[:MAX_TEXT])]
 
     # ------------------------------------------------------------ /fetchcontacts
