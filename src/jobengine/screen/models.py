@@ -225,7 +225,7 @@ _GAP_LEAD_IN = re.compile(
     r"^(?:deep\s+dive\s+into\s+|"
     r"(?:(?:strong|solid|deep|good|proven|extensive|excellent|hands-on|demonstrated)\s+)?"
     r"(?:(?:at\s+least|minimum(?:\s+of)?|min\.?|over)\s+)?"
-    r"(?:\d+\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?)?"
+    r"(?:\d+(?:\s*-\s*\d+)?\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?)?"
     r"(?:(?:professional|working|hands-on|commercial|practical)\s+)?"
     r"(?:experience|knowledge|expertise|familiarity|proficiency|understanding)\s+"
     r"(?:with|in|of|on|using|across)\s+)", re.I)
@@ -233,19 +233,106 @@ FIELD_WORDS = frozenset({
     "engineering", "information technology", "computer science", "computer engineering",
     "it", "technology", "science", "mathematics", "a related field", "related field",
     "bachelor's degree", "master's degree", "degree",
+    "devops", "platform engineering",  # P9: the field of every job you look at, not a gap
 })
 MAX_GAP_WORDS = 5  # longer, after the lead-in is gone: a sentence, not a skill
+# P9 / F25-13, F25-25 (4 Dec): more ways a requirement is phrased around its skill.
+_MORE_LEAD_INS = re.compile(
+    r"^(?:(?:strong|solid|good|deep|basic|working)\s+)?(?:command|knowledge|understanding|"
+    r"grasp)\s+of\s+|^experience\s+(?:supporting|managing|building|designing|running|"
+    r"working\s+with|coordinating)\s+|^(?:hands-on\s+)?(?:production\s+)?experience\s+"
+    r"(?:with|in|of)\s+|^certifications?\s+(?:such\s+as|like|in)\s+|^ability\s+to\s+",
+    re.I)
+_TAILS = re.compile(r"(?:,\s*(?:including|such as|e\.g\.?|for example)\b.*$|"
+                    r"\s+(?:implementation\s+)?experience$|\s+skills?$)", re.I)
+_COMMENT = re.compile(r"\s*\(([^()]*)\)")
+SOFT_SKILLS = re.compile(
+    r"\b(?:communication|interpersonal|analytical|critical thinking|problem[- ]solving|"
+    r"stakeholder|teamwork|team player|leadership|ownership|attitude|mindset|attention to "
+    r"detail|presentation|organi[sz]ational|time management|self-motivated|proactive)\b", re.I)
+
+
+def _no_comment(text: str) -> str:
+    """Brackets that hold a comment go ("Golang (modern programming language requirement;
+    candidate has Python)"); short ones that name the tool stay ("Kubernetes (AKS)")."""
+    def keep(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        return m.group(0) if len(inner.split()) <= 3 and ";" not in inner else ""
+    return _COMMENT.sub(keep, text)
+
+
+def requirement_skills(text: str | None) -> list[str]:
+    """P9: the skills a requirement names, short ("Istio or Linkerd" -> Istio, Linkerd;
+    "Certifications such as AZ-400, AZ-104" -> AZ-400, AZ-104), or [] when it names none
+    (a field, a soft skill, a sentence)."""
+    raw = " ".join(str(text or "").split()).strip(" .;:-")
+    raw = _no_comment(raw)
+    if SOFT_SKILLS.search(raw):
+        return []
+    example = re.search(r"\b(?:such as|like|e\.g\.?|for example)\s+(.+)$", raw, re.I)
+    if example and not raw.lower().startswith(("including", "such as")):
+        raw = example.group(1)  # "Azure security solutions such as Sentinel, Defender" -> them
+    raw = _GAP_LEAD_IN.sub("", raw).strip(" .;:-")
+    raw = _MORE_LEAD_INS.sub("", raw).strip(" .;:-")
+    raw = _TAILS.sub("", raw).strip(" .;:-")
+    if not raw:
+        return []
+    pieces = [p for p in re.split(r"\s*,\s*|\s+(?:and/or|or)\s+", raw) if p.strip()]
+    if len(pieces) > 1 and any(len(p.split()) > 3 for p in pieces):
+        pieces = [raw]  # a sentence with a comma in it, not a list of skills
+    out: list[str] = []
+    for piece in pieces:
+        piece = re.sub(r"^(?:and|or|&)\s+", "", piece.strip(" .;:-"), flags=re.I)
+        piece = re.sub(r"^(?:strong|solid|good|basic|deep|advanced|proven)\s+", "", piece,
+                       flags=re.I)
+        if (not piece or piece.casefold() in FIELD_WORDS or piece.casefold() in ("none", "n/a")
+                or len(piece.split()) > MAX_GAP_WORDS):
+            continue
+        if len(piece.split()) > 1 and re.match(r"^[a-z]+ing\b", piece):
+            continue  # "maintaining CI/CD pipelines at scale": an activity, not a skill
+        if piece.casefold() not in (o.casefold() for o in out):
+            out.append(piece)
+    return out
+
+
+def short_requirement(text: str | None) -> str:
+    """The requirement for a card line: its skills, else the text without its lead-in
+    ("Strong knowledge of Azure Kubernetes Service (AKS) and Kubernetes" -> "Azure
+    Kubernetes Service (AKS) and Kubernetes")."""
+    skills = requirement_skills(text)
+    if skills:
+        return ", ".join(skills)
+    raw = _no_comment(" ".join(str(text or "").split()).strip(" .;:-"))
+    raw = _MORE_LEAD_INS.sub("", _GAP_LEAD_IN.sub("", raw).strip(" .;:-")).strip(" .;:-")
+    return _TAILS.sub("", raw).strip(" .;:-") or str(text or "")
 
 
 def clean_gap(gap: str | None) -> str | None:
-    """The skill a Gaps item names, or None when it names none (a field, a sentence)."""
-    text = " ".join(str(gap or "").split()).strip(" .;:-")
-    text = _GAP_LEAD_IN.sub("", text).strip(" .;:-")
-    if not text or text.casefold() in FIELD_WORDS or text.casefold() in ("none", "n/a"):
-        return None
-    if len(text.split()) > MAX_GAP_WORDS:
-        return None
+    """The skill a Gaps item names, or None when it names none (a field, a sentence). With
+    several ("Istio or Linkerd"), the first; clean_gaps gives them all."""
+    found = requirement_skills(gap)
+    return found[0] if found else None
+
+
+def plain_role(role: str | None, company: str | None = None) -> str:
+    """P9 / F25-13: "Integration Systems Engineer (Security & Compliance) @ Lufthansa Systems
+    Poland" -> without the " @ company" the card already shows."""
+    text = str(role or "")
+    head, at, tail = text.rpartition(" @ ")
+    if at and head and (not company or tail.strip().casefold() == str(company).casefold()
+                        or len(tail.split()) <= 4):
+        return head.strip()
     return text
+
+
+def clean_gaps(gaps: list[str]) -> list[str]:
+    """Every skill the Gaps items name, each once (P9)."""
+    out: list[str] = []
+    for gap in gaps:
+        for skill in requirement_skills(gap):
+            if skill.casefold() not in (o.casefold() for o in out):
+                out.append(skill)
+    return out
 
 
 # Phase 9 P9-12, P9-15: a list such as "SLOs, SLIs, and Error Budgets" split at its commas
