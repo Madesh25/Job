@@ -349,6 +349,20 @@ CHOOSE_COUNTRY = ("Which country do you want to review now? Only that country's 
 PENDING_OLD_DAYS = 14
 
 
+# P5 / F25-12 (4 Dec): Adzuna's site refuses Cloud Run and shows its pages only in Europe,
+# so a job that has only Adzuna's snippet says how to get its text.
+ADZUNA_ONLY = ("🔎 Adzuna only: its link opens only from Europe (a VPN from India); or "
+               "/jd <link> and paste the company's own job page.")
+
+
+def adzuna_only(row: JobRow, kind: str | None) -> bool:
+    """The job's link is Adzuna's and its description is not the full one."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(row.url or "").hostname or "").lower()
+    return "adzuna." in host and kind != "full"
+
+
 def old_job_age(row: JobRow, today: date) -> int | None:
     """The job's age in days when it is older than PENDING_OLD_DAYS, else None."""
     age = days_old(row, today)
@@ -858,13 +872,14 @@ class Desk:
             place += f" · posted {age} days ago"
         _jd, kind = description(body)
         counts = match_counts(body)
+        adzuna = adzuna_only(row, kind)
         if kind != "full" and not any(counts.values()) and not row.gaps:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:
             match = [gaps_line(row), why_line(row, body, self.irish_permits(row))]
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}", f"{row.company}, {row.role}",
-                 f"📍 {place}", *match]
+                 f"📍 {place}", *match, *([ADZUNA_ONLY] if adzuna else [])]
         if row.url:
             lines.append(short_link(row.url) or row.url)
         keys = []
