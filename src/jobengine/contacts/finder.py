@@ -608,6 +608,8 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
                 (config.get(ai_search.SWITCH) or "").strip().lower() == "on":
             _ai_step(deps, config, book, company, domain, country, result, chosen, seen,
                      by_email, open_slots, patterns, personal)
+        if open_slots() and dev_people_on(deps.s, config):
+            _dev_people_step(company, country, result, chosen, open_slots)
         if deps.calls and not paid_api_allowed("apollo", deps.s):
             # 16 Oct: "No contacts found" for every real company hid that no provider was asked.
             result.notes.append(f"Contact lookups: {contact_lookups(deps.s)}.")
@@ -619,6 +621,40 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
     _write(deps, job_id, values, chosen, generic, today)
     result.message = _summary(result, generic, book.line(), flexible_roles(deps.s))
     return result
+
+
+# P18 / F25-28 (4 Dec): on DEV the test data knows people at "Vistula Cloud" only, so EY and
+# MongoDB found nobody and LinkedIn notes and drafts could not be checked. On DEV only, the
+# open slots get invented people (example.com addresses, never a real person or domain).
+DEV_PEOPLE = {
+    PEER: ("Anna Example", "Senior DevOps Engineer"),
+    RECRUITER: ("Ola Example", "Technical Recruiter"),
+    HIRING: ("Piotr Example", "Engineering Manager, Platform"),
+}
+DEV_SWITCH = "contacts.dev_fixtures"  # Notion Config: "off" stops them on DEV
+DEV_NOTE = "test people (DEV only, invented, example.com addresses)"
+
+
+def dev_people_on(s: Settings, config: Any) -> bool:
+    if s.app_env != "dev":
+        return False
+    return str(config.get(DEV_SWITCH) or "on").strip().lower() not in ("off", "false", "no")
+
+
+def _dev_people_step(company: str, country: str, result: ContactsResult, chosen: list[Chosen],
+                     open_slots: Callable[[], dict[str, int]]) -> None:
+    slug = re.sub(r"[^a-z0-9]+", "", company.lower())[:20] or "company"
+    added = 0
+    for kind, (name, title) in DEV_PEOPLE.items():
+        for n in range(open_slots().get(kind, 0)):
+            first = name.split()[0].lower()
+            email = f"{first}{n + 1 if n else ''}.{slug}@example.com"
+            chosen.append(Chosen(name=name if not n else f"{name} {n + 1}", title=title,
+                                 email=email, type=kind, source="Test data", country=country,
+                                 notes=DEV_NOTE))
+            added += 1
+    if added:
+        result.notes.append(f"{added} {DEV_NOTE}: the real look-ups run in prod only")
 
 
 # Second accounts (6 Oct): Settings field -> its account-2 field. An account is used when all
