@@ -101,6 +101,12 @@ def waiting(state: Any, now: datetime) -> list[str]:
     return out
 
 
+def parallel_for(s: Any) -> int:
+    """How many browsers at once: PARALLEL on your PC, 1 on Cloud Run (P1, 4 Dec: one
+    browser already went over the instance's 2 GiB)."""
+    return PARALLEL if getattr(s, "app_env", "local") == "local" else 1
+
+
 def take(state: Any, by: str, now: datetime, n: int = PARALLEL) -> list[str]:
     """Claim up to n jobs for this worker ("laptop" or "cloud")."""
     free = waiting(state, now)[:n]

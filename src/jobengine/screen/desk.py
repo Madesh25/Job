@@ -318,6 +318,9 @@ def match_counts(body: list[str]) -> dict[str, int]:
 ONE_AT_A_TIME = ("Check the resume: tap Approve resume, or Rebuild to change it. Then you "
                  "get the job link to apply, and the next job comes after I applied or Not "
                  "applying.")
+# P1 (4 Dec): bot_state {"job", "started"} while a dry run runs; left set when the instance
+# died in it (out of memory), and the next start-up says so.
+DRYRUN_RUNNING_KEY = "dryrun.running"
 PENDING_COUNTRY = "pending.country"  # bot_state: {"country": <Country option> | None,
 #                                                  "scope": "today" | "week" | "all"}
 # Phase 23 3-01 (8 Nov): a bare /pending in Telegram shows the jobs today's /fetch found
@@ -1527,10 +1530,15 @@ class Desk:
                     facts=facts_mod.facts(self.s, config), saved=saved, job=job or url,
                     state=self.state, day=now.date().isoformat())
                 finish = form_submit.finisher(form_submit.tick_privacy(config), verify)
-        result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
-                                  ai=self._form_ai(values, body, profile, saved),
-                                  resume=self._approved_resume(row.page_id) if row else None,
-                                  finish=finish, stop=stop)
+        self.state.set(DRYRUN_RUNNING_KEY, {"job": job or url, "started": now.isoformat(
+            timespec="minutes")})  # P1: if the instance dies, the next start says so
+        try:
+            result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
+                                      ai=self._form_ai(values, body, profile, saved),
+                                      resume=self._approved_resume(row.page_id) if row else None,
+                                      finish=finish, stop=stop)
+        finally:
+            self.state.set(DRYRUN_RUNNING_KEY, {})
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
         replies = []
@@ -1542,6 +1550,9 @@ class Desk:
             replies.append(Reply(f"Dry run screenshot{f': {job}' if job else ''}{sent}",
                                  document=(result.screenshot.name,
                                            result.screenshot.read_bytes())))
+            if self.s.app_env != "local":  # P1: Cloud Run's disk is memory; the bytes are sent
+                result.screenshot.unlink(missing_ok=True)
+                result.screenshot = None
         buttons: list[tuple[str, str]] = []
         if not result.stopped and result.submitted != form_submit.UNCLEAR:
             run_id = form_review.record(self.state, job=job, job_id=row.page_id if row else "",
@@ -1554,6 +1565,21 @@ class Desk:
         text = run_log.brief(form_bot.report(result, job), form_bot.report(result, job, True))
         replies.append(Reply(text[:MAX_TEXT], buttons))
         return replies
+
+    def interrupted_dry_run(self) -> Reply | None:
+        """At start-up: the dry run that was running when the bot stopped (P1, F25-10: on
+        Cloud Run an instance that runs out of memory restarts and you got no reply)."""
+        try:
+            left = self.state.get(DRYRUN_RUNNING_KEY) or {}
+        except Exception:  # Notion down at start-up: nothing to say
+            return None
+        if not left.get("job"):
+            return None
+        self.state.set(DRYRUN_RUNNING_KEY, {})
+        return Reply(f"⚠️ The dry run of {left['job']} (started {left.get('started', '?')}) "
+                     "stopped without a result: the bot restarted while it ran (on Cloud Run "
+                     "most likely out of memory). Try it again; if it stops again, apply on "
+                     "this one yourself and tell Claude Code.")
 
     def _submitted(self, job_id: str, job: str, result: Any, now: datetime) -> list[Reply]:
         """A form the bot submitted and the company confirmed: the job is Applied today."""
@@ -1665,7 +1691,8 @@ class Desk:
     def _fill_queued(self, by: str, now: datetime) -> list[Reply]:
         from jobengine.apply import queue
 
-        jobs = queue.take(self.state, by, now)
+        parallel = queue.parallel_for(self.s)  # P1: one browser at a time on Cloud Run
+        jobs = queue.take(self.state, by, now, parallel)
         if not jobs:
             return []
         gate = self._submit_open(self.deps.config(), now)
@@ -1678,7 +1705,7 @@ class Desk:
             with run_log.joined(run):
                 return self.dry_run_job(job, submit=True)
 
-        for job, got in zip(jobs, queue.run_parallel(jobs, fill), strict=True):
+        for job, got in zip(jobs, queue.run_parallel(jobs, fill, parallel), strict=True):
             queue.finish(self.state, job, gate_open=gate)
             if isinstance(got, Exception):
                 replies.append(Reply(f"Dry run of {job} failed: {got}"))

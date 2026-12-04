@@ -721,9 +721,20 @@ SHOWN_JS = r"""
 """
 
 
+# P1 / F25-10 (4 Dec, DEV on Cloud Run): a dry run of ABN AMRO's careers page went over the
+# 2 GiB of the instance ("Memory limit of 2048 MiB exceeded"), which restarted with no reply.
+# Chromium now starts lean: /dev/shm is memory on Cloud Run, no GPU, one renderer process.
+LEAN_ARGS = ("--disable-dev-shm-usage", "--disable-gpu", "--renderer-process-limit=1",
+             "--disable-extensions", "--disable-background-networking")
+# What a form never needs: in a dry run these are not loaded (they are not "sent" either,
+# so they are not counted as blocked).
+HEAVY_TYPES = frozenset({"image", "media", "font"})
+
+
 def _launch(playwright: Any) -> Any:
     path = os.environ.get(CHROMIUM_ENV) or None
-    return playwright.chromium.launch(headless=True, executable_path=path)
+    return playwright.chromium.launch(headless=True, executable_path=path,
+                                      args=list(LEAN_ARGS))
 
 
 # Requests that only read the job and build the form, though they are POSTs (16 Nov, real
@@ -749,6 +760,10 @@ def _guard(s: Settings, blocked: list[str],
         url = request.url
         if url.startswith(("data:", "blob:", "about:")):
             route.continue_()
+            return
+        if (getattr(request, "resource_type", "") in HEAVY_TYPES
+                and not (sending and sending.on)):
+            route.abort()  # P1: images, media and fonts are not needed to fill a form
             return
         if (request.method.upper() not in SAFE_METHODS and url not in READ_ONLY_POSTS
                 and not (sending and sending.on)):
@@ -1039,7 +1054,9 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             folder.mkdir(parents=True, exist_ok=True)
             safe = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60] or "form"
             path = folder / f"{now():%Y%m%d-%H%M%S}-{safe}.png"
-            page.screenshot(path=str(path), full_page=True)
+            # P1: on Cloud Run the disk is memory and a full-page shot of a long page is
+            # heavy: the visible part only there; the whole page on your PC.
+            page.screenshot(path=str(path), full_page=s.app_env == "local")
             result.screenshot = path
         except Exception as exc:
             log.warning("dry run of %s failed: %s", url, exc)
