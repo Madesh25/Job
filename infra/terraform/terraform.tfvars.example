@@ -7,5 +7,8 @@ region     = "europe-west1"
 # Add "vertex-api-key" once it has a value (Gemini on Vertex AI for Cloud Run).
 optional_secrets = ["jooble-api-key", "github-token"]
 
+# Optional (P17): your address for the crash and uptime alerts (monitoring.tf). Empty: none.
+# alert_email = "you@example.com"
+
 # false until go-live: every Cloud Scheduler job stays paused.
 scheduler_enabled = false
