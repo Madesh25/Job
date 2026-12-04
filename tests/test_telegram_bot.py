@@ -494,8 +494,10 @@ def test_buttons_from_other_users_are_ignored(desk):
 def test_jd_two_messages_then_done_screens_the_row(desk):
     fake = talk(desk, "/jd https://www.linkedin.com/jobs/view/4012345678",
                 "Northwind Cloud is hiring a Platform Engineer in Cork.",
-                "You run Kubernetes and Terraform on AWS.", "/done")
+                "You run Kubernetes and Terraform on AWS.", "/done", "/done")
     texts = [t for _, t in fake.sent]
+    # F25-30 (4 Dec): a short paste is asked about once; the second /done uses it.
+    assert any("this looks like a snippet" in t for t in texts)
     assert "Collecting the job description for Northwind Cloud, Platform Engineer" in texts[0]
     assert "characters so far" in texts[1]
     body = desk.repo.rows["li-no-jd"]["body"]
@@ -510,7 +512,7 @@ def test_jd_two_messages_then_done_screens_the_row(desk):
 def test_jd_for_a_new_url_creates_the_row(desk):
     talk(desk, "/jd https://www.irishjobs.ie/job/77\nCompany: Harbour Soft\nRole: SRE",
          "We run Kubernetes and Terraform on AWS for our trading platform in Dublin, "
-         "with on-call shared across the team.", "/done")
+         "with on-call shared across the team.", "/done", "/done")
     url = "https://www.irishjobs.ie/job/77"
     created = [r for r in desk.repo.rows.values() if r.get("URL") == url]
     assert len(created) == 1

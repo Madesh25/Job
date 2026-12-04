@@ -382,6 +382,7 @@ LINKEDIN_PASTE = ("Open the link, save the page (Ctrl+S; Chrome or Edge: \"Webpa
                   "description, paste it and tap Done. The bot saves it in Notion, screens the "
                   "job (one AI call), shows its card, then the next job.")
 MIN_PASTE_CHARS = 80  # a /done paste shorter than this is not a job description (10 Nov)
+SNIPPET_PASTE_CHARS = 600  # shorter: asked once whether it is really the whole job (F25-30)
 JD_DAYS = 3  # /jd shows the jobs posted in the last 3 days (10 Nov, your request)
 JD_BOARD_KEY = "jd_board"  # bot_state: {"board": the /jd board you tapped, None for all}
 SAVED_PAGE_WHICH = ("{name}: which job is it? Open it with /jd first (or send /jd <the job's "
@@ -4213,7 +4214,7 @@ class Desk:
         # Rows with no description wait for /jd, whatever their board (8 Oct).
         waiting.note(self.state, (r.page_id for r in summary.results
                                   if r.verdict == "Unscreened"
-                                  and r.description_kind == "none"), self.today())
+                                  and r.description_kind in ("none", "snippet")), self.today())
         return self._summary_text(summary), summary
 
     # ------------------------------------------------------------ /autopilot
@@ -4544,6 +4545,13 @@ class Desk:
             return [Reply(f"Only {len(text)} characters collected: that is not a job "
                           "description. Paste the whole text (or send the saved page), then "
                           "/done.")]
+        if len(text) < SNIPPET_PASTE_CHARS and capture.fields.get("short_ok") != str(len(text)):
+            # F25-30 (4 Dec): 145 characters were saved and screened as the description.
+            capture.fields["short_ok"] = str(len(text))
+            self.captures.save(capture)
+            return [Reply(f"Only {len(text)} characters: this looks like a snippet, not the "
+                          "whole job page. Paste more (or send the saved page), or send /done "
+                          "again to use it anyway.")]
         assert capture.page_id is not None
         self.captures.clear()
         return self._save_description(capture.page_id, text, "pasted")
