@@ -82,8 +82,24 @@ def first_name(name: str) -> str:
     return words[0] if words else ""
 
 
-TRACKING_PARAMS = re.compile(r"^(utm_\w+|gclid|fbclid|mc_cid|mc_eid|ref|refid|trk\w*|src)$",
-                             re.IGNORECASE)
+# P8 / F25-21 (4 Dec): EY's link with ?feedId=...&utm_... and without it were two jobs.
+TRACKING_PARAMS = re.compile(
+    r"^(utm_\w+|gclid|fbclid|mc_cid|mc_eid|ref|refid|trk\w*|src|feedid|lever-source|"
+    r"lever-origin|_ga|_gl|mkt_tok|trackingid)$",
+    re.IGNORECASE)
+# Kept in a link the bot sends (Greenhouse credits a referral by it), but not a reason to
+# call two links two jobs.
+REFERRAL_PARAMS = re.compile(r"^gh_src$", re.IGNORECASE)
+
+
+def same_job_key(url: str) -> str:
+    """A job link without tracking or referral parts and without a trailing slash: two links
+    with the same key are the same job (P8)."""
+    parts = urlsplit(job_link(url))
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if not REFERRAL_PARAMS.match(k)]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), urlencode(query),
+                       ""))
 
 
 def job_link(url: str) -> str:
