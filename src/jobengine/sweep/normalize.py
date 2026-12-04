@@ -197,7 +197,9 @@ def seniority(title: str) -> str:
 
 # 23 Oct: "3 to 5 years" (and Polish "od 3 do 5 lat") read as no years at all; only a dash
 # joined a range.
-_RANGE = re.compile(rf"(\d{{1,2}})\s*(?:{_DASH}|\s(?:to|do)\s)\s*(\d{{1,2}})\s*"
+# P14 / F25-31 (4 Dec, Lufthansa): "2-4+ years" was read as "4+ years": the "+" after a
+# range's second number is allowed, so the range (and its low 2) counts.
+_RANGE = re.compile(rf"(\d{{1,2}})\s*(?:{_DASH}|\s(?:to|do)\s)\s*(\d{{1,2}})\s*\+?\s*"
                     r"(?:years?|yrs?|lat[a]?)\b")
 _PLUS = (
     re.compile(r"(\d{1,2})\s*\+\s*(?:years?|yrs?|lat[a]?)\b"),
@@ -248,13 +250,16 @@ def _year_options(description: str | None) -> list[tuple[int, str]]:
     optional: list[tuple[int, str]] = []
     for segment in segments(_digits(description)):
         found: list[tuple[int, str]] = []
+        spans: list[tuple[int, int]] = []
         for m in _RANGE.finditer(segment):
             low, high = int(m.group(1)), int(m.group(2))
             if 0 < low < high <= 20:
                 found.append((low, f"{low}-{high} years"))
-        for pattern in _PLUS:
+                spans.append(m.span())
+        for pattern in _PLUS:  # not the "4+" of a range "2-4+ years" (P14)
             found.extend((int(m.group(1)), f"{int(m.group(1))}+ years")
-                         for m in pattern.finditer(segment))
+                         for m in pattern.finditer(segment)
+                         if not any(a <= m.start() < b for a, b in spans))
         if not found:
             patterns = [_YEARS_OF]
             if _EXPERIENCE_WORD.search(segment):
