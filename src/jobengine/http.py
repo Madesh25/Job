@@ -125,6 +125,9 @@ SLOW_GAP = 3.0
 SLOW_COOL = 30.0
 SLOW_STRIKES = 2
 SLOW_CLOSE = 6 * 3600.0
+# P4 / F25-11 (4 Dec, DEV on Cloud Run): the first 429 left all 31 Workday sites for 6 hours.
+# Now the site (tenant) that refused waits SLOW_CLOSE alone; only when SLOW_STRIKES different
+# sites refuse in a row (no Workday answer in between) is all of Workday left alone, as before.
 _clock: Callable[[], float] = time.monotonic
 
 
@@ -137,6 +140,32 @@ class _SlowGate:
         self.next_ok = 0.0
         self.strikes = 0
         self.closed_until = 0.0
+        self.tenants: dict[str, float] = {}  # host -> monotonic time it may be asked again
+        self.refused: set[str] = set()  # sites refused in a row, since the last answer
+
+
+def _host(url: str) -> str:
+    return (urlsplit(url).hostname or "").lower()
+
+
+def _shut(host: str) -> bool:
+    """True when this Workday site, or all of Workday, is left alone now (lock held)."""
+    now = _clock()
+    return now < _slow.closed_until or now < _slow.tenants.get(host, 0.0)
+
+
+def _refuse(host: str, why: str) -> None:
+    """A Workday site refused (lock held): it waits alone; SLOW_STRIKES sites in a row: all."""
+    _slow.tenants[host] = _clock() + SLOW_CLOSE
+    _slow.refused.add(host)
+    _slow.strikes = len(_slow.refused)
+    if _slow.strikes >= SLOW_STRIKES:
+        _slow.closed_until = _clock() + SLOW_CLOSE
+        log.info("%s: %d Workday sites refused in a row: no Workday site is asked for "
+                 "%.0f min", why, _slow.strikes, SLOW_CLOSE / 60)
+    else:
+        log.info("%s: %s is not asked for %.0f min (other Workday sites go on)", why, host,
+                 SLOW_CLOSE / 60)
 
 
 _slow = _SlowGate()
@@ -147,11 +176,11 @@ def _closed_message(where: str) -> str:
             "again for now)")
 
 
-def _workday_page_turn(where: str) -> None:
+def _workday_page_turn(where: str, host: str = "") -> None:
     """A Workday job page waits for its turn like the job board requests, and is not asked
-    at all while Workday is left alone."""
+    at all while its site (or all of Workday) is left alone."""
     with _slow.lock:
-        if _clock() < _slow.closed_until:
+        if _shut(host):
             raise HttpError(_closed_message(where), 429)
         wait = _slow.next_ok - _clock()
         if wait > 0:
@@ -159,12 +188,10 @@ def _workday_page_turn(where: str) -> None:
         _slow.next_ok = _clock() + SLOW_GAP
 
 
-def _workday_refused_page() -> None:
+def _workday_refused_page(host: str = "") -> None:
     with _slow.lock:
-        if _clock() >= _slow.closed_until:
-            _slow.closed_until = _clock() + SLOW_CLOSE
-            log.info("Workday refused a job page (HTTP 429): no Workday site is asked for "
-                     "%.0f min", SLOW_CLOSE / 60)
+        if not _shut(host):
+            _refuse(host, "Workday refused a job page (HTTP 429)")
 
 
 def workday_pause_left() -> float:
@@ -230,7 +257,7 @@ def _send(
         return _attempts(method, url, params, headers, json, data, timeout, slow=False)
     with _slow.lock:
         where = f"{method} {safe_url(url)}"
-        if _clock() < _slow.closed_until:
+        if _shut(_host(url)):
             raise HttpError(_closed_message(where), 429)
         wait = _slow.next_ok - _clock()
         if wait > 0:
@@ -289,15 +316,12 @@ def _attempts(
                     _sleep(SLOW_COOL)
                     attempt += 1
                     continue
-                _slow.strikes += 1
-                if _slow.strikes >= SLOW_STRIKES:
-                    _slow.closed_until = _clock() + SLOW_CLOSE
-                    log.info("Workday still refuses after %d pauses: no Workday site is asked "
-                             "for %.0f min", _slow.strikes, SLOW_CLOSE / 60)
+                _refuse(_host(url), f"{where} still refused after a {SLOW_COOL:.0f}s pause")
                 raise HttpError(f"{where} failed: HTTP 429 (still rate limited after a "
                                 f"{SLOW_COOL:.0f}s pause)", 429)
-            if slow:
+            if slow:  # a Workday answer: the run of refusals is over
                 _slow.strikes = 0
+                _slow.refused.clear()
             if resp.status_code == 429 and attempt < MAX_429_RETRIES:
                 wait = _retry_after(resp, attempt)
                 if wait > MAX_RETRY_AFTER:
@@ -451,7 +475,7 @@ def get_page(
             where = f"{method} {safe_url(url)}"
             workday = host_in(host, SLOW_HOSTS)
             if workday:
-                _workday_page_turn(where)
+                _workday_page_turn(where, host)
             client.cookies.clear()
             body_kw = {"json": json_body} if method == "POST" else {}
             try:
@@ -465,7 +489,7 @@ def get_page(
                         continue
                     if resp.status_code >= 400:
                         if workday and resp.status_code == 429:
-                            _workday_refused_page()
+                            _workday_refused_page(host)
                         raise HttpError(f"{where} failed: HTTP {resp.status_code}",
                                         resp.status_code, host)
                     kind = resp.headers.get("content-type", "").split(";")[0].strip().lower()
