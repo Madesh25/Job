@@ -53,8 +53,17 @@ def as_phrase(detail: str | None) -> str | None:
     if word in NOT_A_PHRASE:
         return None
     if word in VERBS and rest:
-        return f"{gerund(word)} {rest}"
-    return text
+        text = f"{gerund(word)} {rest}"
+    return _joined_verbs(text)
+
+
+def _joined_verbs(text: str) -> str:
+    """P10 / F25-22 (4 Dec, EY): "building and maintain Azure DevOps YAML pipelines": a verb
+    joined to a gerund by "and" or "or" takes the -ing form too."""
+    def turn(m: re.Match[str]) -> str:
+        return f"{m.group(1)} {m.group(2)} {gerund(m.group(3))}"
+    return re.sub(r"\b(\w+ing) (and|or) (\w+)\b",
+                  lambda m: turn(m) if m.group(3).lower() in VERBS else m.group(0), text)
 
 
 def first_phrase(details: list[str]) -> str | None:
