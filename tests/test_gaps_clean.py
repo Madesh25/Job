@@ -12,8 +12,9 @@ from jobengine.screen.models import JobRow, clean_gap
 
 def test_clean_gap():
     assert clean_gap("Strong experience with Azure Cloud") == "Azure Cloud"
+    # P9: "X and/or Y" names two skills; clean_gap gives the first
     assert clean_gap("At least 4 years of experience in CI/CD and/or cloud technologies") == (
-        "CI/CD and/or cloud technologies")
+        "CI/CD")
     assert clean_gap("2 years experience with Java") == "Java"
     assert clean_gap("Deep dive into Salesforce Developer Experience (DX)") == (
         "Salesforce Developer Experience (DX)")

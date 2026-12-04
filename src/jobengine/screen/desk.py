@@ -46,7 +46,15 @@ from jobengine.screen import (
     waiting,
 )
 from jobengine.screen.jd_capture import Capture, Captures
-from jobengine.screen.models import JobRow, ScreenSummary, clean_gap, split_gaps
+from jobengine.screen.models import (
+    JobRow,
+    ScreenSummary,
+    clean_gaps,
+    plain_role,
+    requirement_skills,
+    short_requirement,
+    split_gaps,
+)
 from jobengine.screen.runner import (
     SECTION_PREFIX,
     ScreenDeps,
@@ -265,7 +273,8 @@ def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = Non
     """S11 (23 Nov): the verdict in one line, from the screening table (no AI): what you match
     strongly, how much is transferable, and a stated sponsorship."""
     rows = match_rows(body)
-    strong = [req for kind, req in rows if kind == "Strong" and req]
+    # P9 / F25-13: "strong on Strong knowledge of Azure Kubernetes Service (AKS) and ..."
+    strong = [short_requirement(req) for kind, req in rows if kind == "Strong" and req]
     near = sum(1 for kind, _req in rows if kind == "Transferable")
     parts = []
     if strong:
@@ -295,7 +304,7 @@ def owned_gap(ref: Any, gap: str) -> bool:
 
 
 def gaps_line(row: JobRow) -> str:
-    gaps = [g for g in (clean_gap(x) for x in split_gaps(row.gaps)) if g]
+    gaps = clean_gaps(split_gaps(row.gaps))  # P9: each skill a gap names, short
     if not gaps:
         return "Gaps: none"
     more = f" and {len(gaps) - TOP_GAPS} more" if len(gaps) > TOP_GAPS else ""
@@ -879,8 +888,9 @@ class Desk:
                      "/jd <link> to screen it fully."]
         else:
             match = [gaps_line(row), why_line(row, body, self.irish_permits(row))]
-        lines = [f"[{index + 1}/{total}] {row.screen_verdict}", f"{row.company}, {row.role}",
-                 f"📍 {place}", *match, *([ADZUNA_ONLY] if adzuna else [])]
+        lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
+                 f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
+                 *([ADZUNA_ONLY] if adzuna else [])]
         if row.url:
             lines.append(short_link(row.url) or row.url)
         keys = []
@@ -1163,7 +1173,7 @@ class Desk:
     def _pick_gaps(self, values: dict[str, Any]) -> list[str]:
         """The job's gaps that are skill names (not sentences) and not yours yet."""
         ref = self.reference()
-        gaps = [g for g in (clean_gap(x) for x in split_gaps(values.get("Gaps"))) if g]
+        gaps = clean_gaps(split_gaps(values.get("Gaps")))
         return [g for g in gaps
                 if len(g.split()) <= MAX_SKILL_WORDS and not owned_gap(ref, g)][:MAX_PICK]
 
@@ -2869,15 +2879,15 @@ class Desk:
             for raw in split_gaps(values.get("Gaps")):
                 if raw.casefold() in NO_GAP:
                     continue
-                g = clean_gap(raw)  # F25-03: "Strong experience with Azure Cloud" -> Azure Cloud
-                if g is None:
-                    continue  # a field or a sentence, not a skill
-                # 3 Dec (Phase 24): Microsoft Azure, CloudFormation and GitLab were ranked
-                # (and AZ-104 planned on them) although Skills Inventory backs them now.
-                if owned_gap(ref, g):
-                    owned.setdefault(g.casefold(), g)
-                    continue
-                gaps.append(g)
+                # F25-03, P9: "Strong experience with Azure Cloud" -> Azure Cloud; "Istio or
+                # Linkerd" -> both; a field, a soft skill or a sentence -> nothing
+                for g in requirement_skills(raw):
+                    # 3 Dec (Phase 24): Microsoft Azure, CloudFormation and GitLab were ranked
+                    # (and AZ-104 planned on them) although Skills Inventory backs them now.
+                    if owned_gap(ref, g):
+                        owned.setdefault(g.casefold(), g)
+                        continue
+                    gaps.append(g)
             if not gaps:
                 continue
             rows += 1

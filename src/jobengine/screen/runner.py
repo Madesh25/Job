@@ -41,6 +41,7 @@ from jobengine.screen.models import (
     JobRow,
     ScreenResult,
     ScreenSummary,
+    clean_gaps,
     join_gaps,
 )
 from jobengine.screen.tiering import build_matrix, contract_type, tier
@@ -327,7 +328,7 @@ def plan_props(
     if terms:
         props["Tech stack"] = terms
     if result.gaps:
-        props["Gaps"] = join_gaps(result.gaps)
+        props["Gaps"] = join_gaps(clean_gaps(result.gaps) or result.gaps)  # P9: skills, short
     return props
 
 

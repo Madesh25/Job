@@ -44,6 +44,12 @@ def matrix_item(req: Requirement, ref: Reference, mandatory: bool) -> MatrixItem
         backings = [b for b in (ref.category_backing(t) for t in [*terms, req.text])
                     if b is not None][:1]
     strength, backing = _strength(backings)
+    named = [t for t in req.terms if t.strip()]
+    backed = sum(1 for t in named if ref.lookup(t) is not None)
+    if strength == "Strong" and len(named) >= 2 and 2 * backed < len(named):
+        # P9 / F25-25 (4 Dec, Dell SRE Network): "DDI (DNS, DHCP and IPAM), such as Infoblox"
+        # was "strong" on one of its five tools. Strong needs at least half the named tools.
+        strength = "Transferable"
     return MatrixItem(strength=strength, text=req.text, backing=backing.name if backing else None,
                       mandatory=mandatory, kind=req.kind)
 
