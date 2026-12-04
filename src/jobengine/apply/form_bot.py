@@ -533,8 +533,20 @@ READ_JS = r"""
     return label || el.name || el.id || '';
   };
   const blockers = [];
-  if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
-    'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile')) {
+  /* P2 / F25-09 (4 Dec, Snowflake on Ashby): invisible reCAPTCHA Enterprise loads its badge
+     and both frames with visibility hidden; a person sees nothing and solves nothing, Google
+     only scores the visit. A captcha counts only when its challenge can be seen: not
+     hidden, not display none, not transparent, with a size. The bot still never solves one. */
+  const challenge = n => {
+    if (n.closest('.grecaptcha-badge')) { return false; }
+    const st = getComputedStyle(n);
+    const box = n.getBoundingClientRect();
+    return st.visibility !== 'hidden' && st.display !== 'none' &&
+      parseFloat(st.opacity || '1') > 0 && box.width > 0 && box.height > 0;
+  };
+  if ([...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
+    'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile')]
+    .some(challenge)) {
     blockers.push('captcha');
   }
   if ([...document.querySelectorAll('input[type=password]')].some(shown)) {
