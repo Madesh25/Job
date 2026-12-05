@@ -976,6 +976,21 @@ def _read_back(page: Any, answers: Sequence[Answer]) -> None:
                 a.note = "empty after filling (the form cleared it): fill it yourself"
 
 
+def show_form(page: Any, answers: Sequence[Answer]) -> None:
+    """P26 / F25-32 E (5 Dec): on Cloud Run the screenshot is the visible part only (P1, to
+    keep memory low), and on a long page that was the job text above the form. The first
+    filled field is scrolled into view first. Never raises."""
+    for a in filled(answers):
+        f = a.field
+        ref = f"{f.ref}-{a.option}" if f.kind == "radio" else f.ref
+        try:
+            page.frames[f.frame].locator(f'[data-je-field="{ref}"]').first \
+                .scroll_into_view_if_needed(timeout=2_000)
+            return
+        except Exception as exc:  # hidden or gone: the next field
+            log.info("dry run: %s not scrolled into view: %s", f.label, exc)
+
+
 def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> None:
     """Type, choose and attach; never a button, never Enter, never submit."""
     for a in filled(answers):
@@ -1148,6 +1163,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             path = folder / f"{now():%Y%m%d-%H%M%S}-{safe}.png"
             # P1: on Cloud Run the disk is memory and a full-page shot of a long page is
             # heavy: the visible part only there; the whole page on your PC.
+            if s.app_env != "local":
+                show_form(page, result.answers)  # P26: the form, not the job text above it
             page.screenshot(path=str(path), full_page=s.app_env == "local")
             result.screenshot = path
         except Exception as exc:

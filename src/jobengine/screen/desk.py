@@ -309,7 +309,8 @@ def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = Non
         parts.append("sponsorship stated")
     if permits:
         parts.append(f"{permits[1]} Irish permits issued to it")
-    text = "; ".join(parts) or "no requirement matched strongly"
+    text = "; ".join(parts) or ("no requirement matched strongly" if rows else
+                                "not screened (the AI gave no table)")  # P26 / F25-32 F
     if len(text) > WHY_CHARS:
         text = text[:WHY_CHARS - 3].rstrip() + "..."
     return f"Why: {text}"
@@ -850,6 +851,11 @@ class Desk:
         _jd, kind = description(body)
         if kind != "full" and not any(counts.values()) and not row.gaps:
             return [NO_FULL_JD]
+        if not any(counts.values()) and not row.gaps:
+            # P26 / F25-32 F: the Tenstorrent card said "0 strong, 0 transferable, 0 gaps"
+            # when the AI gave no screening table.
+            return [f"Match: not screened (the AI gave no table). /screen "
+                    f"{row.url or short_id(row.page_id)} to try again"]
         return [f"Match: {counts['Strong']} strong, {counts['Transferable']} transferable, "
                 f"{counts['Gap']} gaps", *self.keyword_lines(body),
                 f"Gaps: {'; '.join(split_gaps(row.gaps)) or 'none'}"]
@@ -1564,6 +1570,10 @@ class Desk:
 
         values: dict[str, Any] = {}
         why = None
+        if not form_url and not _job_ref(ref):
+            # P26 / F25-32 D: "/dryrun ABN" reached Notion as a page id (raw HTTP 400).
+            return [Reply(f"Send the job link or the row's page id: \"{ref}\" looks like a "
+                          "company name. /pending shows the jobs with their links.")]
         row = find_row(self.repo, ref) if self.repo is not None else None
         if row is not None:
             values = self.repo.get_values(row.page_id) or {}
