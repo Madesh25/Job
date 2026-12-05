@@ -27,7 +27,13 @@ DAYS = 7
 MAX_NOTES = 30
 REF = "Ref SPOT-"
 LETTER_HEAD = "Cover letter (paste it if the form asks for one"
-LETTER_END = ("\nApply pack", "\nTips for", "\nAutofill:", "\nYour saved answers")
+# P28 / F25-34 (5 Dec): on the EY card the job text /contacts saved later ran on after the
+# letter; a page section that follows the letter ends it.
+LETTER_END = ("\nApply pack", "\nTips for", "\nAutofill:", "\nYour saved answers",
+              "\nDescription source:", "\nScreening (")
+NO_JD = "Resume match: not known (no job description)."
+NO_PDF = ("Resume match: not known (the approved resume PDF is not here any more: tap Rebuild "
+          "under the job and approve it again).")
 MAX_LETTER = 1500
 
 
@@ -115,7 +121,7 @@ def ref(log_id: str) -> str:
 
 
 def card(job: str, match: str | None, cover_letter: str | None, log_id: str) -> str:
-    lines = [f"🔍 Spot check: {job}", match or "Resume match: not known (no job description).",
+    lines = [f"🔍 Spot check: {job}", match or NO_JD,
              "", "Cover letter:", cover_letter or "(none written for this job)", "",
              "Does it look right? A wrong fact, an odd sentence, a skill you do not have?",
              f"{REF}{ref(log_id)}"]

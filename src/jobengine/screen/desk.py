@@ -2806,9 +2806,13 @@ class Desk:
                 value = f"no Config {key} row (counted per run only)"
             else:
                 value = config.get(key) or "not set"
+            if not keys[provider]:
+                # P28 / F25-34: "Apollo: 0 / 75 per month, no key" read like 0 left while
+                # /outreach said 75 left; with no key nothing is asked or spent here.
+                lines.append(f"{account_label(provider)}: not asked here (no key)")
+                continue
             when = f", updated {updated.isoformat()}" if updated else ""
-            key_state = "key set" if keys[provider] else "no key"
-            lines.append(f"{account_label(provider)}: {value}{when}, {key_state}")
+            lines.append(f"{account_label(provider)}: {value}{when}, key set")
         lines.append(f"Contact lookups: {contact_lookups(self.s)}.")
         if paid_api_allowed("hunter", self.s):
             # 22 Oct: the counters above are the bot's own count (only simulated on the PC);
@@ -3860,7 +3864,9 @@ class Desk:
                     log.info("spot check: no PDF for %s: %s", job, exc)
             jd, _kind = description(body)
             terms = list(self.ranker().keywords(jd).have) if jd else []
-            match = cover.cover_line(terms, cover.pdf_text(pdf)) if pdf else None
+            # P28 / F25-34: it said "no job description" when the PDF was what was missing.
+            match = (cover.cover_line(terms, cover.pdf_text(pdf)) if pdf and jd else
+                     spot_check.NO_PDF if pdf is None else spot_check.NO_JD)
             ref = spot_check.ref(log_id)
             cards[ref] = job
             text = spot_check.card(job, match, spot_check.letter(body), log_id)

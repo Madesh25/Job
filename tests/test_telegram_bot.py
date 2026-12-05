@@ -756,11 +756,13 @@ def test_drafts_command(desk):
 
 
 def test_credits_command(desk):
+    desk.s = desk.s.model_copy(update={"apollo_api_key": "test-key"})
     fake = talk(desk, "/credits")
     text = fake.sent[0][1]
     # Fake today is 2026-10-01: September counters start again at 0.
-    assert "Apollo: 0 / 75 per month (reset for this month), updated 2026-09-28, no key" in text
-    assert "Snov: 0 / 50 per month, updated 2026-08-20, no key" in text
+    assert "Apollo: 0 / 75 per month (reset for this month), updated 2026-09-28, key set" in text
+    # P28 / F25-34: with no key nothing is asked or spent here ("0 / 50" read as none left).
+    assert "Snov: not asked here (no key)" in text
     assert "Contact lookups: test data" in text
 
 
