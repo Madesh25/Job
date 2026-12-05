@@ -484,10 +484,11 @@ class WorkdayTurns:
     rest time (http.SLOW_CLOSE) is over instead of being refused again."""
 
     def __init__(self, cfg: Mapping[str, Any], state: Any, now: datetime,
-                 where: str = "this PC") -> None:
+                 where: str = "this PC", off: bool = False) -> None:
         self.state = state
         self.now = now
         self.where = where  # P15 / F25-15 (4 Dec): "Cloud Run" when the bot runs there
+        self.off = off  # P23 (Y-10): Workday is not asked from here at all
         self.per_run = max(1, int(cfg.get("workday_sites_per_run", 10)))
         self.every = timedelta(hours=float(cfg.get("workday_read_every_hours", 20)))
         saved: Mapping[str, Any] = {}
@@ -513,6 +514,8 @@ class WorkdayTurns:
         """The sites this /fetch reads: none while resting, else the ones read longest ago
         (never read first) and not read in the last `every` hours, up to `per_run`."""
         self.total = len(keys)
+        if self.off:
+            return set()
         until = self.resting()
         if until is not None:
             http.pause_workday((until - self.now).total_seconds())
@@ -537,6 +540,9 @@ class WorkdayTurns:
         """The one /fetch line about Workday (empty when no company uses it)."""
         if not self.total:
             return ""
+        if self.off:
+            return (f"Workday: not read from {self.where} (Workday refuses its addresses); the "
+                    f"jobs of its {self.total} sites come from your Gmail alerts and /jd")
         left = http.workday_pause_left()
         until = self.resting()
         if until is not None and not self.now_read:
@@ -573,6 +579,17 @@ class WorkdayTurns:
             self.state.set(WORKDAY_KEY, value)
         except Exception:  # never fail a sweep over this
             log.exception("could not store %s", WORKDAY_KEY)
+
+
+def workday_here(s: Settings) -> bool:
+    """P23 (F25-11, your choice Y-10 on 5 Dec): Workday answered HTTP 429 to the very first
+    call of every site from Cloud Run (LSEG, Motorola, Accenture NL on 5 Dec): it refuses
+    Cloud Run's addresses, so asking slower does not help. Off the PC, /fetch does not ask
+    Workday at all (no 30-site wait, no 429 rows); those jobs come from Gmail alerts and /jd.
+    sweep.ats.workday_on_cloud_run: true in the YAML tries it again."""
+    if s.app_env == "local":
+        return True
+    return bool((s.sweep.get("ats") or {}).get("workday_on_cloud_run", False))
 
 
 def _stamp(text: Any) -> datetime | None:
@@ -1589,7 +1606,8 @@ def fetch(
     wd_terms = tuple(cfg.get("workday_search_terms") or terms)
     wd_pages = int(cfg.get("workday_pages_per_term", 1))
     turns = WorkdayTurns(cfg, state, now or datetime.now(UTC),
-                         "this PC" if s.app_env == "local" else "Cloud Run")
+                         "this PC" if s.app_env == "local" else "Cloud Run",
+                         off=not workday_here(s))
     workers = max(1, int(s.sweep.get("workers", 8)))
     detector = Detector(s, page, get, state, today)
     active = [c for c in companies if c.active]
