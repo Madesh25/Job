@@ -1363,13 +1363,23 @@ def canon_name(name: str) -> str:
     return " ".join(re.sub(r"\(.*?\)", " ", name).lower().split())
 
 
+MAX_SLUG = 63  # the longest a part of a host name may be (Recruitee boards are hosts)
+
+
 def name_slugs(name: str) -> list[str]:
-    """Board names a company may use: "Acme Cloud (IE)" gives acmecloud and acme-cloud."""
-    base = re.sub(r"\(.*?\)", " ", name.lower())
+    """Board names a company may use: "Acme Cloud (IE)" gives acmecloud and acme-cloud.
+
+    P27 / F25-33 (5 Dec): without its legal form first ("PHOENIX CONTACT BUSINESS SERVICES
+    SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ" gave one name over 63 characters, and the
+    Recruitee host failed with "UnicodeError: label empty or too long")."""
+    from jobengine.screen.add_link import short_company
+
+    base = re.sub(r"\(.*?\)", " ", short_company(name).lower())
     words = [w for w in re.split(r"[^a-z0-9]+", base) if w and w not in NAME_NOISE]
     if not words:
         return []
-    return list(dict.fromkeys(["".join(words), "-".join(words)]))
+    return [slug for slug in dict.fromkeys(["".join(words), "-".join(words)])
+            if len(slug) <= MAX_SLUG]
 
 
 def _problem(exc: http.HttpError) -> str:
@@ -1504,7 +1514,7 @@ class Detector:
             for board, url, params in probes:
                 try:
                     data = self.get(url, params)
-                except http.HttpError:
+                except (http.HttpError, UnicodeError):  # P27: a name no host can hold
                     continue
                 if _has_jobs(data):
                     log.info("board for %s found by name: %s %s", company.name, board.ats, slug)

@@ -61,10 +61,16 @@ GENERIC_TAIL = frozenset({
 def short_company(company: str | None) -> str:
     from jobengine.screen.add_link import short_company as without_legal_form
 
-    words = without_legal_form(str(company or "")).split()
+    name = str(company or "")
+    shorter = without_legal_form(name)
+    words = shorter.split()
     while len(words) > 1 and words[-1].casefold().strip(",.") in GENERIC_TAIL:
         words.pop()
-    return " ".join(words) or str(company or "")
+    if shorter != name.strip() and name.isupper():
+        # P27 / F25-33: a register name in capitals ("ASTRAL FOREST PROSTA SPÓŁKA AKCYJNA")
+        # reads "Astral Forest"; short words stay as they are (ABB, IT).
+        words = [w.capitalize() if len(w) > 3 else w for w in words]
+    return " ".join(words) or name
 
 
 def stack_words(skills: list[str], limit: int = 3) -> str:
