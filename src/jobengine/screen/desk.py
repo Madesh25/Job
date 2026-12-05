@@ -538,6 +538,8 @@ class Desk:
         # None where job boards cannot be read.
         self.sponsor_reader: Callable[[Any, date, Any], Any] | None = None
         self.sponsor_clock: Callable[[], float] = time.monotonic  # the run's time limit
+        # P20: the Telegram file id of the PDF in the message whose button was tapped.
+        self.tap_file: str | None = None
         # The outside heartbeat (heartbeat.py, H4): True pings the check, False its /fail.
         self.heartbeat: Callable[[bool], bool] = lambda ok: heartbeat.ping(self.s, ok)
         # Set by the bot for each update: sends a reply at once (before a long build).
@@ -1400,6 +1402,7 @@ class Desk:
             return [Reply("Already approved: the Apply pack and the link are above.",
                           [("I applied", f"ia:{job}"), ("Not applying", f"na:{job}")])]
         if result.status == "approved" and result.job_id:
+            self._keep_telegram_copy(arg, result.file)
             # Nothing runs by itself: the next steps are buttons.
             job = short_id(result.job_id)
             buttons = [("I applied", f"ia:{job}"), ("Not applying", f"na:{job}")]
@@ -1412,6 +1415,26 @@ class Desk:
                 text += f"\n{FETCH_HINT}"
             return [*self.apply_pack(result.job_id, result.pdf), Reply(text, buttons)]
         return [Reply(result.message)]
+
+    def _keep_telegram_copy(self, log_ref: str, file_value: str | None) -> None:
+        """P20 (5 Dec): an approved PDF saved in out/ is gone after a Cloud Run deploy or
+        restart. The preview message you tapped Approve under holds the same PDF, so its
+        Telegram file id goes on a second line of the Resume Log File; the drafts read it
+        back from there when out/ has no copy (mail/drafter.resume_pdf)."""
+        from jobengine.mail.drafter import DRY_PREFIX, TELEGRAM_FILE
+        from jobengine.resume.builder import LOCAL_PREFIX, notion_id
+
+        file_id = self.tap_file
+        if (not file_id or not file_value or TELEGRAM_FILE in file_value
+                or not file_value.startswith((DRY_PREFIX, LOCAL_PREFIX))
+                or self.resume is None or self.resume.resume_log is None
+                or not self.deps.write):
+            return  # Drive keeps its own copy
+        try:
+            self.resume.resume_log.update(notion_id(log_ref),
+                                          {"File": f"{file_value}\n{TELEGRAM_FILE}{file_id}"})
+        except http.HttpError as exc:
+            log.warning("could not note the Telegram copy of the resume: %s", exc)
 
     def apply_link_text(self, job_id: str, url: str | None, text: str) -> str:
         """An Adzuna link is swapped for the employer's own page (also on the job's URL, the

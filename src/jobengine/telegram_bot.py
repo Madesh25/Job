@@ -1204,7 +1204,13 @@ def handle_callback(
         if desk is None:
             replies = [Reply("Buttons are not available in this bot.")]
         else:
-            replies = _guarded("Button", lambda: desk.tap(data))
+            # P20: Approve resume keeps the id of the PDF in the tapped message.
+            document = (query.get("message") or {}).get("document") or {}
+            desk.tap_file = str(document.get("file_id") or "") or None
+            try:
+                replies = _guarded("Button", lambda: desk.tap(data))
+            finally:
+                desk.tap_file = None
     message_id = (query.get("message") or {}).get("message_id")
     if replies and replies[0].edit and message_id:
         # A picker button changes its own message (FR-1) instead of adding a new one.
