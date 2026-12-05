@@ -238,11 +238,17 @@ def body_section(result: ScreenResult, today: date) -> list[str]:
     return lines
 
 
-def years_update(row: JobRow, jd: str) -> dict[str, Any]:
+def years_update(row: JobRow, jd: str, full: bool = False) -> dict[str, Any]:
     """{"Years required": ...} when the description asks for more years than the cell says
-    (the cell may come from a snippet that showed only the smaller requirement)."""
+    (the cell may come from a snippet that showed only the smaller requirement).
+
+    P25 (F25-31, 5 Dec): from the full job page the posted value replaces the cell whenever
+    it differs, lower too: the Lufthansa snippet said "4+ years", the full page "2-4+ years",
+    and the cell kept "4+ years" because 2 is not above 4. A snippet still only raises it."""
     years = years_required(jd)
-    if years is None or (row.years_required is not None and years <= row.years_required):
+    if years is None or row.years_required == years:
+        return {}
+    if not full and row.years_required is not None and years < row.years_required:
         return {}
     return {"Years required": experience(jd) or f"{years} years"}
 
@@ -408,7 +414,7 @@ class _Run:
                 return ScreenResult(page_id=row.page_id, verdict="Unscreened",
                                     description_kind=kind)
         else:
-            years_fix = years_update(row, jd)
+            years_fix = years_update(row, jd, full=kind == "full")
             early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
         if early:  # skipped for free, no tokens spent
             result = ScreenResult(page_id=row.page_id, verdict="Skip", skip_reason=early.reason,
