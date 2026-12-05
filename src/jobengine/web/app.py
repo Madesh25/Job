@@ -396,10 +396,9 @@ def build_app(s: Settings) -> FastAPI:
     if desk is None:
         log.error("Job Engine web startup failed: NOTION_TOKEN missing")
         sys.exit(1)
-    try:  # P1: a dry run the last instance died in (out of memory) is told once
-        note = desk.interrupted_dry_run()
-        if note is not None:
+    try:  # P1 a dry run, P22 a /fetch the last instance died in is told once
+        for note in desk.interrupted_notes():
             client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
     except Exception:  # never stops the start-up
-        log.warning("interrupted dry run note not sent", exc_info=True)
+        log.warning("interrupted run note not sent", exc_info=True)
     return create_app(s, client, desk, desk_tasks(s, desk, client, fetch), fetch=fetch)

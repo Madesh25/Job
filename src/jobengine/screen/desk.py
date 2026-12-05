@@ -191,6 +191,13 @@ def _job_ref(ref: str) -> bool:
     return " " not in ref and not ref.isalpha()
 
 
+def _parsed_time(value: Any) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value)).replace(tzinfo=None) if value else None
+    except ValueError:
+        return None
+
+
 def _contacts_reply(result: Any) -> Reply:
     """A contact lookup's message; the domain question gets a button per domain found."""
     buttons = []
@@ -346,6 +353,8 @@ ONE_AT_A_TIME = ("Check the resume: tap Approve resume, or Rebuild to change it.
 # P1 (4 Dec): bot_state {"job", "started"} while a dry run runs; left set when the instance
 # died in it (out of memory), and the next start-up says so.
 DRYRUN_RUNNING_KEY = "dryrun.running"
+FETCH_RUNNING_KEY = "fetch.running"  # P22: bot_state {"at": local iso time} while a /fetch runs
+FETCH_BUSY = timedelta(minutes=30)  # a note older than this is not "already running"
 PENDING_COUNTRY = "pending.country"  # bot_state: {"country": <Country option> | None,
 #                                                  "scope": "today" | "week" | "all"}
 # Phase 23 3-01 (8 Nov): a bare /pending in Telegram shows the jobs today's /fetch found
@@ -1647,6 +1656,49 @@ class Desk:
                      "stopped without a result: the bot restarted while it ran (on Cloud Run "
                      "most likely out of memory). Try it again; if it stops again, apply on "
                      "this one yourself and tell Claude Code.")
+
+    # P22 (F25-32 A, 5 Dec): the 4 Dec 15:13 /fetch was lost without a word when the deploy of
+    # #455 replaced the Cloud Run instance; the next /fetch started fresh. A running /fetch is
+    # noted in Bot State, so the next start-up says so.
+
+    def fetch_started(self) -> Reply | None:
+        """Before a /fetch: "already running" when one started under FETCH_BUSY ago, else
+        note this one (and None)."""
+        now = self.tracking_now().replace(tzinfo=None)  # your local time, as stored
+        try:
+            running = self.state.get(FETCH_RUNNING_KEY) or {}
+            started = _parsed_time(running.get("at"))
+            if started is not None and timedelta(0) <= now - started < FETCH_BUSY:
+                return Reply(f"/fetch is already running (started {started:%H:%M}). Its result "
+                             "comes here when it ends.")
+            self.state.set(FETCH_RUNNING_KEY, {"at": now.isoformat(timespec="minutes")})
+        except Exception:  # Notion down: the /fetch still runs
+            log.warning("could not note the running /fetch", exc_info=True)
+        return None
+
+    def fetch_ended(self) -> None:
+        try:
+            self.state.set(FETCH_RUNNING_KEY, {})
+        except Exception:
+            log.warning("could not clear the running /fetch note", exc_info=True)
+
+    def interrupted_fetch(self) -> Reply | None:
+        """At start-up: the /fetch that was running when the last instance stopped."""
+        try:
+            left = self.state.get(FETCH_RUNNING_KEY) or {}
+        except Exception:  # Notion down at start-up: nothing to say
+            return None
+        started = _parsed_time(left.get("at"))
+        if started is None:
+            return None
+        self.fetch_ended()
+        return Reply(f"⚠️ The /fetch started at {started:%H:%M} was stopped by a restart (a "
+                     "deploy or Cloud Run) before it finished. Send /fetch again.")
+
+    def interrupted_notes(self) -> list[Reply]:
+        """At start-up: what the last instance left unfinished (P1 dry run, P22 /fetch)."""
+        return [note for note in (self.interrupted_dry_run(), self.interrupted_fetch())
+                if note is not None]
 
     def _submitted(self, job_id: str, job: str, result: Any, now: datetime) -> list[Reply]:
         """A form the bot submitted and the company confirmed: the job is Applied today."""
