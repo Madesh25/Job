@@ -186,8 +186,82 @@ def test_the_check_says_please_wait_first():
     d.notify = told.append
     assert d.sponsor_tick() == []
     assert [r.text for r in told] == [
-        "🛂 New companies check started: 2 companies from the visa sponsor lists to look at, "
-        "this takes a few minutes. Commands you send now are answered as soon as it ends."]
+        "🛂 New companies check started: 2 companies from the visa sponsor lists to look at. "
+        "This part takes up to 8 minutes; what is left goes on in the next run. Commands you "
+        "send now are answered as soon as it ends."]
+
+
+class Minutes:
+    """A clock; the fake reader moves it on 5 minutes for each company."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+def three_companies(d, clock, asked, stop_at=None):
+    d._track_now = saturday
+    d.permits = lambda: PermitList({"Cloudy Software Ltd": 120, "Misty Cloud Ltd": 90})
+    d.ind_names = lambda config: ["Dune Data Nederland B.V."]
+    d.sponsor_clock = clock
+
+    def reader(candidate, today, fits):
+        if candidate.name == stop_at:
+            raise Ended()
+        asked.append(candidate.name)
+        clock.now += 5 * 60
+        result = sponsors.Checked(candidate)
+        if candidate.name.startswith(("Cloudy", "Dune")):
+            result.roles, result.countries = ["DevOps Engineer"], ["Ireland"]
+        return result
+
+    d.sponsor_reader = reader
+
+
+class Ended(BaseException):
+    """Cloud Run ends the request (15 minutes): nothing after this line runs."""
+
+
+def test_a_run_stops_after_8_minutes_and_the_next_run_goes_on():
+    """5 Dec (your OK): Cloud Run ends a request after 15 minutes and the 40 companies took
+    over 25 on the PC, so a run checks for 8 minutes and the next one goes on from there."""
+    d = fake_desk(settings(), FAKE_TODAY, now=Clock())
+    clock, asked, told = Minutes(), [], []
+    three_companies(d, clock, asked)
+    d.notify = told.append
+    assert d.sponsor_tick() == []  # 2 checked (0 and 5 minutes), then time is up
+    assert asked == ["Cloudy Software Ltd", "Misty Cloud Ltd"]
+    assert sponsors.open_run(d.state)["checked"] == 2
+    assert [v["name"] for _, v in discover.suggestions(d.state, [])] == ["Cloudy Software"]
+    [reply] = d.sponsor_tick()  # the next run, not a Saturday any more: goes on
+    assert asked[2:] == ["Dune Data Nederland B.V."]
+    assert reply.text.startswith(
+        "🛂 Visa sponsor companies: checked 3 from the sponsor lists; 2 have jobs for your "
+        "titles in your countries now:\n- Cloudy Software (Irish permits: 120 last year): "
+        "DevOps Engineer\n- Dune Data Nederland (On the Dutch IND sponsor register)")
+    assert told[1].text.startswith("🛂 New companies check goes on: 1 companies left from "
+                                   "the visa sponsor lists (2 checked so far).")
+    assert sponsors.open_run(d.state) is None
+    assert d.sponsor_tick() == []  # done for the week
+
+
+def test_a_run_cloud_run_ends_loses_nothing():
+    d = fake_desk(settings(), FAKE_TODAY, now=Clock())
+    clock, asked = Minutes(), []
+    three_companies(d, clock, asked, stop_at="Misty Cloud Ltd")
+    try:
+        d.sponsor_tick()
+    except Ended:
+        pass
+    assert asked == ["Cloudy Software Ltd"]
+    assert set(sponsors.checked(d.state, TODAY)) == {"cloudy software"}
+    three_companies(d, Minutes(), asked)  # the next daily run
+    [reply] = d.sponsor_tick()
+    assert asked == ["Cloudy Software Ltd", "Misty Cloud Ltd", "Dune Data Nederland B.V."]
+    assert reply.text.startswith("🛂 Visa sponsor companies: checked 3 from the sponsor "
+                                 "lists; 2 have jobs")
 
 
 def test_no_notice_when_there_is_nothing_to_check():
