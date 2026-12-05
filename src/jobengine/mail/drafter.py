@@ -55,13 +55,14 @@ from jobengine.track import day_ledger
 log = logging.getLogger("jobengine.mail")
 
 ORDER = (HIRING, RECRUITER, PEER, OTHER)
-BLOCKED_STATUSES = ("Bounced", "Do not contact", "Dead end")
+BLOCKED_STATUSES = ("Bounced", "Do not contact", "Dead end", "Ghosted")  # Ghosted: LOG-18
 DRAFTABLE_STATUSES = ("Unverified", "Verified")
 NO_RESUME = "No approved resume for this job"
 DRAFTED_RE = re.compile(r"drafted for (.+?) (\d{4}-\d{2}-\d{2})")
 DEFAULT_COOLDOWN_DAYS = 30
 DEFAULT_MAX_KB = 250
 DRY_PREFIX = "DRY RUN: "
+TELEGRAM_FILE = "Telegram file: "  # P20: the second line of a File value
 
 
 @dataclass
@@ -81,6 +82,8 @@ class MailDeps:
     # Safe sending (mail/send_guard.py): domain -> receives mail; None: no DNS look-up.
     mx: Callable[[str], bool | None] | None = None
     root: Path = ROOT_DIR  # where "DRY RUN: out/..." resume paths are resolved
+    # P20: Telegram file id -> the bytes, for an approved PDF out/ lost (Cloud Run restart).
+    telegram_download: Callable[[str], bytes] | None = None
 
 
 @dataclass
@@ -169,20 +172,56 @@ def resume_name(row: dict[str, Any]) -> str:
     return name if name.endswith(".pdf") else f"{name}.pdf"
 
 
+def file_parts(value: str | None) -> tuple[str, str]:
+    """A Resume Log File value -> (the file, the Telegram file id or "").
+
+    P20 (5 Dec): out/ on Cloud Run is wiped by every deploy or restart, so Approve resume adds
+    a second line "Telegram file: <id>" (the PDF in the chat) to an out/ path."""
+    lines = [line.strip() for line in (value or "").strip().splitlines() if line.strip()]
+    file_value = lines[0] if lines else ""
+    telegram = next((line.removeprefix(TELEGRAM_FILE) for line in lines[1:]
+                     if line.startswith(TELEGRAM_FILE)), "")
+    return file_value, telegram.strip()
+
+
 def resume_pdf(deps: MailDeps, row: dict[str, Any]) -> bytes:
     """The approved PDF: from out/ when it was saved there (DRY_RUN, or Drive refused it),
-    else from Drive."""
-    file_value = (row.get("File") or "").strip()
+    else from Drive. When out/ lost it (a Cloud Run restart), the copy in the Telegram chat
+    is downloaded and written back to out/ (P20)."""
+    file_value, telegram_id = file_parts(row.get("File"))
     if not file_value:
         raise DriveError("The approved resume has no File. Approve it again.")
     prefix = next((p for p in (DRY_PREFIX, LOCAL_PREFIX) if file_value.startswith(p)), None)
     if prefix:
         path = deps.root / file_value.removeprefix(prefix).strip()
-        if not path.is_file():
+        if path.is_file():
+            return path.read_bytes()
+        data = _from_telegram(deps, telegram_id)
+        if data is None:
             raise DriveError(f"The approved resume is not in out/ any more ({path.name}). "
                              "Tap Rebuild and approve it again.")
-        return path.read_bytes()
+        if path.suffix == ".pdf":  # the next use reads it from out/ again
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+            except OSError as exc:
+                log.info("resume PDF from Telegram not written back to %s: %s", path, exc)
+        return data
     return deps.drive().download(file_value)
+
+
+def _from_telegram(deps: MailDeps, telegram_id: str) -> bytes | None:
+    if not telegram_id or deps.telegram_download is None:
+        return None
+    try:
+        data = deps.telegram_download(telegram_id)
+    except Exception as exc:  # the message says Rebuild, as before
+        log.warning("approved resume: the Telegram copy could not be downloaded: %s", exc)
+        return None
+    if not data:
+        return None
+    log.info("approved resume: out/ had no copy; downloaded the PDF from Telegram")
+    return data
 
 
 def _max_kb(deps: MailDeps, config: ConfigStore) -> int:
@@ -487,4 +526,19 @@ def real_deps(s: Settings, write: bool = True) -> MailDeps:
         gmail=lambda: GmailClient.from_settings(s), drive=lambda: GoogleDrive.from_settings(s),
         llm=lambda config: make_llm(s, config) if llm_allowed(s) else None, write=write,
         mx=send_guard.mx_lookup(lambda url, params: http.get_json(url, params=params, s=s)),
+        telegram_download=_telegram_download(s),
     )
+
+
+def _telegram_download(s: Settings) -> Callable[[str], bytes] | None:
+    """P20: a file from the bot's chat (the approved resume PDF), by its Telegram file id."""
+    token = s.telegram_bot_token
+    if not token:
+        return None
+
+    def download(file_id: str) -> bytes:
+        from jobengine.telegram_bot import TelegramClient, http_transport
+
+        return TelegramClient(http_transport(token)).download(file_id)
+
+    return download

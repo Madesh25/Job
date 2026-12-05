@@ -194,6 +194,17 @@ def saved_salary(state: Any, country: str | None) -> str | None:
                  if _key(r.get("q") or "") in names and r.get("a")), None)
 
 
+INTERVIEWS = ("Interview availability", "When are you available for interviews?")
+
+
+def saved_interviews(state: Any, country: str | None) -> str | None:
+    """Your saved interview availability (F25-02, 3 Dec: the pack said "Any time" from the
+    built-in answer while your /answer said weekdays 09:00 to 17:00 CET)."""
+    names = {_key(n) for n in INTERVIEWS}
+    return next((r["a"] for r in for_country(items(state), country)
+                 if _key(r.get("q") or "") in names and r.get("a")), None)
+
+
 def pack_lines(state: Any, country: str | None = None) -> list[str]:
     """The Apply pack part: your saved answers for a job in `country`, or a one-line hint
     how to add one."""

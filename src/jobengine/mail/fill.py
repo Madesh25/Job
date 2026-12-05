@@ -82,8 +82,24 @@ def first_name(name: str) -> str:
     return words[0] if words else ""
 
 
-TRACKING_PARAMS = re.compile(r"^(utm_\w+|gclid|fbclid|mc_cid|mc_eid|ref|refid|trk\w*|src)$",
-                             re.IGNORECASE)
+# P8 / F25-21 (4 Dec): EY's link with ?feedId=...&utm_... and without it were two jobs.
+TRACKING_PARAMS = re.compile(
+    r"^(utm_\w+|gclid|fbclid|mc_cid|mc_eid|ref|refid|trk\w*|src|feedid|lever-source|"
+    r"lever-origin|_ga|_gl|mkt_tok|trackingid)$",
+    re.IGNORECASE)
+# Kept in a link the bot sends (Greenhouse credits a referral by it), but not a reason to
+# call two links two jobs.
+REFERRAL_PARAMS = re.compile(r"^gh_src$", re.IGNORECASE)
+
+
+def same_job_key(url: str) -> str:
+    """A job link without tracking or referral parts and without a trailing slash: two links
+    with the same key are the same job (P8)."""
+    parts = urlsplit(job_link(url))
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if not REFERRAL_PARAMS.match(k)]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip("/"), urlencode(query),
+                       ""))
 
 
 def job_link(url: str) -> str:
@@ -147,10 +163,14 @@ def pick_detail(details: tuple[str, ...] | list[str], job: MailJob, llm: LLMClie
 def placeholder_values(job: MailJob, name: str, config: ConfigStore,
                        detail: str | None, greeting: str | None = None) -> dict[str, str]:
     """`greeting` (Config mail.generic_greeting_name, generic mailboxes only) is used whole."""
+    from jobengine.contacts.linkedin_notes import short_company
+
     values = {
         "first_name": greeting.strip() if greeting else first_name(name),
         # "State Street (IE)" is the Target Companies row name, not the company's name.
-        "company": without_region(job.company).strip(),
+        # P12 / F25-24 (4 Dec): "ABN AMRO International Services B.V. is hiring": the name
+        # people say (contacts/linkedin_notes.short_company, the same as the LinkedIn notes).
+        "company": short_company(without_region(job.company).strip()),
         "role": clean_role(job.role),
         "city": city_for(job),
         "country": job.country.strip(),
@@ -179,9 +199,39 @@ def fill_text(text: str, values: dict[str, str]) -> str:
     return out
 
 
+def article(words: str) -> str:
+    """"a" or "an" by the first sound: an Azure, an Integration, an SRE, a Platform, a UX."""
+    first = (words.split() or [""])[0].strip("(\"'")
+    if not first:
+        return "a"
+    if first.isupper() and len(first) <= 5:  # an acronym: its first letter is said
+        return "an" if first[0] in "AEFHILMNORSX" else "a"
+    low = first.lower()
+    if re.match(r"u(?:ni|s[eu]|r[aeiou]|ti|ku)|eu|one\b|once\b", low):
+        return "a"  # "a Unix", "a European", "a one-off"
+    if low.startswith(("hour", "honest", "honor", "honour")):
+        return "an"
+    return "an" if low[0] in "aeiou" else "a"
+
+
+def fix_articles(text: str, values: dict[str, str]) -> str:
+    """P12 / F25-24 (4 Dec): "is hiring a {role}" gave "a Azure DevOps Engineer". Only the
+    word before a filled role changes; the template's own words stay as they are."""
+    role = values.get("role") or ""
+    if not role:
+        return text
+
+    def turn(m: re.Match[str]) -> str:
+        word = article(role)
+        return (word.capitalize() if m.group(1)[0].isupper() else word) + " " + m.group(2)
+
+    return re.sub(rf"\b(an?|An?) ({re.escape(role)})", turn, text)
+
+
 def fill(template: Template, values: dict[str, str]) -> Filled:
-    return Filled(subject=fill_text(template.subject, values),
-                  body=fill_text(template.body, values), values=dict(values))
+    return Filled(subject=fix_articles(fill_text(template.subject, values), values),
+                  body=fix_articles(fill_text(template.body, values), values),
+                  values=dict(values))
 
 
 def generic_greeting(config: ConfigStore) -> str | None:

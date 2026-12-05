@@ -113,6 +113,9 @@ def refresh_error(token_json: str | None) -> str | None:
     """None when the token refreshes, otherwise a short reason. No Gmail call is made."""
     if not token_json:
         return "not set"
+    extra = extra_after_token(token_json)
+    if extra:
+        return extra
     try:
         from google.auth.transport.requests import Request
         from google.oauth2.credentials import Credentials
@@ -123,6 +126,22 @@ def refresh_error(token_json: str | None) -> str | None:
         reason = re.sub(r"\s+", " ", str(exc) or type(exc).__name__)
         return reason[:200]
     return None
+
+
+def extra_after_token(token_json: str) -> str | None:
+    """P28 / F25-34 D: Y-1, both tokens failed with "Extra data: line 2 column 1 (char 418)":
+    the secret holds one token JSON and then more text (pasted twice, or an extra line). Said
+    plainly, with what to do; the secret is not read past it."""
+    text = token_json.strip()
+    try:
+        _value, end = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return None  # not JSON at all: the refresh says so
+    if not text[end:].strip():
+        return None
+    line = text[:end].count("\n") + 2
+    return (f"the secret holds the token and then more text (from line {line}, character "
+            f"{end}): add a new secret version with only the one JSON object")
 
 
 def token_scopes(token_json: str) -> list[str]:

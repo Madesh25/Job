@@ -3,7 +3,13 @@ from datetime import date
 import pytest
 
 from jobengine.config_store import ConfigStore
-from jobengine.contacts.credits import Counter, CreditBook, monthly_reset, parse_counter
+from jobengine.contacts.credits import (
+    SIMULATED,
+    Counter,
+    CreditBook,
+    monthly_reset,
+    parse_counter,
+)
 from jobengine.safety import SafetyError, check_config_write
 
 TODAY = date(2026, 10, 1)
@@ -32,7 +38,7 @@ def test_credit_book_from_fake_config_resets_last_month_and_simulates():
     assert book.available("apollo") == 75 and book.available("hunter") == 25
     book.spend("hunter", 2)
     assert book.counters["hunter"].used == 2
-    assert book.line() == "Credits: Apollo 0/75, Hunter 2/25, Snov 0/50"
+    assert book.line() == "Credits: Apollo 0/75, Hunter 2/25, Snov 0/50" + SIMULATED
 
 
 def test_used_up_counter_has_nothing_available():

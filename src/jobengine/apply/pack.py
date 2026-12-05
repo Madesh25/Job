@@ -15,6 +15,7 @@ import re
 from datetime import date
 from typing import Any
 
+from jobengine.apply.phrase import first_phrase
 from jobengine.config_store import ConfigStore
 from jobengine.resume import header
 from jobengine.screen.models import split_gaps
@@ -99,14 +100,16 @@ def why_line(s: Settings, config: ConfigStore, details: list[str],
     the template says the detail is close to your day-to-day work, so it must not name a
     skill you do not have (9 Oct: "Dynamo, Lambda, Bedrock" were gaps of that job)."""
     template = config.get("apply.why_template") or s.apply_pack.get("why_template")
-    detail = next((d.strip() for d in without_gaps(details, gaps or [])), None)
+    # F25-02 (3 Dec): "The role's focus on simplify our ..." -> "on simplifying our ...".
+    detail = first_phrase(without_gaps(details, gaps or []))
     if not template or not detail:
         return None
     return _clean(str(template).replace("{detail}", detail))
 
 
 def build(s: Settings, config: ConfigStore, values: dict[str, Any], details: list[str],
-          today: date, extra: list[str] | None = None, salary: str | None = None) -> str:
+          today: date, extra: list[str] | None = None, salary: str | None = None,
+          interviews: str | None = None) -> str:
     """The pack as plain text (Telegram and the Notion page)."""
     company, role = values.get("Company") or "", values.get("Role") or ""
     country = values.get("Country") or ""
@@ -143,7 +146,7 @@ def build(s: Settings, config: ConfigStore, values: dict[str, Any], details: lis
         f"- English: {answer(s, config, 'english')}",
         f"- Other languages: {answer(s, config, 'other_languages')}",
         f"- Relocation: {answer(s, config, 'relocation')}",
-        f"- Interview availability: {answer(s, config, 'interviews')}",
+        f"- Interview availability: {interviews or answer(s, config, 'interviews')}",
         f"- Gender: {answer(s, config, 'gender')}",
         f"- Other diversity questions: {answer(s, config, 'other_diversity')}",
     ]

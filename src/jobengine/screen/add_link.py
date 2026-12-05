@@ -204,13 +204,19 @@ def company_from_host(url: str) -> str:
     name = labels[-1] if labels else ""
     if not name or name in HOST_WORDS or name.isdigit():
         return ""
+    if len(name) <= 2:  # P8 / F25-21 (4 Dec): careers.ey.com gave "Ey": a two-letter name is EY
+        return name.upper()
     return name[:1].upper() + name[1:]
 
 
 # Legal forms the page's company name may carry (PwC: "PwC Advisory spółka z ograniczoną
 # odpowiedzialnością sp.k."); the Company cell keeps the name people use.
+# P27 / F25-33 (5 Dec): also the Polish forms "prosta spółka akcyjna" (ASTRAL FOREST PROSTA
+# SPÓŁKA AKCYJNA), "spółka jawna", "spółka partnerska" and their short forms.
 LEGAL_FORMS = re.compile(
     r"[\s,]+(?:sp\.?\s*z\s*o\.?\s*o\.?|spółka z ograniczoną odpowiedzialnością|"
+    r"prosta spółka akcyjna|spółka komandytowo-akcyjna|spółka jawna|spółka partnerska|"
+    r"p\.\s*s\.\s*a\.?|s\.\s*k\.\s*a\.?|"
     r"spółka komandytowa|spółka akcyjna|sp\.?\s*k\.?|sp\.?\s*j\.?|s\.\s*a\.?|"
     r"b\.\s*v\.?|n\.\s*v\.?|ltd\.?|limited|gmbh|inc\.?|plc|llc|dac|uc)\s*$", re.I)
 

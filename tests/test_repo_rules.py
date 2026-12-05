@@ -313,6 +313,8 @@ def test_optional_secrets_are_mounted_only_when_they_exist():
     assert "JOOBLE_API_KEY=jooble-api-key" in dev
     for prod_only in ("prospeo", "tomba", "lusha"):
         assert prod_only not in dev, prod_only
+    # Gemini on Vertex AI (3 Dec): without the key Cloud Run has no Gemini at all.
+    assert "VERTEX_API_KEY=vertex-api-key" in prod and "VERTEX_API_KEY=vertex-api-key" in dev
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("JOOBLE_API_KEY=", "GITHUB_TOKEN=", "LUSHA_API_KEY=", "PROSPEO_API_KEY="):
         assert key in example, key
@@ -355,8 +357,10 @@ def test_only_the_form_bot_drives_a_browser():
 
 
 def test_the_page_reader_only_reads():
-    # self._thread.submit( hands a page to the browser thread; it is not a form submit.
-    text = (ROOT / PAGE_READER).read_text(encoding="utf-8").replace("self._thread.submit(", "")
+    # self._threads[n].submit( and thread.submit( hand a page to a browser thread (17 Nov,
+    # FEAT-01: one thread per browser); they are not a form submit.
+    text = (ROOT / PAGE_READER).read_text(encoding="utf-8")
+    text = text.replace("self._threads[n].submit(", "").replace("thread.submit(", "")
     assert FORM_BOT_FORBIDDEN.findall(text) == []
     assert re.findall(r"\.(?:fill|check|select_option|set_input_files)\(", text) == []
     assert 'page.route("**/*", form_bot._guard(self.s, refused))' in text  # no Sending

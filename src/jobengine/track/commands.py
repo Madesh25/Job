@@ -133,8 +133,12 @@ def sources_text(deps: TrackDeps) -> str:
     return "\n".join(lines)
 
 
-def strategy_line(config: ConfigStore, today: date) -> str:
-    updated = config.get_date_prefix("last_strategy_update")
+def strategy_line(config: ConfigStore, today: date, state: Any = None, s: Any = None) -> str:
+    """The digest's gate line. It reads the date the /fetch gate itself uses (F25-01, 3 Dec):
+    outside prod a newer /update stamp in bot_state wins, as in /rules; prod reads Config."""
+    from jobengine.sweep.gate import last_update
+
+    updated = last_update(config, state, s)
     days = config.get_int("strategy_refresh_days")
     if updated is None or days is None:
         return "Strategy gate: /fetch is blocked (Config last_strategy_update missing)."
@@ -162,28 +166,42 @@ def gemini_line(s: Settings, check: Any) -> str:
 
 
 def health_text(deps: TrackDeps) -> str:
+    return "\n".join(line for line, _ok in health_checks(deps))
+
+
+def health_checks(deps: TrackDeps) -> list[tuple[str, bool | None]]:
+    """/health line by line: True a check that passed, False a problem, None information
+    (S10: the short /health names the problems and counts the rest)."""
     s = deps.s
     try:
         deps.config()
-        notion = "Notion: OK"
+        notion: tuple[str, bool | None] = ("Notion: OK", True)
     except Exception as exc:  # report, never raise
-        notion = f"Notion: FAILED ({exc})"
+        notion = (f"Notion: FAILED ({exc})", False)
     lines = [notion]
     for name in ("alerts", "sender"):
         reason = deps.token_check(name)
-        lines.append(f"Gmail {name} token: {'OK' if reason is None else f'FAILED ({reason})'}")
+        lines.append((f"Gmail {name} token: {'OK' if reason is None else f'FAILED ({reason})'}",
+                      reason is None))
     if not s.anthropic_api_key:
-        lines.append("Anthropic key: missing")
+        lines.append(("Anthropic key: missing", False))
     else:
         try:
             problem = deps.key_check()
         except Exception as exc:  # report, never raise
             problem = f"not checked ({type(exc).__name__})"
-        lines.append(f"Anthropic key: {'OK' if problem is None else problem}")
+        lines.append((f"Anthropic key: {'OK' if problem is None else problem}", problem is None))
+        from jobengine.llm import credit_problem
+
+        credit = credit_problem(deps.state)  # P21: the model list is free, billing is not
+        if credit:
+            lines.append((f"Anthropic credit: {credit}", False))
     if (s.force_model or "").startswith("gemini-") or s.vertex_api_key:
-        lines.append(f"Google AI: {gemini_line(s, deps.gemini_check)}")
-    lines.append(last_check_line(deps.state))
-    lines.append(f"Last sweep: {(deps.state.get(SWEEP_SUMMARY) or {}).get('at') or 'never'}")
-    lines.append(f"Environment: {s.app_env}, DRY_RUN {'on' if s.dry_run else 'off'}")
-    lines.append(f"Contact lookups: {contact_lookups(s)}")
-    return "\n".join(lines)
+        google = gemini_line(s, deps.gemini_check)
+        lines.append((f"Google AI: {google}", google.endswith("OK")))
+    lines.append((last_check_line(deps.state), None))
+    lines.append((f"Last sweep: {(deps.state.get(SWEEP_SUMMARY) or {}).get('at') or 'never'}",
+                  None))
+    lines.append((f"Environment: {s.app_env}, DRY_RUN {'on' if s.dry_run else 'off'}", None))
+    lines.append((f"Contact lookups: {contact_lookups(s)}", None))
+    return lines

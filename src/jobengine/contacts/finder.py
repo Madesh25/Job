@@ -40,6 +40,7 @@ from jobengine.contacts.models import (
     Candidate,
     Chosen,
     ContactsResult,
+    Mix,
 )
 from jobengine.contacts.providers import apollo, github, hunter, prospeo, snov, tomba
 from jobengine.contacts.providers.base import FixtureHttp, ProviderDeps, Request, real_request
@@ -466,6 +467,25 @@ APPLY_ONLY_NOTE = ("Apply only: no paid lookup for this job (outreach budget). T
                    "contacts anyway to spend credits on it.")
 
 
+def contacts_wanted(values: dict[str, Any]) -> int | None:
+    """The job's "Contacts to find" (LOG-18), or None to use Config contacts.per_job."""
+    try:
+        wanted = int(values.get("Contacts to find") or 0)
+    except (TypeError, ValueError):
+        return None
+    return wanted if wanted > 0 else None
+
+
+def mix_for(wanted: int) -> Mix:
+    """LOG-18 (25 Nov, your rules; the recruiter reads mail first): 1 = the recruiter (a
+    hiring manager when none is found); 2 = recruiter and hiring manager; 3 = recruiter,
+    hiring manager and team lead (team leads are hiring people); more: engineers too."""
+    recruiter = 1
+    hiring = min(2, max(0, wanted - 1))
+    return Mix(peer=max(0, wanted - recruiter - hiring), hiring=hiring, recruiter=recruiter,
+               total=wanted)
+
+
 def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> ContactsResult:
     """`paid` False (an apply-only job, Module 10): only the free sources, the Contacts cache
     and emails in the job description; no domain question and no provider calls."""
@@ -479,6 +499,9 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
     country = values.get("Country") or job_country(values, deps.reference(), deps.s) or "Other"
     config = deps.config()
     mix = parse_mix(config.get("contacts.mix"), config.get("contacts.per_job"))
+    wanted = contacts_wanted(values)
+    if wanted:  # LOG-18: the job's own number (screening sets it, you may change it)
+        mix = mix_for(wanted)
     result = ContactsResult(job_id=job_id, company=company, role=role, country=country,
                             target=mix.total)
     if mix.note:
@@ -564,9 +587,12 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
                 f"Nothing was found for {company} ({domain}) on {nothing_on:%d %b}: the paid "
                 f"look-ups are skipped until {date.fromordinal(again):%d %b} so no credits are "
                 "spent again. Another domain (answer the domain question) searches again.")
+        off = providers_off(deps.s, config)
         for name, provider in WATERFALL:
             if not open_slots() or nothing_on is not None:
                 break
+            if name in off:
+                continue  # 3 Dec: switched off (Snov's free plan has no API)
             if deps.s.app_env == "prod" and not paid_api_allowed(name, deps.s):
                 result.notes.append(f"{name}: paid calls are off (DRY_RUN), skipped")
                 continue
@@ -582,6 +608,8 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
                 (config.get(ai_search.SWITCH) or "").strip().lower() == "on":
             _ai_step(deps, config, book, company, domain, country, result, chosen, seen,
                      by_email, open_slots, patterns, personal)
+        if open_slots() and dev_people_on(deps.s, config):
+            _dev_people_step(company, country, result, chosen, open_slots)
         if deps.calls and not paid_api_allowed("apollo", deps.s):
             # 16 Oct: "No contacts found" for every real company hid that no provider was asked.
             result.notes.append(f"Contact lookups: {contact_lookups(deps.s)}.")
@@ -593,6 +621,40 @@ def find_contacts(deps: ContactDeps, job_id: str, paid: bool = True) -> Contacts
     _write(deps, job_id, values, chosen, generic, today)
     result.message = _summary(result, generic, book.line(), flexible_roles(deps.s))
     return result
+
+
+# P18 / F25-28 (4 Dec): on DEV the test data knows people at "Vistula Cloud" only, so EY and
+# MongoDB found nobody and LinkedIn notes and drafts could not be checked. On DEV only, the
+# open slots get invented people (example.com addresses, never a real person or domain).
+DEV_PEOPLE = {
+    PEER: ("Anna Example", "Senior DevOps Engineer"),
+    RECRUITER: ("Ola Example", "Technical Recruiter"),
+    HIRING: ("Piotr Example", "Engineering Manager, Platform"),
+}
+DEV_SWITCH = "contacts.dev_fixtures"  # Notion Config: "off" stops them on DEV
+DEV_NOTE = "test people (DEV only, invented, example.com addresses)"
+
+
+def dev_people_on(s: Settings, config: Any) -> bool:
+    if s.app_env != "dev":
+        return False
+    return str(config.get(DEV_SWITCH) or "on").strip().lower() not in ("off", "false", "no")
+
+
+def _dev_people_step(company: str, country: str, result: ContactsResult, chosen: list[Chosen],
+                     open_slots: Callable[[], dict[str, int]]) -> None:
+    slug = re.sub(r"[^a-z0-9]+", "", company.lower())[:20] or "company"
+    added = 0
+    for kind, (name, title) in DEV_PEOPLE.items():
+        for n in range(open_slots().get(kind, 0)):
+            first = name.split()[0].lower()
+            email = f"{first}{n + 1 if n else ''}.{slug}@example.com"
+            chosen.append(Chosen(name=name if not n else f"{name} {n + 1}", title=title,
+                                 email=email, type=kind, source="Test data", country=country,
+                                 notes=DEV_NOTE))
+            added += 1
+    if added:
+        result.notes.append(f"{added} {DEV_NOTE}: the real look-ups run in prod only")
 
 
 # Second accounts (6 Oct): Settings field -> its account-2 field. An account is used when all
@@ -683,6 +745,19 @@ def _provider_step(deps: ContactDeps, book: CreditBook, name: str, provider: Any
 
 # Bot State key + account: a provider that refused for the month (ProviderResult.month_off).
 OFF_KEY = "contacts.off:"
+OFF_SWITCH = "contacts.providers_off"  # Notion Config: "snov" or "snov, tomba"; "none": all on
+
+
+def providers_off(s: Settings, config: ConfigStore | None) -> set[str]:
+    """The contact finders switched off: Notion Config contacts.providers_off, else
+    base.yaml contacts.providers_off (3 Dec, your decision: Snov, whose free plan answers
+    HTTP 403 "FreePlan" to every API call)."""
+    value = config.get(OFF_SWITCH) if config is not None else None
+    if value is None:
+        value = (s.contacts or {}).get("providers_off") or []
+    names = value.split(",") if isinstance(value, str) else list(value)
+    off = {str(n).strip().lower() for n in names if str(n).strip()}
+    return set() if off <= {"none"} else off - {"none"}
 
 BUSY_CHECK = "prospeo: busy (HTTP 429), the location check stopped"
 MAX_CONFIRM = 3  # Prospeo look-ups per job for people another site found without a location
