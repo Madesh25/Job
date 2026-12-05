@@ -1233,7 +1233,22 @@ def run_fetch(
     clock: Callable[[], float] = time.monotonic,
     desk: Desk | None = None,
 ) -> None:
-    """/fetch: reply at once, keep one progress message updated, then send the summary."""
+    """/fetch: reply at once, keep one progress message updated, then send the summary.
+    P22: a /fetch already running says so; a running one is noted in Bot State, so a restart
+    in the middle is told at the next start-up (desk.interrupted_fetch)."""
+    busy = desk.fetch_started() if desk is not None else None
+    if busy is not None:
+        client.send_message(chat_id, telegram_text(busy.text, s))
+        return
+    try:
+        _run_fetch(client, s, chat_id, fetch, clock, desk)
+    finally:
+        if desk is not None:
+            desk.fetch_ended()
+
+
+def _run_fetch(client: TelegramClient, s: Settings, chat_id: str, fetch: Fetcher,
+               clock: Callable[[], float], desk: Desk | None) -> None:
     progress = ProgressMessage(client, chat_id, s, clock=clock)
     with _command_run("/fetch", desk) as run:
         try:
@@ -1546,8 +1561,7 @@ def run(
 
     register_menu(client, s)
     client.send_message(str(s.telegram_chat_id), telegram_text("Job Engine bot started.", s))
-    note = desk.interrupted_dry_run() if desk is not None else None  # P1
-    if note is not None:
+    for note in desk.interrupted_notes() if desk is not None else []:  # P1 dry run, P22 /fetch
         client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
     offset: int | None = None
     started = time.time()
