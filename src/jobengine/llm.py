@@ -238,6 +238,59 @@ class LLMPausedError(LLMError):
     """The month's AI cap is reached (Config ai.monthly_cap): the call did not run."""
 
 
+class LLMCreditError(LLMError):
+    """P21 (5 Dec): Anthropic refused the call for "credit balance is too low"; every further
+    call fails the same way until credit is added (Plans and Billing)."""
+
+
+# P21 (F25-32 B, 5 Dec): /health said "Anthropic key: OK" while every call failed for lack of
+# credit, because its check is the free model list. A refused call for credit is noted in Bot
+# State (it survives a Cloud Run restart); the next call that works clears it.
+CREDIT_KEY = "anthropic.billing"  # bot_state: {"at": iso time, "reason": Anthropic's words}
+CREDIT_WORDS = "credit balance"
+_credit_state: Any = None  # the bot's BotState, from set_credit_state
+_credit_noted: bool | None = None  # what this process last wrote or read (None: not known)
+
+
+def set_credit_state(state: Any) -> None:
+    global _credit_state, _credit_noted
+    _credit_state, _credit_noted = state, None
+
+
+def is_credit_problem(reason: str) -> bool:
+    return CREDIT_WORDS in (reason or "").lower()
+
+
+def note_credit(reason: str | None, now: Callable[[], datetime] = datetime.now) -> None:
+    """A credit refusal (reason) or a call that worked (None). Never raises."""
+    global _credit_noted
+    state = _credit_state
+    if state is None:
+        return
+    try:
+        if reason:
+            state.set(CREDIT_KEY, {"at": now().isoformat(timespec="minutes"),
+                                   "reason": reason.strip(" ()")[:200]})
+            _credit_noted = True
+        elif _credit_noted is not False:  # read Bot State once, not on every call
+            if (state.get(CREDIT_KEY) or {}).get("at"):
+                state.set(CREDIT_KEY, {})
+            _credit_noted = False
+    except Exception as exc:  # the note must never stop an AI call
+        log.warning("could not note the Anthropic credit state: %s", exc)
+
+
+def credit_problem(state: Any) -> str | None:
+    """For /health: "no credit since <time>" while the last Anthropic call was refused for
+    credit, else None."""
+    stamp = (state.get(CREDIT_KEY) if state is not None else None) or {}
+    at = str(stamp.get("at") or "")
+    if not at:
+        return None
+    return (f"no credit since {at.replace('T', ' ')}: add credit in Plans and Billing "
+            "(console.anthropic.com); AI screening, resumes and /update wait until then")
+
+
 def check_cost(stage: str, config: Any, provider: str = "any") -> None:
     """Raise LLMPausedError when a monthly cap pauses this stage (or Claude)."""
     if _cost_guard is None:
@@ -428,8 +481,16 @@ class AnthropicLLM:
         import anthropic
 
         try:
-            return self._client.messages.create(**kwargs)
+            response = self._client.messages.create(**kwargs)
+            note_credit(None)  # a call that works ends a "no credit" note (P21)
+            return response
         except anthropic.APIStatusError as exc:
+            reason = error_reason(exc)
+            if is_credit_problem(reason):
+                note_credit(reason)
+                log.warning("llm call refused for credit: HTTP %s%s", exc.status_code, reason)
+                raise LLMCreditError(f"no Anthropic credit (HTTP {exc.status_code}{reason})"
+                                     ) from None
             if exc.status_code in (401, 403):
                 raise LLMAuthError(
                     f"Anthropic refused ANTHROPIC_API_KEY (HTTP {exc.status_code}): the key "
@@ -438,7 +499,6 @@ class AnthropicLLM:
                     "(Ctrl+C) and start it again. On Cloud Run: add a new version of the "
                     "Anthropic secret and redeploy."
                 ) from None
-            reason = error_reason(exc)
             log.warning("llm call refused: HTTP %s%s", exc.status_code, reason)
             raise LLMError(f"LLM call failed: HTTP {exc.status_code}{reason}") from None
         except anthropic.APIConnectionError:
@@ -495,10 +555,14 @@ class AnthropicLLM:
         try:
             return call()
         except anthropic.APIStatusError as exc:
+            reason = error_reason(exc)
+            if is_credit_problem(reason):
+                note_credit(reason)
+                raise LLMCreditError(f"no Anthropic credit (HTTP {exc.status_code}{reason})"
+                                     ) from None
             if exc.status_code in (401, 403):
                 raise LLMAuthError(f"Anthropic refused ANTHROPIC_API_KEY (HTTP {exc.status_code})"
                                    ) from None
-            reason = error_reason(exc)
             log.warning("llm batch call refused: HTTP %s%s", exc.status_code, reason)
             raise LLMError(f"LLM batch call failed: HTTP {exc.status_code}{reason}") from None
         except anthropic.APIConnectionError:

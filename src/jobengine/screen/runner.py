@@ -15,7 +15,15 @@ from jobengine import http, textblocks
 from jobengine.bot_state import BotState, FakeBotState, bot_state_for
 from jobengine.config_store import ConfigStore
 from jobengine.ind_register import IndRegister, load_register
-from jobengine.llm import FakeLLM, LLMAuthError, LLMClient, LLMError, LLMPausedError, make_llm
+from jobengine.llm import (
+    FakeLLM,
+    LLMAuthError,
+    LLMClient,
+    LLMCreditError,
+    LLMError,
+    LLMPausedError,
+    make_llm,
+)
 from jobengine.notion_repo import (
     FakeJobsRepo,
     JobsRepo,
@@ -583,7 +591,8 @@ def screen_pending(
     run = _start(s, deps, today)
     sent = 0  # rows that went to the LLM
     done = 0
-    stopped = False
+    stopped = no_credit = False
+    screened = 0  # rows with a result
     workers = max(1, int(s.screening.get("workers", 4)))
 
     def one(row: JobRow) -> tuple[ScreenResult | None, Exception | None]:
@@ -604,9 +613,12 @@ def screen_pending(
                 done += 1
                 if progress and done % 10 == 0:
                     progress(f"Screening: {done} of {min(len(rows), room)} jobs checked")
-                # Every other job would fail the same way (a refused key, the month's cap).
-                if isinstance(exc, (LLMAuthError, LLMPausedError)):
-                    if not stopped:
+                # Every other job would fail the same way (a refused key, the month's cap,
+                # no credit: P21, one line instead of one error per job).
+                if isinstance(exc, LLMCreditError):
+                    no_credit = True
+                if isinstance(exc, (LLMAuthError, LLMPausedError, LLMCreditError)):
+                    if not stopped and not isinstance(exc, LLMCreditError):
                         summary.errors.append(f"Screening stopped: {exc}")
                     stopped = True
                     continue
@@ -618,9 +630,15 @@ def screen_pending(
                 if result.verdict == "Unscreened":
                     summary.waiting_for_jd += 1
                 summary.add(result)
+                screened += 1
     finally:
         if deps.write and sent:
             daily.record(deps.state, today, used + sent)
+    if no_credit:
+        left = len(rows) - screened
+        summary.errors.insert(0, f"AI screening stopped: no Anthropic credit, {left} jobs left "
+                                 "Unscreened. Add credit in Plans and Billing "
+                                 "(console.anthropic.com), then /screen again.")
     if done < len(rows) and not stopped:
         summary.errors.append(_limit_note(s, used + sent, len(rows) - done, limit))
     summary.usage_line = _usage_line(run)
