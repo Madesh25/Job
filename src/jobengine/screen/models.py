@@ -252,6 +252,40 @@ SOFT_SKILLS = re.compile(
     r"detail|presentation|organi[sz]ational|time management|self-motivated|proactive)\b", re.I)
 
 
+# P24 / F25-25 leftovers (5 Dec): pieces that are not a skill, and words around one.
+_FILLERS = frozenset({"similar", "others", "other", "etc", "and more", "the like",
+                      "equivalent", "alike", "similar tools", "or similar"})
+_QUALIFIER = re.compile(r"^(?:particularly|especially|ideally|preferably|mainly|primarily|"
+                        r"notably|specifically|e\.g\.?|i\.e\.?)\s+", re.I)
+_DUTY = re.compile(r"^(?:responsible|accountable|responsibility)\s+for\b|^(?:ensure|"
+                   r"ensuring)\b", re.I)
+_FIELD_END = frozenset({"tools", "solutions", "technologies", "practices", "concepts",
+                        "principles", "processes", "systems", "platforms", "frameworks"})
+_ACRONYM_HEAD = re.compile(r"^(.+?\([A-Z][A-Za-z0-9&/-]{1,9}\))\s+(.+)$")
+
+
+def _skill_piece(piece: str) -> str:
+    """One piece of a requirement, its qualifiers and plural mark gone, and a named acronym
+    kept without what follows it ("Privileged Access Management (PAM) environment" ->
+    "Privileged Access Management (PAM)"; "... (AKS) and Kubernetes" keeps its tail)."""
+    piece = _QUALIFIER.sub("", piece.strip(" .;:-"))
+    piece = re.sub(r"^(?:a|an|the)\s+", "", piece, flags=re.I).replace("(s)", "")
+    head = _ACRONYM_HEAD.match(piece)
+    if head and not re.search(r"[A-Z0-9]", head.group(2)):
+        piece = head.group(1)  # only lower-case general words follow the acronym
+    return piece.strip(" .;:-")
+
+
+def _not_a_skill(piece: str) -> bool:
+    """A filler ("similar"), a duty ("responsible for monitoring") or a field in plain words
+    ("cloud compliance/auditing/monitoring tools")."""
+    if piece.casefold() in _FILLERS or _DUTY.match(piece):
+        return True
+    words = piece.split()
+    return (len(words) > 1 and not re.search(r"[A-Z0-9]", piece)
+            and words[-1].casefold() in _FIELD_END)
+
+
 def _no_comment(text: str) -> str:
     """Brackets that hold a comment go ("Golang (modern programming language requirement;
     candidate has Python)"); short ones that name the tool stay ("Kubernetes (AKS)")."""
@@ -285,6 +319,9 @@ def requirement_skills(text: str | None) -> list[str]:
         piece = re.sub(r"^(?:and|or|&)\s+", "", piece.strip(" .;:-"), flags=re.I)
         piece = re.sub(r"^(?:strong|solid|good|basic|deep|advanced|proven)\s+", "", piece,
                        flags=re.I)
+        piece = _skill_piece(piece)
+        if _not_a_skill(piece):
+            continue
         if (not piece or piece.casefold() in FIELD_WORDS or piece.casefold() in ("none", "n/a")
                 or len(piece.split()) > MAX_GAP_WORDS):
             continue
