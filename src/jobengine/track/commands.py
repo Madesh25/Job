@@ -191,6 +191,11 @@ def health_checks(deps: TrackDeps) -> list[tuple[str, bool | None]]:
         except Exception as exc:  # report, never raise
             problem = f"not checked ({type(exc).__name__})"
         lines.append((f"Anthropic key: {'OK' if problem is None else problem}", problem is None))
+        from jobengine.llm import credit_problem
+
+        credit = credit_problem(deps.state)  # P21: the model list is free, billing is not
+        if credit:
+            lines.append((f"Anthropic credit: {credit}", False))
     if (s.force_model or "").startswith("gemini-") or s.vertex_api_key:
         google = gemini_line(s, deps.gemini_check)
         lines.append((f"Google AI: {google}", google.endswith("OK")))

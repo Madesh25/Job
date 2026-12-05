@@ -5208,6 +5208,9 @@ def real_desk(s: Settings) -> Desk | None:
                 track=track, strategy=strategy, track_now=lambda: datetime.now(zone))
     # What the bot did today, by your clock (tracking.utc_offset), for the daily report.
     day_ledger.bind(state, lambda: desk.tracking_now().date(), desk.tracking_now)
+    from jobengine.llm import set_credit_state
+
+    set_credit_state(state)  # P21: a "credit balance is too low" refusal shows in /health
     from jobengine.notion_repo import skill_writer
 
     desk.add_skill = skill_writer(client, s)
