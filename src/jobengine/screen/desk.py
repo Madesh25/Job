@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -536,6 +537,7 @@ class Desk:
         # Visa sponsor companies (sweep/sponsors.py): (candidate, today, fits) -> Checked;
         # None where job boards cannot be read.
         self.sponsor_reader: Callable[[Any, date, Any], Any] | None = None
+        self.sponsor_clock: Callable[[], float] = time.monotonic  # the run's time limit
         # The outside heartbeat (heartbeat.py, H4): True pings the check, False its /fail.
         self.heartbeat: Callable[[bool], bool] = lambda ok: heartbeat.ping(self.s, ok)
         # Set by the bot for each update: sends a reply at once (before a long build).
@@ -3864,10 +3866,15 @@ class Desk:
             return []
         config = self.deps.config()
         now = daily_report.local(self.tracking_now(), config)
-        if not sponsors.due(config, self.state, now):
-            return []
-        sponsors.mark_done(self.state, now.date())
         today = now.date()
+        run = sponsors.open_run(self.state)  # 5 Dec: a run that stopped goes on first
+        if run is None:
+            if not sponsors.due(config, self.state, now):
+                return []
+            sponsors.mark_done(self.state, today)
+            run = {"date": today.isoformat(), "checked": 0, "found": []}
+        elif not sponsors.is_on(config):
+            return []
         permits = self.permits()
         known = [c.name for c in self.reference().companies]
         open_names = [str(v.get("name") or "")
@@ -3875,32 +3882,52 @@ class Desk:
         picked = sponsors.candidates(
             self.ind_names(config), permits.counts if permits is not None else {},
             [*known, *open_names], discover.skipped(self.state),
-            sponsors.checked(self.state, today),
-            lambda name: bool(agency_by_name(name, config)))
+            sponsors.checked(self.state, today),  # those checked in an earlier part are out
+            lambda name: bool(agency_by_name(name, config)),
+            limit=max(0, sponsors.MAX_CHECKS - int(run.get("checked") or 0)))
         if not picked:
-            return []
+            return self._sponsor_end(run)
         if self.notify is not None:
             # 3 Dec (Phase 24): on the PC it ran silently on a Thursday catch-up and every
             # command waited minutes behind it; it says so first, like the link check.
-            self.notify(Reply(f"\U0001F6C2 New companies check started: {len(picked)} "
-                              "companies from the visa sponsor lists to look at, this takes "
-                              "a few minutes. Commands you send now are answered as soon "
-                              "as it ends."))
+            head = (f"\U0001F6C2 New companies check started: {len(picked)} companies from "
+                    "the visa sponsor lists to look at" if not run.get("checked") else
+                    f"\U0001F6C2 New companies check goes on: {len(picked)} companies left "
+                    f"from the visa sponsor lists ({run['checked']} checked so far)")
+            self.notify(Reply(f"{head}. This part takes up to {sponsors.RUN_MINUTES} "
+                              "minutes; what is left goes on in the next run. Commands you "
+                              "send now are answered as soon as it ends."))
         fits = sponsors.place_check(self.s, config)
-        found = []
+        stop_at = self.sponsor_clock() + sponsors.RUN_MINUTES * 60
         for candidate in picked:
+            if self.sponsor_clock() >= stop_at:
+                log.info("sponsor check: %s minutes up after %s companies; the rest goes on "
+                         "in the next run", sponsors.RUN_MINUTES, run["checked"])
+                return []
             try:
                 result = self.sponsor_reader(candidate, today, fits)
             except Exception:  # one company never stops the others
                 log.exception("sponsor company %s not checked", candidate.name)
-                continue
-            if result.roles:
-                found.append(result)
-        sponsors.remember(self.state, today, [c.name for c in picked])
-        discover.record(self.state, discover.Found(new={
-            discover.company_key(sponsors.short_name(f.candidate.name)): sponsors.item(f, today)
-            for f in found}), today)
-        message = sponsors.text(len(picked), found)
+                result = None
+            # Saved after each company, so a run Cloud Run ends loses nothing (5 Dec).
+            sponsors.remember(self.state, today, [candidate.name])
+            run["checked"] = int(run.get("checked") or 0) + 1
+            if result is not None and result.roles:
+                discover.record(self.state, discover.Found(new={
+                    discover.company_key(sponsors.short_name(candidate.name)):
+                        sponsors.item(result, today)}), today)
+                run.setdefault("found", []).append(
+                    {"name": candidate.name, "label": candidate.label,
+                     "roles": list(result.roles[:3])})
+            sponsors.save_run(self.state, run)
+        return self._sponsor_end(run)
+
+    def _sponsor_end(self, run: dict[str, Any]) -> list[Reply]:
+        """The week's check is finished: one message for all its parts."""
+        from jobengine.sweep import sponsors
+
+        sponsors.end_run(self.state)
+        message = sponsors.text(int(run.get("checked") or 0), sponsors.found_so_far(run))
         return [Reply(message[:MAX_TEXT])] if message else []
 
     # ------------------------------------------------------------ weekly audit (27 Oct)

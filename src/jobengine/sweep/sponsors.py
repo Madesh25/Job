@@ -16,6 +16,11 @@ least one job for your titles in your countries right now becomes a suggestion i
 /newcompanies (sweep/discover.py), marked with the list it is on. Nothing is added without
 your tap: Target Companies is shared with prod.
 
+One run checks for at most RUN_MINUTES (5 Dec: Cloud Run ends a request after 15 minutes, and
+the 40 took over 25 on the PC). Each company is saved as it is checked; a run that stops goes
+on in the next run (the daily task on Cloud Run, the next few-minute tick on the PC) until the
+week's MAX_CHECKS are done, then one message lists what all the parts found.
+
 Plain public job board APIs, as /fetch reads them; no login, never LinkedIn. Notion Config
 `discover.sponsors` = `off` stops it (default on).
 """
@@ -37,6 +42,10 @@ SATURDAY = 5
 START = time(11, 0)
 MAX_CHECKS = 40  # companies a week (up to 14 small API calls each)
 RECHECK_DAYS = 90
+# 5 Dec (your OK): on the PC the 40 took over 25 minutes and Cloud Run ends a request after
+# 15, so one run checks for at most RUN_MINUTES and the next run goes on where it stopped.
+RUN_MINUTES = 8
+RUN_KEY = "sponsors.run"  # bot_state: {"date", "checked": n, "found": [{name, label, roles}]}
 IND_LABEL = "On the Dutch IND sponsor register"
 IT_WORDS = re.compile(
     r"\b(software|soft|tech|techn\w*|digital|data|cloud|it|ict|systems?|solutions?|labs?|"
@@ -66,6 +75,30 @@ def due(config: Any, state: Any, now: datetime) -> bool:
 def mark_done(state: Any, day: date) -> None:
     if state is not None:
         state.set(DONE_KEY, {"date": day.isoformat()})
+
+
+def open_run(state: Any) -> dict[str, Any] | None:
+    """The week's check when a run stopped before it finished (time up, or Cloud Run ended
+    the request), else None. The companies already checked are in CHECKED_KEY."""
+    run = state.get(RUN_KEY) if state is not None else None
+    return dict(run) if isinstance(run, dict) and run.get("date") else None
+
+
+def save_run(state: Any, run: dict[str, Any]) -> None:
+    if state is not None:
+        state.set(RUN_KEY, run)
+
+
+def end_run(state: Any) -> None:
+    if open_run(state) is not None:
+        state.set(RUN_KEY, {})
+
+
+def found_so_far(run: Mapping[str, Any]) -> list[Checked]:
+    """The run's companies with jobs, for text()."""
+    return [Checked(Candidate(str(f.get("name") or ""), str(f.get("label") or "")),
+                    roles=list(f.get("roles") or []))
+            for f in run.get("found") or []]
 
 
 @dataclass(frozen=True)
