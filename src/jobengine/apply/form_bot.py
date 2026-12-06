@@ -952,6 +952,31 @@ READBACK_JS = r"""
 TYPED = frozenset({"file", "radio", "checkbox", "combobox"})  # read back another way or not
 
 
+CLEARED_NOTE = "empty after filling (the form cleared it): fill it yourself"
+
+
+def _refill_cleared(page: Any, answers: Sequence[Answer]) -> None:
+    """P31 / F25-37 (5 Dec, MongoDB on Greenhouse): First Name was "empty after filling" while
+    the fields after it kept their values: filling a later field re-rendered the form and
+    reset it. A field the form cleared is filled again once every other field is filled,
+    then read back once more (still empty: it stays listed for you). The same fill as the
+    first time: no click, no key, never a button (tests/test_repo_rules.py)."""
+    again = [a for a in answers
+             if a.note == CLEARED_NOTE and a.field.kind not in TYPED | {"select"}]
+    if not again:
+        return
+    for a in again:
+        locator = page.frames[a.field.frame].locator(f'[data-je-field="{a.field.ref}"]')
+        try:
+            locator.fill(a.value or "", timeout=3_000)
+        except Exception as exc:  # it stays listed for you
+            log.info("dry run: %s not filled again: %s", a.field.label, exc)
+            continue
+        a.note = ""
+    page.wait_for_timeout(READBACK_MS)
+    _read_back(page, again)
+
+
 def _read_back(page: Any, answers: Sequence[Answer]) -> None:
     """P3 / F25-18 (4 Dec, MongoDB on Greenhouse): "Filled 13 of 18" while the screenshot
     showed First Name empty. Each typed or chosen field is read back after filling; one that
@@ -973,7 +998,7 @@ def _read_back(page: Any, answers: Sequence[Answer]) -> None:
                 if a.option is not None and value != str(a.option):
                     a.note = "the form did not keep the choice: choose it yourself"
             elif not str(value).strip() and (a.value or "").strip():
-                a.note = "empty after filling (the form cleared it): fill it yourself"
+                a.note = CLEARED_NOTE
 
 
 def show_form(page: Any, answers: Sequence[Answer]) -> None:
@@ -1153,6 +1178,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 _fill(page, result.answers, resume_path)
                 page.wait_for_timeout(READBACK_MS)  # let the form's own scripts run first
                 _read_back(page, result.answers)
+                _refill_cleared(page, result.answers)  # P31: a field a later one reset
                 step("form filled")
                 if check is not None:
                     check(page)
