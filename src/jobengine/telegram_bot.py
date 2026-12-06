@@ -723,6 +723,52 @@ def end_now(client: TelegramClient, s: Settings, update: dict[str, Any]) -> bool
     return True
 
 
+class FetchGate:
+    """P30 (F25-36, 5 Dec): the bot answers one update at a time, so a second /fetch waited
+    in the queue and ran a whole second sweep after the first had ended; P22's "already
+    running" check inside run_fetch came too late. A /fetch is now claimed when its update
+    arrives (webhook and polling), and a second one is answered at once and dropped. The
+    claim ends when run_fetch ends; one left by a crash counts for STALE seconds at most."""
+
+    STALE = 3 * 3600
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._since: tuple[float, str] | None = None  # (clock, "18:47")
+
+    def claim(self) -> str | None:
+        """None when this /fetch may run (claimed now), else when the running one started."""
+        with self._lock:
+            now = self._clock()
+            if self._since is not None and now - self._since[0] < self.STALE:
+                return self._since[1]
+            self._since = (now, home_time())
+            return None
+
+    def release(self) -> None:
+        with self._lock:
+            self._since = None
+
+
+FETCH_GATE = FetchGate()
+
+
+def fetch_busy_now(client: TelegramClient, s: Settings, update: dict[str, Any],
+                   fetch: Fetcher | None) -> bool:
+    """True when the update is a /fetch while another /fetch is running or waiting: it is
+    answered here, before the queue, and not run. Without a fetcher nothing is claimed."""
+    if fetch is None or not _is_fetch(update, s):
+        return False
+    started = FETCH_GATE.claim()
+    if started is None:
+        return False
+    client.send_message(str(s.telegram_chat_id), telegram_text(
+        f"/fetch is already running (started {started}). Its result comes here when it "
+        "ends.", s))
+    return True
+
+
 class Restart(Exception):  # noqa: N818 (a request, not an error)
     """/restart was sent; `offset` confirms it to Telegram so it is not delivered again."""
 
@@ -765,6 +811,8 @@ def poll_once(
                 f"stopped). Send /{command} again to run it.", s))
             continue
         if dispatch is not None:
+            if fetch_busy_now(client, s, update, fetch):  # P30: not queued behind
+                continue
             answer_tap_now(client, s, update)  # LOG-05: before it waits its turn
             dispatch(update)
         else:
@@ -1243,12 +1291,14 @@ def run_fetch(
     P22: a /fetch already running says so; a running one is noted in Bot State, so a restart
     in the middle is told at the next start-up (desk.interrupted_fetch)."""
     busy = desk.fetch_started() if desk is not None else None
-    if busy is not None:
+    if busy is not None:  # Bot State: a /fetch on another instance (P22)
+        FETCH_GATE.release()  # this one claimed the gate when it arrived (P30)
         client.send_message(chat_id, telegram_text(busy.text, s))
         return
     try:
         _run_fetch(client, s, chat_id, fetch, clock, desk)
     finally:
+        FETCH_GATE.release()  # P30: the next /fetch may come
         if desk is not None:
             desk.fetch_ended()
 

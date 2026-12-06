@@ -58,3 +58,15 @@ def error_log_fresh():
     for handler in list(root.handlers):
         if isinstance(handler, error_log.Collector):
             root.removeHandler(handler)
+
+
+@pytest.fixture(autouse=True)
+def fetch_gate():
+    """P30: the one-/fetch-at-a-time claim (telegram_bot.FETCH_GATE) starts free in every
+    test, so a /fetch one test claims and never runs cannot answer "already running" in the
+    next."""
+    from jobengine import telegram_bot
+
+    telegram_bot.FETCH_GATE.release()
+    yield
+    telegram_bot.FETCH_GATE.release()
