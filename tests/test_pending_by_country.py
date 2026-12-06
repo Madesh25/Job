@@ -112,7 +112,7 @@ def test_no_job_found_today_offers_the_older_ones():
     labels = [data for _, data in reply.buttons]
     assert "ps:all" in labels and "pc:menu" in labels
     week = d.pending_command("week")
-    assert d.chosen_scope() == "week" and week
+    assert d.chosen_scope() == "days7" and week  # F26-08: typed "week" is 7 days
 
 
 def test_pending_all_and_a_country_show_every_day():

@@ -361,7 +361,10 @@ PENDING_COUNTRY = "pending.country"  # bot_state: {"country": <Country option> |
 # Phase 23 3-01 (8 Nov): a bare /pending in Telegram shows the jobs today's /fetch found
 # (274 waited, from every day); /pending week and /pending all, or the buttons, for more.
 PENDING_DEFAULT = "today"
-PENDING_SCOPES = {"today": "today", "week": "week", "all": "all", "whole": "all"}
+# F26-08: "/pending week" typed is 7 days (it said "the last 3 days"); the "Last 3 days"
+# button (12 Nov, your rule) keeps its scope "week".
+PENDING_SCOPES = {"today": "today", "week": "days7", "all": "all", "whole": "all"}
+PENDING_WEEK_DAYS = 7
 SCOPE_BUTTONS = {"today": "Today", "week": "Last 3 days", "all": "Everything"}
 # /pending by the day a /fetch FIRST found the job (12 Nov, your rule; 10 Nov it was the posted
 # day): Today = First seen today, the same list as the Notion "By day" view's Today group,
@@ -693,8 +696,12 @@ class Desk:
         def key(row: JobRow) -> tuple[int, int, int, int]:
             tier, top, score = rank_key(row, ref, today)
             newer = 0 if old_job_age(row, today) is not None else 1  # F25-05: old jobs last
+            # F26-08 (7 Dec, Full test 1 C-06): "newer" came before the verdict, so a fresh
+            # Apply low came before every older Apply high or normal. The verdict leads now;
+            # inside it the fresh jobs come first, and an old job still never comes before a
+            # fresh one of the same verdict.
             # A company that got Irish permits last year likely sponsors again (feature 6).
-            return newer, tier, top, score + (2 if self.irish_permits(row) else 0)
+            return tier, newer, top, score + (2 if self.irish_permits(row) else 0)
 
         return sorted(rows, key=key, reverse=True)
 
@@ -5145,7 +5152,7 @@ class Desk:
 def pending_in_scope(row: JobRow, scope: str, today: date | None) -> bool:
     """/pending's Today and Last 3 days, by the day a /fetch first found the job (12 Nov, like
     the Notion "By day" view); else the Swept date, else the Posted date."""
-    if scope not in ("today", "week") or today is None:
+    if scope not in ("today", "week", "days7") or today is None:
         return True
     day = next((d for d in (row.first_seen, row.swept_date, row.posted_date)
                 if isinstance(d, date)), None)
@@ -5153,12 +5160,14 @@ def pending_in_scope(row: JobRow, scope: str, today: date | None) -> bool:
         return False
     if scope == "today":
         return day >= today
-    return day > today - timedelta(days=PENDING_RECENT_DAYS)
+    days = PENDING_WEEK_DAYS if scope == "days7" else PENDING_RECENT_DAYS
+    return day > today - timedelta(days=days)
 
 
 def pending_scope_text(scope: str) -> str:
     return {"today": "found today",
-            "week": f"found in the last {PENDING_RECENT_DAYS} days"}.get(scope, "")
+            "week": f"found in the last {PENDING_RECENT_DAYS} days",
+            "days7": f"found in the last {PENDING_WEEK_DAYS} days"}.get(scope, "")
 
 
 def jd_recent(row: JobRow, today: date) -> bool:
