@@ -58,6 +58,7 @@ from jobengine.screen.models import (
 )
 from jobengine.screen.runner import (
     SECTION_PREFIX,
+    WAITING_SCOPE,
     ScreenDeps,
     ScreenError,
     description,
@@ -69,6 +70,7 @@ from jobengine.screen.runner import (
     screen_pending,
     unscreened_rows,
     waiting_for_jd,
+    work_counts,
 )
 from jobengine.screen.tiering import days_old, fresh, rank_key
 from jobengine.screen.visa import agency_by_name
@@ -2521,15 +2523,12 @@ class Desk:
             return [Reply(NO_TARGET)]
         today = self.today()
         last = self.state.get(LAST_SUMMARY) or {}
-        waiting_rows = waiting_for_jd(self.repo, self.state)
-        waiting_ids = {r.page_id for r in waiting_rows}
-        unscreened = sum(1 for pid, _ in self.repo.query_rows(
-            select_filter("Screen verdict", "Unscreened")) if pid not in waiting_ids)
+        counts = work_counts(self.repo, self.state)  # F26-02: the same numbers as /status
         applied = self.applied_on(today) if self.contacts is not None else []
         state = next_steps.DayState(
             fetched_today=last.get("at") == today.isoformat(),
-            unscreened=unscreened, waiting_jd=len(waiting_rows),
-            pending=len(pending_rows(self.repo)), applied_today=len(applied),
+            unscreened=counts.to_screen, waiting_jd=counts.waiting_jd,
+            pending=counts.ready, applied_today=len(applied),
             contacts_done=bool(applied) and all(v.get("Contacts") for _, v in applied),
             also=tuple(self._also_due(today)))
         return [Reply(next_steps.checklist(state))]
@@ -4180,8 +4179,12 @@ class Desk:
         return header.main_title(master.html) or header.headline_text(master) or None
 
     def status_lines(self) -> str | None:
-        return (track_commands.status_lines(self.track, self.today())
-                if self.track is not None else None)
+        lines = (track_commands.status_lines(self.track, self.today())
+                 if self.track is not None else None)
+        if self.repo is not None:  # F26-02: what the statuses mean for today, as /next says
+            todo = work_counts(self.repo, self.state).line()
+            lines = f"{lines}\n{todo}" if lines else todo
+        return lines
 
     # ------------------------------------------------------------ strategy (Module 08)
 
@@ -4262,8 +4265,10 @@ class Desk:
 
     def _summary_text(self, summary: ScreenSummary) -> str:
         assert self.repo is not None
-        if summary.waiting_for_jd is None:  # /screen collect: the real count (8 Oct)
-            summary.errors.append(self.waiting_line() or "No jobs wait for a description.")
+        # F26-02: every /screen shows the one shared count (all days), as /next, /jd and
+        # /digest do; it showed 7 (this run's) where /screen collect and /next said 17.
+        summary.waiting_for_jd = len(waiting_for_jd(self.repo, self.state))
+        summary.waiting_scope = WAITING_SCOPE["all"]
         from jobengine.track import run_log
 
         # 23 Nov, your ask: Telegram gets the short text, the Run Log page the full one.

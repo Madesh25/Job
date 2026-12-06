@@ -769,6 +769,28 @@ def pending_rows(repo: JobsRepo) -> list[JobRow]:
     return [job_row(pid, v) for pid, v in rows]
 
 
+@dataclass(frozen=True)
+class WorkCounts:
+    """F26-02 (7 Dec, Full test 1): /next said "312 waiting" to screen and /stats "Unscreened
+    328" while /status had New 70, and the jobs waiting for a description were 6, 7, 16 or 17
+    depending on the command. One count each, used by every command, with the same words."""
+
+    to_screen: int  # what /screen all screens: Unscreened, not Expired, with a description
+    waiting_jd: int  # waiting_for_jd: no description the bot can read, all days
+    ready: int  # pending_rows: screened, waiting for your Approve or Skip
+
+    def line(self) -> str:
+        return (f"To do: {self.to_screen} to screen (/screen all), {self.waiting_jd} waiting "
+                f"for a description (/jd, all days), {self.ready} ready in /pending")
+
+
+def work_counts(repo: JobsRepo, state: Any = None) -> WorkCounts:
+    waiting = {r.page_id for r in waiting_for_jd(repo, state)}
+    to_screen = sum(1 for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
+                    if v.get("Status") != "Expired" and pid not in waiting)
+    return WorkCounts(to_screen, len(waiting), len(pending_rows(repo)))
+
+
 WAITING_SCOPE = {"today": "found today", "week": "found this week", "all": "all days"}
 WAITING_STATUSES = (None, "", "New")  # Expired, Declined ... no longer wait for /jd
 
