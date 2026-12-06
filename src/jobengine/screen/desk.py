@@ -354,6 +354,9 @@ ONE_AT_A_TIME = ("Check the resume: tap Approve resume, or Rebuild to change it.
 # P1 (4 Dec): bot_state {"job", "started"} while a dry run runs; left set when the instance
 # died in it (out of memory), and the next start-up says so.
 DRYRUN_RUNNING_KEY = "dryrun.running"
+# A Status past Approved: /add does not set such a row back to Approved (F26-01).
+LATER_STATUSES = ("Resume built", "Applied", "Screening", "Interview", "Offer", "Rejected",
+                  "Ghosted")
 FETCH_RUNNING_KEY = "fetch.running"  # P22: bot_state {"at": local iso time} while a /fetch runs
 FETCH_BUSY = timedelta(minutes=30)  # a note older than this is not "already running"
 PENDING_COUNTRY = "pending.country"  # bot_state: {"country": <Country option> | None,
@@ -4906,7 +4909,11 @@ class Desk:
                 "resume yet. You chose this job: build it anyway, or leave it.",
                 [("Build the resume anyway", f"aa:{ref}"), ("Not applying", f"na:{ref}")]))
             return replies
-        self.repo.update(page_id, {"Status": "Approved"})
+        if values.get("Status") not in LATER_STATUSES:
+            # F26-01 (7 Dec): a row with a resume (or applied) keeps its Status; /add set it
+            # back to Approved, and "I applied" then refused it.
+            self.repo.update(page_id, {"Status": "Approved"})
+            values = {**values, "Status": "Approved"}
         replies.extend(self.on_job_approved(page_id, values))
         return replies
 

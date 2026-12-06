@@ -244,7 +244,8 @@ def test_role_in_filename_when_company_already_has_an_approved_resume(deps):
 
 
 def test_i_applied_only_from_resume_built(deps):
-    assert mark_applied(deps, JOB).startswith("Already handled (Status is Approved)")
+    assert mark_applied(deps, JOB) == ("No approved resume for this job yet: tap Approve "
+                                       "resume under it first.")
     build_resume(deps, JOB)
     text = mark_applied(deps, JOB)
     assert text.startswith("Marked as applied on ")
@@ -443,3 +444,20 @@ def test_added_skills_go_to_their_row_and_master_skills_stay_home():
     assert rows["Cloud"] == ["AWS", "GCP", "Azure"]  # Azure back home
     assert "Azure" not in rows["GitOps & Registry"]
     assert "CI/CD pipelines" not in rows["CI/CD Pipelines"]  # the row itself shows it
+
+
+def test_i_applied_on_an_approved_row_that_has_an_approved_resume(deps):
+    """F26-01 (7 Dec, Full test 1 D-12): /add on a row with a resume set it back to Approved,
+    and I applied answered "Already handled (Status is Approved)"."""
+    out = build_resume(deps, JOB)
+    finalise(deps, out.log_id)
+    deps.jobs.update(JOB, {"Status": "Approved"})  # what /add did
+    assert mark_applied(deps, JOB).startswith("Marked as applied on ")
+    assert deps.jobs.rows[JOB]["Status"] == "Applied"
+
+
+def test_approve_resume_sets_resume_built_on_an_approved_row(deps):
+    out = build_resume(deps, JOB)
+    deps.jobs.update(JOB, {"Status": "Approved"})
+    assert finalise(deps, out.log_id).status == "approved"
+    assert deps.jobs.rows[JOB]["Status"] == "Resume built"
