@@ -1013,6 +1013,8 @@ def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
             file_value = f"DRY RUN: {Path(rel).as_posix()}"
             log.warning("DRY RUN: would upload %s to Drive, saved to %s instead", name, rel)
     deps.resume_log.update(log_id, {"Approved": True, "File": file_value})
+    if values.get("Status") == "Approved":  # F26-01: an approved resume means Resume built
+        deps.jobs.update(job_id, {"Status": "Resume built"})
     log.info("approve resume %s: saved and marked approved (%.1f s)", log_id,
              time.monotonic() - started)
     on_resume_approved(job_id, log_id)
@@ -1020,16 +1022,27 @@ def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
                            message=note + APPLY_TEXT.format(url=url), pdf=pdf)
 
 
+def has_approved_resume(deps: ResumeDeps, job_id: str) -> bool:
+    if deps.resume_log is None:
+        return False
+    return any(v.get("Approved") for _, v in deps.resume_log.rows_for_job(job_id))
+
+
 def mark_applied(deps: ResumeDeps, job_id: str) -> str:
-    """"I applied": Status Applied, only from Resume built."""
+    """"I applied": Status Applied, from Resume built, or from Approved when the job has an
+    approved resume (F26-01, 7 Dec: /add on a row with a resume set it back to Approved, and
+    I applied answered "Already handled (Status is Approved)")."""
     job_id = notion_id(job_id)
     if deps.jobs is None:
         return "DRY RUN: no Job Opportunities target here."
     values = deps.jobs.get_values(job_id)
     if not values:
         return "That job is no longer in Job Opportunities."
-    if values.get("Status") != "Resume built":
-        return f"Already handled (Status is {values.get('Status') or 'empty'})."
+    status = values.get("Status")
+    if status == "Approved" and not has_approved_resume(deps, job_id):
+        return "No approved resume for this job yet: tap Approve resume under it first."
+    if status not in ("Resume built", "Approved"):
+        return f"Already handled (Status is {status or 'empty'})."
     today = deps.today()
     deps.jobs.update(job_id, {"Status": "Applied", "Applied date": today,
                               "Last activity date": today})
