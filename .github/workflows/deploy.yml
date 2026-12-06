@@ -19,8 +19,12 @@ permissions:
   contents: read
   id-token: write
 
+# The event is part of the group. CI also runs for pull requests (PR #422 is develop into
+# main, so its head_branch is develop too), and those runs start this workflow only to be
+# skipped. GitHub keeps one waiting run per group: with one group per branch, a skipped PR run
+# replaced the waiting push deploy (5 Dec: #151 and #152 cancelled by #153, P23 never shipped).
 concurrency:
-  group: deploy-${{ github.event.workflow_run.head_branch }}
+  group: deploy-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:

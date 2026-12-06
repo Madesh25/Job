@@ -291,6 +291,19 @@ def test_deploy_workflow_uses_wif_and_never_turns_dry_run_off():
     assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), uses
 
 
+def test_pull_request_runs_never_replace_a_push_deploy():
+    """5 Dec: PR #422's CI runs (head_branch develop) shared the group "deploy-develop" with
+    the push deploys, and GitHub keeps one waiting run per group, so a skipped PR run
+    cancelled the deploy of 5ea8c98 (#151, #152)."""
+    import yaml
+
+    flow = yaml.safe_load((ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8"))
+    group = flow["concurrency"]["group"]
+    assert "github.event.workflow_run.event" in group
+    assert "github.event.workflow_run.head_branch" in group
+    assert flow["concurrency"]["cancel-in-progress"] is False
+
+
 def test_dev_service_gets_no_prod_only_secrets():
     text = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
     dev_line = next(line for line in text.splitlines()
