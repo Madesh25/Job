@@ -70,3 +70,11 @@ def fetch_gate():
     telegram_bot.FETCH_GATE.release()
     yield
     telegram_bot.FETCH_GATE.release()
+
+
+@pytest.fixture(autouse=True)
+def no_working_line(request, monkeypatch):
+    """F26-03: the "Working on it..." line comes after 2.5 s; a slow CI machine must not add
+    it to tests that count messages. Tests marked `working_line` keep the real delay."""
+    if request.node.get_closest_marker("working_line") is None:
+        monkeypatch.setattr("jobengine.telegram_bot.WORKING_AFTER", 3600)
