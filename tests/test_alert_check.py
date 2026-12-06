@@ -36,8 +36,10 @@ def test_a_failure_keeps_its_reason():
         raise RuntimeError("invalid_grant: Token has been expired or revoked.")
 
     result = gmail_alerts.fetch(S, load_messages=broken)
-    assert result.skipped_reason == ("gmail failed: RuntimeError: invalid_grant: Token has been "
-                                     "expired or revoked.")
+    # F26-04: the reason in plain words, as /health and /gmailtoken give it.
+    assert result.skipped_reason == ("gmail failed: Google refused the token (invalid_grant: "
+                                     "expired or revoked): make a new one (/gmailtoken shows "
+                                     "how)")
 
 
 def test_alertcheck_lists_each_email_and_why_one_gave_nothing():
