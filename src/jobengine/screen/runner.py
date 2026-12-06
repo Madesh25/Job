@@ -696,7 +696,29 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
                 # P8: a trailing slash or a referral code does not make another job either
                 if same_job_key(str(values.get("URL") or "")) == same_job_key(ref):
                     return job_row(pid, values)
+        # F26-05 (7 Dec, Full test 1 B-06): /fetch replaced the row's Adzuna link with the
+        # NoFluffJobs one (a better link), so the Adzuna link no longer found the job. The
+        # row keeps the posting ID of every board it came from.
+        for posting in link_posting_refs(ref):
+            found = find_row(repo, posting)
+            if found is not None:
+                return found
     return None
+
+
+ADZUNA_AD = re.compile(r"adzuna\.[a-z.]+/(?:details|land/ad)/(\d+)", re.I)
+GREENHOUSE_JOB = re.compile(r"(?:[?&]gh_jid=|greenhouse\.io/[^/?#]+/jobs/)(\d+)", re.I)
+
+
+def link_posting_refs(url: str) -> list[str]:
+    """The posting IDs a job link names ("adzuna:5914998945", "linkedin:4012345678",
+    "ats:8349259" for a Greenhouse job), as the sweep saves them in Posting IDs."""
+    from jobengine.screen.jd_capture import linkedin_posting_id
+
+    refs = [f"adzuna:{m.group(1)}" for m in [ADZUNA_AD.search(url)] if m]
+    refs += [f"ats:{m.group(1)}" for m in [GREENHOUSE_JOB.search(url)] if m]
+    linkedin = linkedin_posting_id(url)
+    return [*refs, *([linkedin] if linkedin else [])]
 
 
 def _outside_note(scope: str, outside: int) -> str:
