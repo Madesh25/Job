@@ -15,9 +15,14 @@ def test_an_old_job_comes_after_newer_ones():
     before = [r.page_id for r in d.all_ranked()]
     assert before[0] == "nl-sponsor-yes"
     d.repo.rows["nl-sponsor-yes"]["Posted date"] = date(2026, 8, 20)  # 42 days before 1 Oct
-    after = [r.page_id for r in d.all_ranked()]
-    assert after[-1] == "nl-sponsor-yes"
-    assert after[:-1] == [p for p in before if p != "nl-sponsor-yes"]
+    ranked = d.all_ranked()
+    after = [r.page_id for r in ranked]
+    # F26-08: the verdict leads; inside it the old job comes after every fresh one.
+    old = after.index("nl-sponsor-yes")
+    verdict = ranked[old].screen_verdict
+    same = [r.page_id for r in ranked if r.screen_verdict == verdict]
+    assert same[-1] == "nl-sponsor-yes"
+    assert all(r.screen_verdict != verdict for r in ranked[old + 1:])
     assert len(after) == len(before)  # nothing hidden
 
 
