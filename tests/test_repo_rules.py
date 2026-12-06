@@ -286,6 +286,10 @@ def test_deploy_workflow_uses_wif_and_never_turns_dry_run_off():
     assert trigger["workflow_run"]["workflows"] == ["CI"]
     condition = flow["jobs"]["deploy"]["if"]
     assert "vars.GCP_WIF_PROVIDER != ''" in condition and "'success'" in condition
+    # P29 (F25-35): a skipped pull-request run must never replace a waiting push deploy.
+    assert flow["concurrency"]["group"] == ("deploy-${{ github.event.workflow_run.event }}-"
+                                            "${{ github.event.workflow_run.head_branch }}")
+    assert flow["concurrency"]["cancel-in-progress"] is False
     # Every action is pinned to a full commit SHA.
     uses = re.findall(r"uses:\s*([^\s#]+)", text)
     assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), uses
