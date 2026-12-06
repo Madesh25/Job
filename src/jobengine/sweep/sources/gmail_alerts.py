@@ -7,6 +7,7 @@ exactly as they are. LinkedIn jobs are known only from these emails.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping
 from email.utils import parseaddr
@@ -283,8 +284,23 @@ def _loaders(s: Settings, gmail_cfg: Mapping[str, Any],
     return [(name, _loader(token, gmail_cfg)) for name, token in mailboxes(s)]
 
 
+TOKEN_FIX = "/gmailtoken shows how"
+
+
 def _failure(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:200]}"
+    """F26-04 (7 Dec, Full test 1 B-04): /alertcheck said "JSONDecodeError: Extra data: line 2
+    column 1 (char 418)" where /health and /gmailtoken say it plainly."""
+    if isinstance(exc, json.JSONDecodeError):
+        if exc.msg == "Extra data":
+            return (f"the token secret holds the token and then more text (from line "
+                    f"{exc.lineno}, character {exc.pos}): add a new secret version with only "
+                    f"the one JSON object ({TOKEN_FIX})")
+        return f"the token secret is not valid JSON: add a new secret version ({TOKEN_FIX})"
+    text = str(exc)
+    if "invalid_grant" in text:
+        return ("Google refused the token (invalid_grant: expired or revoked): make a new one "
+                f"({TOKEN_FIX})")
+    return f"{type(exc).__name__}: {text[:200]}"
 
 
 def _read(loaders: Loaders) -> tuple[list[tuple[str, GmailMessage]], dict[str, int],

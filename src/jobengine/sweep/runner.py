@@ -656,6 +656,9 @@ def run_sweep(
             summary.notes.append(result.skipped_reason)
             problem = ("not set up yet" if "missing" in result.skipped_reason
                        else "too slow this time" if "took longer" in result.skipped_reason
+                       # F26-04: the reason, not only "failed" (B-01: the m02 token)
+                       else "failed: a Gmail token needs a fix (/gmailtoken)"
+                       if "/gmailtoken" in result.skipped_reason
                        else "failed this time")
             summary.not_checked.append(f"{SOURCE_LABELS[name]}: {problem}")
         summary.notes.extend(result.notes)
