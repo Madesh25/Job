@@ -4827,7 +4827,7 @@ class Desk:
         """A Greenhouse job link read through its public API (10 Nov), None otherwise."""
         api = add_link.greenhouse_api(url)
         if api is None:
-            return None
+            return self._greenhouse_by_gh_jid(url)
         try:
             _final, raw = self.get_json_page(api)
         except http.HttpError as exc:
@@ -4836,6 +4836,21 @@ class Desk:
             log.info("greenhouse job not read through its API: %s", exc)
             return None
         return add_link.from_greenhouse(url, raw)
+
+    def _greenhouse_by_gh_jid(self, url: str) -> add_link.PageJob | None:
+        """F26-07: the company's own page of a Greenhouse job (?gh_jid=...): the job read
+        through Greenhouse's API under the board names that fit, else None (the page)."""
+        companies = [(c.name, c.careers_url) for c in self.reference().companies]
+        for api in add_link.gh_jid_apis(url, companies):
+            try:
+                _final, raw = self.get_json_page(api)
+            except http.HttpError as exc:  # a board name that does not fit: the next one
+                log.info("greenhouse job not found at %s: %s", http.safe_url(api), exc)
+                continue
+            job = add_link.from_greenhouse(url, raw)
+            if job is not None:
+                return job
+        return None
 
     def _read_add_page(self, url: str) -> tuple[str, str]:
         """The /add page, waiting up to ADD_TIMEOUT, with one more try after a time-out."""

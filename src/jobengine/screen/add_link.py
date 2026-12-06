@@ -99,6 +99,29 @@ def greenhouse_api(url: str) -> str | None:
     return GREENHOUSE_JOB_API.format(token=match.group(1), job=match.group(2))
 
 
+GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
+GREENHOUSE_BOARD = re.compile(r"greenhouse\.io/([\w-]+)", re.I)
+HOST_NOISE = ("www", "careers", "career", "jobs", "job", "apply", "work", "join")
+
+
+def gh_jid_apis(url: str, careers_urls: list[tuple[str, str]]) -> list[str]:
+    """F26-07 (7 Dec, Full test 1 B-08): a company's own page for a Greenhouse job
+    (mongodb.com/careers/job/?gh_jid=8349259) names the job but not the Greenhouse board.
+    The API addresses to try, best first: the board of a Target Company (name, Careers URL)
+    named like the link's site, then the site's own name ("mongodb"). [] without gh_jid."""
+    match = GH_JID.search(url)
+    if not match:
+        return []
+    parts = [p for p in (urlsplit(url).hostname or "").lower().split(".")
+             if p not in HOST_NOISE]
+    label = parts[-2] if len(parts) >= 2 else (parts[0] if parts else "")
+    tokens = [board.group(1).lower() for name, careers in careers_urls
+              if label and re.sub(r"[^a-z0-9]", "", name.lower()).startswith(label)
+              for board in [GREENHOUSE_BOARD.search(careers or "")] if board]
+    tokens = list(dict.fromkeys([*tokens, label] if label else tokens))
+    return [GREENHOUSE_JOB_API.format(token=token, job=match.group(1)) for token in tokens]
+
+
 def closed_board_page(final_url: str) -> bool:
     """True when a job link ended on a Greenhouse board page with error=true: Greenhouse
     sends a closed job's link there (6-01, 11 Nov)."""
