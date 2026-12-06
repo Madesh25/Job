@@ -302,8 +302,8 @@ def _attempts(
                     _sleep(wait)
                     continue
                 raise HttpError(f"{where} failed: {type(exc).__name__}") from None
-            if (reads and resp.status_code in GET_RETRY_STATUS
-                    and network_tries < len(NETWORK_WAITS)):
+            if ((reads and resp.status_code in GET_RETRY_STATUS) or _notion_unavailable(
+                    url, resp)) and network_tries < len(NETWORK_WAITS):
                 wait = NETWORK_WAITS[network_tries]
                 network_tries += 1
                 log.info("%s HTTP %s, retrying in %.0fs", where, resp.status_code, wait)
@@ -337,6 +337,23 @@ def _attempts(
                 raise HttpError(message, resp.status_code)
             return where, resp
     raise HttpError(f"{where} failed: still rate limited", 429)  # pragma: no cover
+
+
+NOTION_HOST = "api.notion.com"
+
+
+def _notion_unavailable(url: str, resp: httpx.Response) -> bool:
+    """F26-06 (7 Dec, Full test 1 B-07): "PATCH .../pages/... failed: HTTP 503 Public API
+    service is temporarily unavailable" lost a saved page at the first try. Notion's 503
+    with the code service_unavailable means it turned the request away without doing it, so
+    a write is retried too (a 502 or 504 may come after the write was done: not retried)."""
+    if resp.status_code != 503 or (urlsplit(url).hostname or "") != NOTION_HOST:
+        return False
+    try:
+        code = resp.json().get("code")
+    except ValueError:
+        code = None
+    return code == "service_unavailable" or "temporarily unavailable" in resp.text
 
 
 def request_json(
