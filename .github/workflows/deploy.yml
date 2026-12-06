@@ -19,8 +19,13 @@ permissions:
   contents: read
   id-token: write
 
+# P29 (F25-35, 5 Dec): GitHub keeps one waiting run per group, and the CI runs of the
+# develop-into-main pull request start this workflow too (they are skipped). With the branch
+# alone in the group, such a skipped run replaced the waiting push deploy of 5ea8c98, so P23
+# never went out (the same on 4 Dec). The event is in the group now: only push runs queue
+# behind each other, and the newest push still wins.
 concurrency:
-  group: deploy-${{ github.event.workflow_run.head_branch }}
+  group: deploy-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
