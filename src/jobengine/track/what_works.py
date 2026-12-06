@@ -112,6 +112,10 @@ def text(jobs: Iterable[Mapping[str, Any]]) -> str:
     sources = groups(jobs, "Board")
     for title, key in SPLITS:
         rows = sources if key == "Board" else groups(jobs, key)
+        if key == "Screen verdict" and "Unscreened" in rows:
+            # F26-02: every job ever found, expired ones too; /next and /status count only
+            # what /screen can still screen.
+            rows["Unscreened (all found, also expired)"] = rows.pop("Unscreened")
         lines += [f"By {title}:", *split_lines(rows)]
     count, middle, fast = speed(jobs)
     if count:
