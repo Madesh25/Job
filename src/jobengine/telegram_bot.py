@@ -925,13 +925,13 @@ def _handle_one(client: TelegramClient, s: Settings, update: dict[str, Any],
         with Typing(client, chat):
             run_screen(client, s, chat, desk, scope=scope)
         return
-    with Typing(client, chat):
+    with Typing(client, chat), Working(client, s, chat) as working:
         replies = desk_replies(update, s, desk)
         out = None if replies is not None else handle_update(update, s, fetch)
     if replies is not None:
-        send_replies(client, s, chat, with_next_step(text, replies))
+        working.deliver(with_next_step(text, replies))  # F26-03: into the working line
     elif out is not None:
-        client.send_message(*out)
+        working.deliver_text(*out)  # already labelled by handle_update
 
 
 EXPORT_TYPES = (".zip", ".csv")
@@ -1579,6 +1579,87 @@ class Typing:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=1)
+
+
+WORKING_AFTER = 2.5  # seconds before a command still running says so (F26-03)
+WORKING_TEXT = "⏳ Working on it..."
+EDIT_MAX = 4000  # a longer answer is sent as new messages (Telegram's limit is 4096)
+
+
+class Working:
+    """F26-03 (7 Dec, Full test 1): /status, /health, /next, /pending, /prep, /stats,
+    /digest and others answered after 8 to 20 s with nothing shown before ("typing" did not
+    show in Telegram Web). A command still running after WORKING_AFTER seconds sends one
+    "Working on it..." line; the answer is then edited into that line, so the chat keeps one
+    message. A quick command never sends it."""
+
+    def __init__(self, client: TelegramClient, s: Settings, chat_id: str,
+                 after: float | None = None) -> None:
+        self.client, self.s, self.chat_id = client, s, chat_id
+        self.after = WORKING_AFTER if after is None else after
+        self._lock = threading.Lock()
+        self._done = False
+        self._note: int | None = None
+        self._timer: threading.Timer | None = None
+
+    def _fire(self) -> None:
+        with self._lock:
+            if self._done:
+                return
+            try:
+                self._note = self.client.send_message(self.chat_id,
+                                                      telegram_text(WORKING_TEXT, self.s))
+            except TelegramError as exc:
+                log.warning("could not send the working line: %s", exc)
+
+    def __enter__(self) -> Working:
+        self._timer = threading.Timer(self.after, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        with self._lock:
+            self._done = True
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def deliver_text(self, chat_id: str, text: str) -> None:
+        """A text already labelled ([DEV]), e.g. /help: into the working line when sent."""
+        with self._lock:
+            self._done = True
+            note = self._note
+        if note is not None and chat_id == self.chat_id and len(text) <= EDIT_MAX:
+            try:
+                self.client.edit_message(chat_id, note, text)
+                return
+            except TelegramError as exc:
+                log.info("working line not edited: %s", exc)
+        self.client.send_message(chat_id, text)
+
+    def deliver(self, replies: list[Reply]) -> None:
+        """Send the answer: its first text replaces the working line, when one was sent."""
+        with self._lock:
+            self._done = True
+            note = self._note
+        if note is None or not replies:
+            send_replies(self.client, self.s, self.chat_id, replies)
+            return
+        first, *rest = replies
+        text = telegram_text(first.text, self.s)
+        if first.document is None and len(text) <= EDIT_MAX:
+            try:
+                self.client.edit_message(self.chat_id, note, text, first.buttons or None,
+                                         column=first.column)
+                send_replies(self.client, self.s, self.chat_id, rest)
+                return
+            except TelegramError as exc:
+                log.info("working line not edited: %s", exc)
+        try:
+            self.client.delete_message(self.chat_id, note)
+        except TelegramError as exc:
+            log.info("working line not deleted: %s", exc)
+        send_replies(self.client, self.s, self.chat_id, replies)
 
 
 def check_bot_settings(s: Settings, fake: bool = False) -> None:
