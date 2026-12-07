@@ -148,13 +148,15 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
 - [ ] Webhook secrets: 32+ random letters and digits each, for example
       `python -c "import secrets,string;print(''.join(secrets.choice(string.ascii_letters+string.digits) for _ in range(48)))"`.
 - [ ] `gmail-m02-token` and `gmail-main-token` hold the full authorised-user JSON from
-      `python -m jobengine.gmail_auth` (Module 06, with gmail.modify).
+      `python -m jobengine.gmail_auth` (Module 06, with gmail.modify). `gmail-mm-token`
+      (optional, the second alerts mailbox) holds the same kind of JSON; dev and prod read it.
 - [ ] **Access, dev:** `job-engine-dev-runner` gets `roles/secretmanager.secretAccessor` on
-      the dev secrets, `telegram-chat-id`, `adzuna-app-id`, `adzuna-app-key` and
-      `gmail-m02-token` only:
+      the dev secrets, `telegram-chat-id`, `adzuna-app-id`, `adzuna-app-key`,
+      `gmail-m02-token` and the optional ones it reads (`gmail-mm-token`, `jooble-api-key`,
+      `github-token`, `vertex-api-key`) only:
       ```bash
       for s in notion-token-dev telegram-token-dev telegram-chat-id telegram-webhook-secret-dev \
-               anthropic-key-dev gmail-m02-token adzuna-app-id adzuna-app-key \
+               anthropic-key-dev gmail-m02-token gmail-mm-token adzuna-app-id adzuna-app-key \
                jooble-api-key github-token vertex-api-key; do
         gcloud secrets add-iam-policy-binding $s --project $PROJECT \
           --member serviceAccount:job-engine-dev-runner@$PROJECT.iam.gserviceaccount.com \
@@ -165,10 +167,14 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
       (`notion-token-prod`, `telegram-token-prod`, `telegram-chat-id`,
       `telegram-webhook-secret-prod`, `anthropic-key-prod`, `gmail-m02-token`,
       `gmail-main-token`, `adzuna-*`, `apollo-api-key`, `hunter-api-key`, `snov-client-*`,
-      and the optional ones you created: `jooble-api-key`, `github-token`,
+      and the optional ones you created: `gmail-mm-token`, `jooble-api-key`, `github-token`,
       `prospeo-api-key`, `tomba-api-*`, `lusha-api-key`, `gemini-api-key`,
       `deepseek-api-key`, `vertex-api-key`). An optional secret the runtime
-      account cannot read makes the deploy fail, so grant access before the next deploy.
+      account cannot read makes the deploy fail, so grant access before the next deploy
+      (7 Dec: `gmail-mm-token` was created and the DEV deploy failed with "Permission
+      denied on secret" until both runtime accounts could read it). List it in
+      `optional_secrets` of `infra/terraform/terraform.tfvars` too, so Terraform keeps the
+      access.
       The dev account must not be able to read any prod secret.
 - [ ] After go-live, delete the old refresh-token-only secrets.
 

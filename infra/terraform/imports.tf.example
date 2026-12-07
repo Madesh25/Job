@@ -60,6 +60,7 @@ import {
     "notion-token-prod", "telegram-token-prod", "telegram-webhook-secret-prod", "anthropic-key-prod",
     "telegram-chat-id", "gmail-m02-token", "gmail-main-token", "adzuna-app-id", "adzuna-app-key",
     "apollo-api-key", "hunter-api-key", "snov-client-id", "snov-client-secret",
+    "gmail-mm-token", # optional, made by hand on 7 Dec (F27-06)
   ])
   to = google_secret_manager_secret.this[each.key]
   id = "projects/${local.import_project}/secrets/${each.key}"
