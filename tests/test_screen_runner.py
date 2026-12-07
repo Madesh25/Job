@@ -203,7 +203,7 @@ def test_llm_failure_is_reported_and_row_left_alone(s, deps, tmp_path):
 
     deps.llm = lambda config: FakeLLM(tmp_path)
     summary = run(s, deps)
-    free = {r.page_id for r in summary.results if not r.llm_used}
+    free = {r.page_id for r in summary.results if not r.llm_used and r.verdict == "Skip"}
     assert summary.screened == len(free)  # only the free seniority skips
     assert "Could not screen Vistula Cloud, DevOps Engineer: FakeLLM has no fixture" in (
         summary.text()
@@ -246,7 +246,7 @@ def test_prompts_carry_only_job_text(s, deps):
     llm = FakeLLM()
     deps.llm = lambda config: llm
     summary = run(s, deps)
-    free = [r.page_id for r in summary.results if not r.llm_used]
+    free = [r.page_id for r in summary.results if not r.llm_used and r.verdict == "Skip"]
     assert sorted(free) == ["ie-5-years", "pl-7-years", "pl-b2b", "pl-polish-required"]
     assert len(llm.calls) == 14 - len(free) == 10
     for call in llm.calls:

@@ -410,7 +410,7 @@ class _Run:
             early = pre_gate_no_jd(row, limit, remote_ok)
             if early is None:
                 return ScreenResult(page_id=row.page_id, verdict="Unscreened",
-                                    description_kind=kind)
+                                    description_kind=kind, llm_used=False)
             years_fix: dict[str, Any] = {}
         elif kind == "snippet" and snippet_waits(self.config):
             # P6 / F25-29 (4 Dec, your choice Y-4 a): a job with only a snippet (Adzuna's
@@ -419,8 +419,10 @@ class _Run:
             years_fix = years_update(row, jd)
             early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
             if early is None:
+                # F27-02 (7 Dec, Full test 2 C-03): no AI is asked for a job that waits for
+                # /jd; it counted against the daily limit at every /screen (54 of 50).
                 return ScreenResult(page_id=row.page_id, verdict="Unscreened",
-                                    description_kind=kind)
+                                    description_kind=kind, llm_used=False)
         else:
             years_fix = years_update(row, jd, full=kind == "full")
             early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
@@ -631,7 +633,7 @@ def screen_pending(
                 if exc is not None or result is None:
                     summary.errors.append(f"Could not screen {_label(row)}: {exc}")
                     continue
-                if result.description_kind != "none" and result.llm_used:
+                if result.llm_used:  # only rows the AI was asked about count (F27-02)
                     sent += 1
                 if result.verdict == "Unscreened":
                     summary.waiting_for_jd += 1
@@ -757,7 +759,7 @@ def screen_one(s: Settings, deps: ScreenDeps, today: date, ref: str) -> ScreenSu
         summary.errors.append(f"Could not screen {_label(row)}: {exc}")
         return summary
     # Your ask: counted, never blocked.
-    if deps.write and result.description_kind != "none" and result.llm_used:
+    if deps.write and result.llm_used:
         daily.record(deps.state, today, daily.used_today(deps.state, today) + 1)
     if result.verdict == "Unscreened":
         summary.waiting_for_jd += 1
