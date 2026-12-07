@@ -748,6 +748,11 @@ def screen_one(s: Settings, deps: ScreenDeps, today: date, ref: str) -> ScreenSu
     run = _start(s, deps, today)
     try:
         result = run.screen(row, ("New", "Screened"))
+    except LLMCreditError:  # F26-13 (C-02): one line, not the API's raw text
+        summary.errors.append(f"Could not screen {_label(row)}: no Anthropic credit. Add "
+                              "credit in Plans and Billing (console.anthropic.com), then "
+                              "send it again.")
+        return summary
     except (LLMError, http.HttpError) as exc:
         summary.errors.append(f"Could not screen {_label(row)}: {exc}")
         return summary

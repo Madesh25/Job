@@ -64,8 +64,15 @@ def followups_text(deps: TrackDeps, today: date) -> str:
     lines.append("Follow-ups due now or in the next 3 days (drafted by the daily check):")
     due = followups_due(contacts, today, followup_days(deps, config), 3)
     lines += [f"- {c.get('Name')} ({c.get('Company')}): due {when.isoformat()}"
-              for when, c in due] or ["- none"]
+              f"{overdue(when, today)}" for when, c in due] or ["- none"]
     return "\n".join(lines)
+
+
+def overdue(due: date, today: date) -> str:
+    """F26-13 (7 Dec, Full test 1 F-02): 4 Nov was listed as "due now or in the next 3 days"
+    on 7 Dec with no word that it was a month late."""
+    late = (today - due).days
+    return f" ({late} day{'s' if late != 1 else ''} overdue)" if late > 0 else ""
 
 
 def _counts(values: list[dict[str, Any]]) -> str:

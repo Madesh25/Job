@@ -35,7 +35,8 @@ def test_the_report_block():
         "- Company site: 3 > 2 > 1 > 1",
         "- Adzuna: 3 > 0 > 0 > 0",
         "- others (2 boards): 2 > 1 > 1 > 0",
-        "A source with many found and none approved is a candidate to drop (decide in FETCH 11).",
+        "A source with many found and none approved is a candidate to drop: tell Claude Code "
+        "which one to turn off.",
     ]
     assert board_text([]) == ""
 

@@ -128,9 +128,13 @@ class LossReport:
         counts[bucket] = counts.get(bucket, 0) + 1
         # The count is postings; the examples list each job once (Phase 9 P9-18: the same
         # job twice under "Dutch required", two postings of one job).
+        # F26-13 (7 Dec, Full test 1 B-03): the cap counted postings, so 25 postings of a few
+        # jobs in many cities filled it and "same job in another city (102)" listed 5 jobs.
+        # The cap is on the jobs kept.
         entry = (source, bucket, job)
-        if bucket not in KEPT_BUCKETS and job and counts[bucket] <= MAX_DROPPED_PER_REASON \
-                and entry not in self.dropped:
+        if bucket not in KEPT_BUCKETS and job and entry not in self.dropped and sum(
+                1 for s, b, _ in self.dropped if s == source and b == bucket
+        ) < MAX_DROPPED_PER_REASON:
             self.dropped.append(entry)
 
     def reasons(self) -> list[tuple[str, int]]:

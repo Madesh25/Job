@@ -548,7 +548,7 @@ def test_jd_list_lists_waiting_rows(desk):
 
 def test_plain_text_without_capture_gets_the_usual_answer(desk):
     fake = talk(desk, "hello")
-    assert fake.sent[0][1] == "[LOCAL] I only understand commands for now. Send /help to see them."
+    assert fake.sent[0][1] == "[LOCAL] " + tb.PLAIN_TEXT
 
 
 def test_screen_command(desk):
@@ -644,7 +644,7 @@ def test_reply_to_unrelated_message_is_not_a_correction(desk):
         "chat": {"id": int(CHAT_ID)}, "text": "drop Oracle",
         "reply_to_message": {"message_id": 1, "text": "[1/17] Apply high ..."}}}
     fake = talk(desk, reply)
-    assert fake.sent[0][1] == "[LOCAL] I only understand commands for now. Send /help to see them."
+    assert fake.sent[0][1] == "[LOCAL] " + tb.PLAIN_TEXT
     assert len(desk.resume.resume_log.rows) == 1
 
 
@@ -789,7 +789,7 @@ def test_a_domain_sent_on_its_own_answers_the_open_question(desk):
     fake = talk(desk, "canal.example.com")  # not a Telegram reply (Phase 6, P6-3.1)
     assert fake.sent[-1][1].startswith("[LOCAL] Contacts for Canal Payments")
     # Answered: a later plain domain is just text again.
-    assert talk(desk, "canal.example.com").sent[-1][1].endswith("Send /help to see them.")
+    assert talk(desk, "canal.example.com").sent[-1][1].endswith(tb.PLAIN_TEXT)
 
 
 def test_a_wrong_domain_sent_on_its_own_gets_an_answer(desk):

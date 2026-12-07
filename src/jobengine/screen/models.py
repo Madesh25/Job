@@ -377,8 +377,10 @@ def plain_role(role: str | None, company: str | None = None) -> str:
     Poland" -> without the " @ company" the card already shows."""
     text = str(role or "")
     head, at, tail = text.rpartition(" @ ")
-    if at and head and (not company or tail.strip().casefold() == str(company).casefold()
-                        or len(tail.split()) <= 4):
+    name, there = str(company or "").strip().casefold(), tail.strip().casefold()
+    # F26-13 (B-05): "DevOps Engineer with Data @ Acaisoft Poland Sp. z o.o." for Acaisoft
+    if at and head and (not company or there == name or len(tail.split()) <= 4
+                        or (name and (there.startswith(name) or name.startswith(there)))):
         return head.strip()
     return text
 
