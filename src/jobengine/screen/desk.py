@@ -4997,9 +4997,16 @@ class Desk:
         values = self.repo.get_values(page_id) or {}
         if values.get("Screen verdict") == "Skip":
             ref = short_id(page_id)
+            try:  # F27-01: the row may have an approved resume already
+                approved = resume_builder.has_approved_resume(self.resume, page_id) \
+                    if self.resume is not None else False
+            except Exception as exc:  # only the wording depends on it
+                log.info("resume log not read: %s", exc)
+                approved = False
+            have = ("Your approved resume stays." if approved else "No resume yet.")
             replies.append(Reply(
-                f"Screening says Skip: {values.get('Skip reason') or 'no reason given'}. No "
-                "resume yet. You chose this job: build it anyway, or leave it.",
+                f"Screening says Skip: {values.get('Skip reason') or 'no reason given'}. "
+                f"{have} You chose this job: build it anyway, or leave it.",
                 [("Build the resume anyway", f"aa:{ref}"), ("Not applying", f"na:{ref}")]))
             return replies
         if values.get("Status") not in LATER_STATUSES:
