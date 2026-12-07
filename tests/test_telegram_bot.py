@@ -913,7 +913,9 @@ def test_stats_followups_health_sources_digest(desk):
     sources = talk(desk, "/sources").sent[0][1]
     assert "Sweep sources (last sweep: 2026-10-01)" in sources
     assert "ats: enabled, no secret needed, last sweep" in sources
-    digest = talk(desk, "/digest").sent[0][1]
+    sent = talk(desk, "/digest").sent
+    assert sent[0][1] == "[LOCAL] Building the weekly digest..."  # F27-05: a first line
+    digest = sent[1][1]
     assert digest.startswith("[LOCAL] Weekly digest 2026-10-15")
     assert "Strategy gate:" in digest and "📈 What gets replies, what works" in digest
     assert "By source:" not in digest and "By source:" in desk.run_log_table.bodies[-1]

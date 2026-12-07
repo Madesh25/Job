@@ -32,7 +32,7 @@ from jobengine.mail import sender as mail_sender
 from jobengine.mail import timing as mail_timing
 from jobengine.mail.drafter import MailDeps
 from jobengine.notion_repo import FakeJobsRepo, JobsRepo, select_filter
-from jobengine.reference import GENERAL_WORDS, Reference, tool_names
+from jobengine.reference import GENERAL_WORDS, Reference, tool_name, tool_names
 from jobengine.resume import builder as resume_builder
 from jobengine.resume.builder import BuildOutcome, ResumeDeps
 from jobengine.safety import contact_lookups, paid_api_allowed
@@ -319,6 +319,16 @@ def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = Non
     return f"Why: {text}"
 
 
+def shown_gap(gap: str, ref: Any = None) -> str:
+    """A gap as /gaps shows it (F27-05, D-07: "alerting"): one written all in lowercase
+    gets the tool's proper name ("gitops" -> GitOps), else a capital first letter; a name
+    with capitals stays as the job wrote it ("ArgoCD")."""
+    if not gap.islower():
+        return gap
+    name = tool_name(gap, ref)
+    return name[:1].upper() + name[1:] if name[:1].islower() else name
+
+
 def gap_key(gap: str) -> str:
     """One key for the ways a gap is written (F26-13): "AWS certifications" is "AWS
     certification", "Azure Kubernetes Service (AKS)" is "Azure Kubernetes Service"."""
@@ -334,6 +344,11 @@ def owned_gap(ref: Any, gap: str) -> bool:
     """True when Skills Inventory or Term Map backs the gap, also without its trailing
     general words ("Azure Cloud" is your Azure)."""
     if ref.lookup(gap) is not None:
+        return True
+    # F27-05 (Full test 2 D-07): "Azure Kubernetes Service (AKS)" was a gap while AKS is yours.
+    named = re.fullmatch(r"(.+?)\s*\(([A-Za-z0-9&/-]{2,10})\)", gap.strip())
+    if named and (ref.lookup(named.group(2)) is not None
+                  or ref.lookup(named.group(1)) is not None):
         return True
     words = gap.split()
     while len(words) > 1 and words[-1].casefold() in GENERAL_WORDS:
@@ -799,10 +814,13 @@ class Desk:
         buttons += self.scope_buttons(everything)
         waiting = len(self.jd_rows()) if self.repo is not None else 0
         if waiting:  # jobs wait for their description before they can be reviewed (/jd)
-            buttons.append((f"No description ({waiting})", "jd:menu"))
+            # F27-05 (Full test 2 C-05): the count is of the last JD_DAYS days only
+            buttons.append((f"No description, last {JD_DAYS} days ({waiting})", "jd:menu"))
         scope = self.chosen_scope()
         if scope != "all" and text == CHOOSE_COUNTRY:
-            text = f"Jobs {pending_scope_text(scope)}. {text}"
+            # F27-05 (C-05): "Jobs found today" showed 0 while /fetch had found 15: the new
+            # ones wait for /screen or a description, only screened jobs are reviewed here.
+            text = f"Jobs {pending_scope_text(scope)}, screened and ready to review. {text}"
         return Reply(text, buttons)
 
     def scope_start(self, scope: str) -> list[Reply]:
@@ -3047,7 +3065,7 @@ class Desk:
             for g in gaps:
                 key = gap_key(g)
                 if len(g) > len(names.get(key, "")):
-                    names[key] = g  # the fuller name: with its acronym
+                    names[key] = shown_gap(g, ref)  # the fuller name: with its acronym
             per_job.append(list(dict.fromkeys(gap_key(g) for g in gaps)))
             for gap in dict.fromkeys(gap_key(g) for g in gaps):
                 counts.setdefault(gap, []).append(company)
@@ -3915,7 +3933,8 @@ class Desk:
             jd, _kind = description(body)
             terms = list(self.ranker().keywords(jd).have) if jd else []
             # P28 / F25-34: it said "no job description" when the PDF was what was missing.
-            match = (cover.cover_line(terms, cover.pdf_text(pdf)) if pdf and jd else
+            match = (cover.cover_line(terms, cover.pdf_text(pdf), button=False)
+                     if pdf and jd else
                      spot_check.NO_PDF if pdf is None else spot_check.NO_JD)
             ref = spot_check.ref(log_id)
             cards[ref] = job
@@ -4230,6 +4249,8 @@ class Desk:
             return self._no_track() or []
         from jobengine.track import digest, run_log
 
+        # F27-05 (Full test 2 F-06): 7.4 s with nothing shown; a first line at once, as /today.
+        self.say(Reply("Building the weekly digest..."))
         full = run_weekly_digest(self.track, self.tracking_now(), self._master_title())
         return [Reply(run_log.brief(full, digest.short(full)))]  # S10
 

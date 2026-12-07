@@ -178,7 +178,11 @@ def placeholder_values(job: MailJob, name: str, config: ConfigStore,
         "job_link": job_link(job.url),
     }
     if detail:
-        values["specific_detail"] = detail
+        # F27-05 (Full test 2 E-03): "the part about Secure and optimize AWS cloud ..." kept
+        # the description's capital mid-sentence; tools keep theirs (AWS), as in /thanks.
+        from jobengine.apply.interview import their_words
+
+        values["specific_detail"] = their_words(detail) or detail
     return values
 
 

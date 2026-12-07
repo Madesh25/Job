@@ -52,6 +52,7 @@ def note_link(url: str | None) -> str:
 DEFAULT_STACK = "Kubernetes, Terraform and AWS"  # when the job's matched skills are unknown
 # P11 / F25-23 (4 Dec): "at ABN AMRO International Services B.V." in a 300-character note.
 # The name people say: no legal form, no trailing generic or country words.
+BRANCH_TAIL = re.compile(r",?\s+(?:branch|oddzia[lł])\s+(?:in|w)\s+\S+(?:\s+\S+)?$", re.I)
 GENERIC_TAIL = frozenset({
     "international", "services", "service", "group", "holding", "holdings", "global",
     "solutions", "technology", "technologies", "poland", "polska", "nederland", "netherlands",
@@ -61,7 +62,9 @@ GENERIC_TAIL = frozenset({
 def short_company(company: str | None) -> str:
     from jobengine.screen.add_link import short_company as without_legal_form
 
-    name = str(company or "")
+    # F27-05 (Full test 2 D-07): "Societe Generale Branch in Poland" read "Societe Generale
+    # Branch in": a branch tail goes whole.
+    name = BRANCH_TAIL.sub("", str(company or "")).strip() or str(company or "")
     shorter = without_legal_form(name)
     words = shorter.split()
     while len(words) > 1 and words[-1].casefold().strip(",.") in GENERIC_TAIL:
