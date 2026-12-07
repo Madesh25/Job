@@ -66,6 +66,11 @@ DESCRIPTION_HEADER = "Description source:"
 SNIPPET_MARK = "(snippet only)"
 SECTION_PREFIX = "Screening ("
 SITE_NOTE = "Company site check"  # sweep/job_links.py: a note, never part of a description
+# F27-01 (7 Dec, Full test 2 B-07): what the bot writes on the page after a description is
+# never part of it. The Apply pack's "Authorized to work in Ireland without sponsorship? No"
+# was read as the job's "without sponsorship" and /add made MongoDB Skip: No sponsorship.
+BOT_BLOCKS = (DESCRIPTION_HEADER, SECTION_PREFIX, SITE_NOTE, "Apply pack (", "Cover letter",
+              "Not applied (", "Also posted at:", "Adzuna link:")
 FULL_MIN_CHARS = 600
 REVIEW_VERDICTS = ("Apply high", "Apply normal", "Apply low", "Needs review")
 SPONSORSHIP_LABELS = {
@@ -194,7 +199,7 @@ def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str,
         return "", "none"
     parts = []
     for text in blocks[start + 1:]:
-        if text.startswith((DESCRIPTION_HEADER, SECTION_PREFIX, SITE_NOTE)):
+        if text.startswith(BOT_BLOCKS):
             break
         parts.append(text)
     # Blocks end at a line end since 2 Nov (textblocks.py); older pages were cut every 2000
