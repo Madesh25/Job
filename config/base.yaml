@@ -509,6 +509,11 @@ sweep:
     - devsecops
     - cloud ops
     - cloudops
+    # F27-07 (7 Dec, Full test 2 B-01, your choice): "Dev Ops Engineer C" (Rabobank) and
+    # Meta's "Production Engineer" (an SRE-type role) were "title not in scope". A factory
+    # "production engineer" is dropped later by screening.
+    - dev ops
+    - production engineer
     # 13 Nov (fetch idea 5): Polish titles for cloud and platform jobs ("Inżynier ds.
     # chmury", "Inżynier platformy chmurowej"); DevOps, SRE and Kubernetes titles are the
     # same words in Polish and Dutch.
@@ -646,6 +651,44 @@ sweep:
         Hengelo: [hengelo]
         Oss: [oss]
         Harderwijk: [harderwijk]
+        # F27-05 / F27-07 (7 Dec, Full test 2 B-01, your choice): "DevOps Engineer |
+        # CowManager | Harmelen (Hybrid)" was "place not recognised". Harmelen and other
+        # towns near the big cities that job alerts name.
+        Harmelen: [harmelen]
+        Maarssen: [maarssen]
+        IJsselstein: [ijsselstein]
+        Vianen: [vianen]
+        Bunnik: [bunnik]
+        De Bilt: [de bilt, bilthoven]
+        Driebergen: [driebergen]
+        Culemborg: [culemborg]
+        Barneveld: [barneveld]
+        Bussum: [bussum]
+        Naarden: [naarden]
+        Weesp: [weesp]
+        Zaandam: [zaandam, zaanstad]
+        Purmerend: [purmerend]
+        Hoorn: [hoorn]
+        Uithoorn: [uithoorn]
+        Aalsmeer: [aalsmeer]
+        Badhoevedorp: [badhoevedorp]
+        Nieuw-Vennep: [nieuw vennep]
+        Noordwijk: [noordwijk]
+        Katwijk: [katwijk]
+        Leiderdorp: [leiderdorp]
+        Alphen aan den Rijn: [alphen aan den rijn]
+        Wassenaar: [wassenaar]
+        Leidschendam: [leidschendam, voorburg]
+        Schiedam: [schiedam]
+        Vlaardingen: [vlaardingen]
+        Barendrecht: [barendrecht]
+        Spijkenisse: [spijkenisse]
+        Oosterhout: [oosterhout]
+        Roosendaal: [roosendaal]
+        Geldrop: [geldrop]
+        Sittard: [sittard, geleen]
+        Doetinchem: [doetinchem]
+        Zutphen: [zutphen]
     Ireland:
       names: [ireland]
       cities:
