@@ -253,7 +253,8 @@ _MORE_LEAD_INS = re.compile(
     r"^(?:(?:strong|solid|good|deep|basic|working)\s+)?(?:command|knowledge|understanding|"
     r"grasp)\s+of\s+|^experience\s+(?:supporting|managing|building|designing|running|"
     r"working\s+with|coordinating)\s+|^(?:hands-on\s+)?(?:production\s+)?experience\s+"
-    r"(?:with|in|of)\s+|^certifications?\s+(?:such\s+as|like|in)\s+|^ability\s+to\s+",
+    r"(?:with|in|of)\s+|^certifications?\s+(?:such\s+as|like|in)\s+|^ability\s+to\s+"
+    r"|^expected(?:\s+skills)?\s*:?\s+",  # F27-05 (D-07): "Expected Linux Kubernetes CI/CD"
     re.I)
 _TAILS = re.compile(r"(?:,\s*(?:including|such as|e\.g\.?|for example)\b.*$|"
                     r"\s+(?:implementation\s+)?experience$|\s+skills?$)", re.I)
@@ -316,6 +317,22 @@ def _no_comment(text: str) -> str:
     return _COMMENT.sub(keep, text)
 
 
+_ACRONYM = re.compile(r"[A-Z0-9][A-Z0-9/+.#-]+")
+
+
+def _tool_run(piece: str) -> list[str]:
+    """Three or more tool names in a row with nothing between them ("Linux Kubernetes CI/CD"),
+    each a known tool (reference.TOOL_NAMES) or an acronym; [] otherwise ("Azure DevOps")."""
+    from jobengine.reference import TOOL_NAMES
+
+    words = piece.split()
+    if len(words) < 3 or piece.casefold() in TOOL_NAMES:
+        return []
+    if all(w.casefold() in TOOL_NAMES or _ACRONYM.fullmatch(w) for w in words):
+        return words
+    return []
+
+
 def requirement_skills(text: str | None) -> list[str]:
     """P9: the skills a requirement names, short ("Istio or Linkerd" -> Istio, Linkerd;
     "Certifications such as AZ-400, AZ-104" -> AZ-400, AZ-104), or [] when it names none
@@ -342,6 +359,10 @@ def requirement_skills(text: str | None) -> list[str]:
                        flags=re.I)
         piece = _skill_piece(piece)
         if _not_a_skill(piece):
+            continue
+        tools = _tool_run(piece)
+        if tools:  # F27-05 (D-07): "Linux Kubernetes CI/CD" is three skills
+            out.extend(t for t in tools if t.casefold() not in (o.casefold() for o in out))
             continue
         if (not piece or piece.casefold() in FIELD_WORDS or piece.casefold() in ("none", "n/a")
                 or len(piece.split()) > MAX_GAP_WORDS):

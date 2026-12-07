@@ -209,8 +209,12 @@ class LossReport:
         shown_sources = {source for source, counts in self.by_source.items()
                          if not words or any(matches(labels.get(source, source), reason)
                                              for reason in counts)}
-        lines = [f"Last /fetch ({when}), where the postings went:",
-                 *self._lines_of(labels, shown_sources)]
+        # F27-05 (Full test 2 B-04): IamExpat (19 read) was "missing" under a reason button:
+        # only the sources with that reason are listed there, and the header now says so.
+        head = (f"Last /fetch ({when}), where the postings went (only the sources with "
+                f"{word.strip()!r}; /fetchreport for all):" if words
+                else f"Last /fetch ({when}), where the postings went:")
+        lines = [head, *self._lines_of(labels, shown_sources)]
         groups: dict[str, list[tuple[str, str]]] = {}
         for source, reason, job in self.dropped:
             name = labels.get(source, source)

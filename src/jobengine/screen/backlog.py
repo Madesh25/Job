@@ -17,7 +17,7 @@ from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from typing import Any
 
-from jobengine.screen.models import JobRow
+from jobengine.screen.models import JobRow, plain_role
 
 TOP = 5
 TOP_BOARD = "__top__"  # the /jd "⭐ Top 5" button
@@ -95,5 +95,6 @@ def top_lines(rows: Sequence[JobRow]) -> list[str]:
     for n, row in enumerate(rows[:TOP], 1):
         day = row.posted_date or row.swept_date
         when = f", posted {day:%d %b}" if isinstance(day, date) else ""
-        out.append(f"{n}. {row.company}, {row.role} ({row.board or 'Other'}{when})")
+        role = plain_role(row.role, row.company)  # F27-05 (B-05): "... @ Darize Sp. z o.o."
+        out.append(f"{n}. {row.company}, {role} ({row.board or 'Other'}{when})")
     return out

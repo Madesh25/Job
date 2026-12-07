@@ -103,6 +103,8 @@ TOOL_NAMES = {
     "active directory": "Active Directory", "windows server": "Windows Server",
     "macos": "macOS", "hyper v": "Hyper-V", "vsphere": "vSphere", "eks": "EKS",
     "aks": "AKS", "gke": "GKE", "ec2": "EC2", "s3": "S3", "iam": "IAM", "ci cd": "CI/CD",
+    "multi cloud": "Multi-cloud", "multi-cloud": "Multi-cloud", "multicloud": "Multi-cloud",
+    "gitops": "GitOps",  # F27-05 (Full test 2 D-08, F-03)
     "sre": "SRE", "jira": "Jira", "confluence": "Confluence", "git": "Git", "yaml": "YAML",
     "operators": "Operators",
 }

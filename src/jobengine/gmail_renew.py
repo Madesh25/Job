@@ -342,10 +342,14 @@ def cloud_status(s: Settings, check: Callable[[str | None], str | None] = refres
         problem = check(token)
         state = "OK" if problem is None else f"NOT working ({problem})"
         lines.append(f"- {account} ({expected_email(s, account)}): {state}")
+    # F27-05 (Full test 2 A-09): pasting into --data-file=- is what put the extra text after
+    # the token in Full test 1; uploading the token file adds nothing.
     lines += ["", "Replace one: make a new token with python -m jobengine.gmail_auth on a "
-              "computer with a browser, then in Cloud Shell: gcloud secrets versions add "
-              f"{SECRETS['m02']} --data-file=- (or {SECRETS['mm']}), paste the token JSON on "
-              "one line, Enter, Ctrl+D. The next deploy (or a new revision) reads it."]
+              "computer with a browser, upload its token file to Cloud Shell (More, Upload), "
+              f"then: gcloud secrets versions add {SECRETS['m02']} --data-file=<the file> "
+              f"(or {SECRETS['mm']}). Do not paste the JSON: pasted text can carry extra "
+              "characters after it. Delete the uploaded file after. The next deploy (or a new "
+              "revision) reads it."]
     return "\n".join(lines)
 
 

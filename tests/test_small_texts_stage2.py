@@ -44,7 +44,7 @@ def test_gmailtoken_on_cloud_run_shows_each_token():
     assert "Gmail tokens (Cloud Run, from Secret Manager):" in text
     assert "m02" in text and "NOT working (invalid_grant)" in text
     assert "mm" in text and "not set" in text
-    assert "gcloud secrets versions add gmail-m02-token --data-file=-" in text
+    assert "gcloud secrets versions add gmail-m02-token --data-file=<the file>" in text
     assert gmail_renew.failing_tokens(s, check=lambda token: "invalid_grant") == ["m02"]
     assert gmail_renew.failing_tokens(s, check=lambda token: None) == []
 

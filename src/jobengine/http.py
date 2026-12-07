@@ -294,7 +294,7 @@ def _attempts(
                 resp.read()
             except httpx.HTTPError as exc:
                 retryable = isinstance(exc, CONNECT_ERRORS) or (
-                    reads and isinstance(exc, GET_ERRORS))
+                    (reads or _notion_same_again(method, url)) and isinstance(exc, GET_ERRORS))
                 if retryable and network_tries < len(NETWORK_WAITS):
                     wait = NETWORK_WAITS[network_tries]
                     network_tries += 1
@@ -340,6 +340,16 @@ def _attempts(
 
 
 NOTION_HOST = "api.notion.com"
+
+
+def _notion_same_again(method: str, url: str) -> bool:
+    """F27-05 (7 Dec, Full test 2 B-02): "learning job boards failed: PATCH ... ReadTimeout".
+    A Notion PATCH that sets a page's or a block's values gives the same result when sent
+    twice, so a timeout is retried; appending blocks (/children) is not, it would add them
+    twice."""
+    parts = urlsplit(url)
+    return (method == "PATCH" and (parts.hostname or "") == NOTION_HOST
+            and not parts.path.rstrip("/").endswith("/children"))
 
 
 def _notion_unavailable(url: str, resp: httpx.Response) -> bool:

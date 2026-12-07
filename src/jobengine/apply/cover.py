@@ -112,14 +112,21 @@ def cover(terms: list[str], resume_text: str) -> tuple[list[str], list[str]]:
     return shown, [t for t in terms if t not in shown]
 
 
-def cover_line(terms: list[str], resume_text: str, limit: int = 6) -> str | None:
+def cover_line(terms: list[str], resume_text: str, limit: int = 6,
+               button: bool = True) -> str | None:
+    """`button`: an Add keywords button is under the message (the resume preview); /spotcheck
+    has none (F27-05, Full test 2 D-09: "tap Add keywords" with no button there)."""
+    from jobengine.reference import tool_names
+
     if not terms or not resume_text:
         return None
     shown, left = cover(terms, resume_text)
     line = f"Resume match: shows {len(shown)} of {len(terms)} job keywords you have"
     if left:
         more = f" and {len(left) - limit} more" if len(left) > limit else ""
-        line += f" (not on it: {', '.join(left[:limit])}{more}; tap Add keywords)"
+        how = "tap Add keywords" if button else "Rebuild the resume to add them"
+        names = ", ".join(dict.fromkeys(tool_names(left[:limit])))  # F27-05: "go, golang"
+        line += f" (not on it: {names}{more}; {how})"
     return line + "."
 
 
