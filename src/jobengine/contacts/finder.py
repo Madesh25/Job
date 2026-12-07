@@ -893,6 +893,7 @@ def _ai_step(deps: ContactDeps, config: ConfigStore, book: CreditBook, company: 
 
 GITHUB_SWITCH = "contacts.github"  # Notion Config: "on" reads the company's GitHub org first
 GITHUB_ORGS = "contacts.github_orgs"  # Notion Config: "Company Name = org-login" lines
+ORG_MISS_DAYS = 30  # a company without a GitHub organisation is looked up again after this
 
 
 def github_org_known(deps: ContactDeps, config: ConfigStore, company: str) -> str | None:
@@ -902,7 +903,17 @@ def github_org_known(deps: ContactDeps, config: ConfigStore, company: str) -> st
         if eq and canon_company(name) == canon_company(company) and value.strip():
             return value.strip()
     remembered = deps.state.get(f"github_org:{canon_company(company)}")
-    return None if remembered is None else str(remembered.get("org") or "")
+    if remembered is None:
+        return None
+    org = str(remembered.get("org") or "")
+    if not org:  # F26-13: "none found" is looked up again after ORG_MISS_DAYS
+        try:
+            at = date.fromisoformat(str(remembered.get("at") or ""))
+        except ValueError:
+            return None
+        if (date.today() - at).days >= ORG_MISS_DAYS:
+            return None
+    return org
 
 
 def _site_step(deps: ContactDeps, company: str, domain: str, country: str,
@@ -962,9 +973,11 @@ def _github_step(deps: ContactDeps, config: ConfigStore, company: str, domain: s
         result.notes.append(f"github: {exc}")
         return
     if known is None:
-        deps.state.set(f"github_org:{canon_company(company)}", {"org": org or ""})
+        deps.state.set(f"github_org:{canon_company(company)}",
+                       {"org": org} if org else {"org": "", "at": date.today().isoformat()})
     if not org:
-        result.notes.append(f"github: no public organisation on {domain} for {company}")
+        result.notes.append(f"github: no public organisation on {domain} for {company} (if it "
+                            f"has one, add it in Notion Config {GITHUB_ORGS})")
         return
     most = int((deps.s.contacts.get("github") or {}).get("max_profiles",
                                                          github.DEFAULT_PROFILES))

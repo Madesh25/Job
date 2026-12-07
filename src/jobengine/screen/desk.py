@@ -25,6 +25,7 @@ from jobengine.bot_state import BotState, FakeBotState
 from jobengine.contacts import connections
 from jobengine.contacts import finder as contact_finder
 from jobengine.contacts.finder import ContactDeps
+from jobengine.contacts.linkedin_notes import short_company
 from jobengine.llm import LLMError
 from jobengine.mail import drafter as mail_drafter
 from jobengine.mail import sender as mail_sender
@@ -318,6 +319,17 @@ def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = Non
     return f"Why: {text}"
 
 
+def gap_key(gap: str) -> str:
+    """One key for the ways a gap is written (F26-13): "AWS certifications" is "AWS
+    certification", "Azure Kubernetes Service (AKS)" is "Azure Kubernetes Service"."""
+    text = re.sub(r"\s*\([A-Za-z0-9&/-]{1,10}\)$", "", gap.strip()).casefold()
+    words = text.split()
+    if words and len(words[-1]) > 4 and words[-1].endswith("s") and \
+            not words[-1].endswith(("ss", "us", "is")):
+        words[-1] = words[-1][:-1]
+    return " ".join(words)
+
+
 def owned_gap(ref: Any, gap: str) -> bool:
     """True when Skills Inventory or Term Map backs the gap, also without its trailing
     general words ("Azure Cloud" is your Azure)."""
@@ -453,6 +465,10 @@ SAVED_PAGE_EMPTY = ("{name}: no job description found in it ({chars} characters)
 BUILD_FAILED_HINT = ("The job stays Approved without a resume. Tap Try again to build it again, "
                      "reply with a correction, or tap Not applying to drop it and see the next "
                      "job.")
+# F26-13 (7 Dec, Full test 1 D-12): a failed Rebuild said "without a resume" though version 1
+# was approved and stays.
+REBUILD_FAILED_HINT = ("Your approved resume stays as it is. Tap Try again, reply with a "
+                       "correction, or tap Not applying to drop the job.")
 NO_FULL_JD = ("Only a short snippet of the job description was found, so the match is not "
               "checked. Open the link to read the job, or paste it with /jd <link>.")
 
@@ -899,7 +915,7 @@ class Desk:
         place = ", ".join(p for p in (row.city, row.country) if p) or "unknown place"
         lines = [
             f"[{index + 1}/{total}] {row.screen_verdict}",
-            f"{row.company}, {row.role}",
+            f"{row.company}, {plain_role(row.role, row.company)}",
             f"{place} | {row.board or 'unknown board'} | posted {posted} | "
             f"ghost {row.ghost_risk or 'Unknown'}",
             f"Contract {row.contract_type or 'Unknown'} | Sponsorship "
@@ -1179,7 +1195,13 @@ class Desk:
         if outcome.status in ("failed", "correction_refused"):
             # The job is Approved but has no resume: keep it on screen until you decide.
             job = short_id(page_id)
-            return [Reply(f"{outcome.message}\n{BUILD_FAILED_HINT}",
+            try:
+                approved = resume_builder.has_approved_resume(self.resume, page_id)
+            except Exception as exc:  # the hint is only words
+                log.info("resume log not read: %s", exc)
+                approved = False
+            hint = REBUILD_FAILED_HINT if approved else BUILD_FAILED_HINT
+            return [Reply(f"{outcome.message}\n{hint}",
                           [("Try again", f"rb:{job}"), ("Not applying", f"na:{job}")])]
         return [self.preview(outcome)]
 
@@ -3013,21 +3035,31 @@ class Desk:
             if not gaps:
                 continue
             rows += 1
-            per_job.append(gaps)
-            company = values.get("Company") or "?"
-            for gap in dict.fromkeys(g.casefold() for g in gaps):
-                names.setdefault(gap, next(g for g in gaps if g.casefold() == gap))
+            # F26-13 (7 Dec, Full test 1 D-09): "AWS certification" and "AWS certifications",
+            # "Azure Kubernetes Service" and "... (AKS)" were two gaps; the register name
+            # ("OPTIVEUM SPÓŁKA Z OGRANICZONĄ ODPOWIEDZIALNOŚCIĄ") and "(unknown)" were shown.
+            company = short_company(values.get("Company") or "")
+            for g in gaps:
+                key = gap_key(g)
+                if len(g) > len(names.get(key, "")):
+                    names[key] = g  # the fuller name: with its acronym
+            per_job.append(list(dict.fromkeys(gap_key(g) for g in gaps)))
+            for gap in dict.fromkeys(gap_key(g) for g in gaps):
                 counts.setdefault(gap, []).append(company)
         if not counts and owned:
             return [Reply("No gaps left: every gap screening recorded is a skill you have now "
                           "(Skills Inventory or Term Map).")]
         if not counts:
             return [Reply("No gaps recorded yet. Screening and resume building add them.")]
+        per_job = [[names[k] for k in keys] for keys in per_job]
         ranked = sorted(counts.items(), key=lambda kv: (-len(kv[1]), kv[0]))[:limit]
         lines = [f"Skill gaps across {rows} jobs (most common first):"]
         for i, (key, companies) in enumerate(ranked, 1):
-            shown = ", ".join(dict.fromkeys(companies[:3]))
-            more = f" +{len(companies) - 3}" if len(companies) > 3 else ""
+            known = [c for c in companies if c and c not in ("(unknown)", "?")]
+            named = list(dict.fromkeys(known[:3]))
+            shown = ", ".join(named) or "company not known"
+            more = f" +{len(companies) - len(named)}" if named and len(companies) > len(named) \
+                else ""
             jobs = f"{len(companies)} job{'s' if len(companies) != 1 else ''}"
             lines.append(f"{i}. {names[key]}: {jobs} ({shown}{more})")
         lines += learning.plan(per_job, self.s.learning.get("certificates") or {})
@@ -3664,10 +3696,13 @@ class Desk:
         problems = [line for line, ok in checks if ok is False]
         passed = sum(1 for _line, ok in checks if ok)
         env = next((line for line, _ok in checks if line.startswith("Environment:")), "")
+        # F26-13 (7 Dec, Full test 1 A-04): "3 check(s) OK" did not say which.
+        ok_names = [line.split(":")[0].strip() for line, ok in checks if ok]
         short = "\n".join([
             "🩺 Health: " + (f"{len(problems)} problem(s), {passed} check(s) OK"
                             if problems else f"all {passed} checks OK"),
-            *(f"❌ {line}" for line in problems), *([env] if env else [])])
+            *(f"❌ {line}" for line in problems),
+            *([f"✅ OK: {', '.join(ok_names)}"] if ok_names else []), *([env] if env else [])])
         return [Reply(run_log.brief(full, short))]
 
     def agencies_command(self, args: str) -> list[Reply]:
@@ -4061,6 +4096,27 @@ class Desk:
         rows = self.audit_table.rows()
         return sorted(rows, key=lambda r: str(r.get("Week start") or ""), reverse=True)
 
+    def _error_rows(self, monday: date, sunday: date) -> dict[str, int] | None:
+        """The Error Log rows of the week by Level (F26-13), None when not read."""
+        if self.error_log_table is None:
+            return None
+        try:
+            rows = self.error_log_table.recent(monday)
+        except Exception as exc:  # the audit never fails over the count
+            log.info("audit: Error Log not read: %s", exc)
+            return None
+        out: dict[str, int] = {}
+        for _pid, values in rows:
+            day = values.get("Day")
+            day = day.date() if isinstance(day, datetime) else day
+            if isinstance(day, str):
+                day = date.fromisoformat(day[:10])
+            if isinstance(day, date) and day > sunday:
+                continue
+            level = str(values.get("Level") or "Warning")
+            out[level] = out.get(level, 0) + 1
+        return out
+
     def run_audit(self, monday: date) -> list[Reply]:
         """Build the audit of the week starting `monday`, write it to Notion and say so."""
         from jobengine.sweep import board_watch, filter_watch
@@ -4085,7 +4141,8 @@ class Desk:
             issues=issue_log.week(self.state, monday), previous=previous,
             spot_notes=spot_check.notes(self.state), form_issues=forms,
             fetch=filter_watch.week_of(self.state.get(filter_watch.KEY), monday),
-            boards=self.state.get(board_watch.KEY))
+            boards=self.state.get(board_watch.KEY),
+            error_rows=self._error_rows(monday, monday + timedelta(days=6)))
         report = audit.build(data, monday)
         blocks: list[tuple[str, ...]] = []
         for head, lines in report.sections:
@@ -4509,7 +4566,7 @@ class Desk:
                 "lines:\nCompany: <name>\nRole: <title>\nThen paste the description and "
                 "send /done."
             )]
-        name = f"{row.company}, {row.role}" if row else (
+        name = f"{row.company}, {plain_role(row.role, row.company)}" if row else (
             f"{capture.fields.get('company')}, {capture.fields.get('role')}"
         )
         got = f" Got {capture.chars} characters so far." if capture.chars else ""
@@ -4611,7 +4668,7 @@ class Desk:
         posted = row.posted_date or row.swept_date
         when = f", posted {posted.isoformat()}" if isinstance(posted, date) else ""
         text = (f"Job {i + 1} of {len(rows)} without a description ({row.board or 'Other'}"
-                f"{when}):\n{row.company}, {row.role}\n{place}\n"
+                f"{when}):\n{row.company}, {plain_role(row.role, row.company)}\n{place}\n"
                 f"{short_link(row.url) or '(no link)'}\n\n{LINKEDIN_PASTE}")
         pid = short_id(row.page_id)
         buttons = [("Done", "li:done"), ("Next", f"li:next:{i + 1}"),
@@ -4669,7 +4726,8 @@ class Desk:
         for board, group in groups.items():
             lines.append(f"\n{board}:")
             for row in group[:share]:
-                lines.append(f"- {_one_line(row.company)}, {_one_line(row.role)}\n"
+                role = plain_role(row.role, row.company)  # F26-13 (B-05)
+                lines.append(f"- {_one_line(row.company)}, {_one_line(role)}\n"
                              f"  {row.url or '(no URL)'}")
             if len(group) > share:
                 lines.append(f"  ... {len(group) - share} more {board} jobs")
@@ -5173,7 +5231,8 @@ class Desk:
             return []
         row = job_row(page_id, values)
         reason = f" ({values.get('Skip reason')})" if values.get("Skip reason") else ""
-        return [Reply(f"{row.company}, {row.role}: {row.screen_verdict}{reason}")]
+        role = plain_role(row.role, row.company)
+        return [Reply(f"{row.company}, {role}: {row.screen_verdict}{reason}")]
 
 
 def pending_in_scope(row: JobRow, scope: str, today: date | None) -> bool:

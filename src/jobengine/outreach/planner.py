@@ -118,7 +118,10 @@ def status_text(state: BotState, config: ConfigStore, today: date,
         f"{p.capitalize()} {c.left} left" if (c := budget.counters.get(p)) else
         f"{p.capitalize()} not used (no key or no API this month)"
         if usable is not None and p not in usable else
-        f"{p.capitalize()} not set" for p in PROVIDERS)
+        # F26-13 (7 Dec, Full test 1 E-05): "Tomba not set" read like a missing key, while
+        # /credits said "not asked here (no key)": what is missing is the credit count.
+        f"{p.capitalize()} no credit count (no Notion Config credits.{p} row)"
+        for p in PROVIDERS)
     costs = ", ".join(f"{p} {budget.costs[p]}" for p in PROVIDERS)
     left = max(min(budget.allowance - budget.used, budget.capacity), 0)
     return "\n".join([

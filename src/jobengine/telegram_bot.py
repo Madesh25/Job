@@ -618,6 +618,10 @@ class ProgressMessage:
         else:
             self._edit(f"\u274C {self.name} stopped after {self.elapsed()}: {self.status}")
 
+    def stopped(self) -> None:
+        """Stopped by /end on purpose: no ❌, the message below says the rest."""
+        self._edit(f"\u23f9 {self.name} stopped by /end.")
+
 
 def parse_command(text: str) -> str | None:
     """Return the command name for "/status" or "/status@MadeshDevBot args", else None."""
@@ -650,13 +654,29 @@ def reply_for(text: str, s: Settings, fetch: Fetcher | None = None) -> str:
         return HELP_TEXT
     if command == "end":
         return end_text()
-    if command == "restart":
+    if command == "restart":  # F26-13 (G-06): no word about the --fake bot
         return ("/restart restarts the bot running on your PC. On Cloud Run each deploy starts "
-                "the bot again; the --fake bot has nothing to restart.")
+                "the bot again.")
     if command == "bug":  # S2: needs the Error Log (Notion), which this bot does not have
         return "Not saved: a report needs Notion (the Error Log), and this bot has none."
     if command is None:
-        return "I only understand commands for now. Send /help to see them."
+        return PLAIN_TEXT
+    return unknown_text(command)
+
+
+PLAIN_TEXT = ("I only understand commands for now. Send /help to see them, or /next for what "
+              "to do now.")
+
+
+def unknown_text(command: str) -> str:
+    """F26-13 (7 Dec, Full test 1 G-07): /fetchh got only "Send /help"; the closest command
+    is named when one is close."""
+    import difflib
+
+    names = [c["command"] for c in bot_commands()]
+    close = difflib.get_close_matches(command.casefold(), names, n=1, cutoff=0.75)
+    if close:
+        return f"Unknown command /{command}. Did you mean /{close[0]}? Send /help for all."
     return f"Unknown command /{command}. Send /help to see the commands."
 
 
@@ -1357,8 +1377,10 @@ def _command_run(name: str, desk: Desk | None) -> Iterator[Any]:
 def _stopped(client: TelegramClient, s: Settings, chat_id: str, name: str,
              progress: ProgressMessage) -> None:
     log.info("%s stopped by /end", name)
+    # F26-13 (7 Dec, Full test 1 G-05): the line turned into "❌ ... stopped" (a failure
+    # look) and said the same as the message below it.
     progress.status = "stopped by /end"
-    progress.finish(ok=False)
+    progress.stopped()
     client.send_message(chat_id, telegram_text(
         f"{name} stopped by /end after {progress.elapsed()}. What was done before it stopped "
         "is kept.", s))
