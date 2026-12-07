@@ -2903,9 +2903,11 @@ class Desk:
         return [Reply(holiday.pause(self.state, args, self.tracking_now().date()))]
 
     def resume_command(self) -> list[Reply]:
+        from jobengine.screen import schedule
         from jobengine.track import holiday
 
-        return [Reply(holiday.resume(self.state, self.tracking_now().date()))]
+        return [Reply(holiday.resume(self.state, self.tracking_now().date(),
+                                     autopilot=schedule.plan(self).on))]
 
     def mail_queue_tick(self) -> list[Reply]:
         """Every few minutes: send one queued mail whose recipient's morning has come."""
@@ -4245,6 +4247,8 @@ class Desk:
         else:
             messages = strategy_runner.decide(self.strategy, arg, adopt=action == "sa")
         replies = [Reply(m[:MAX_TEXT]) for m in messages]
+        if action == "sc":  # F26-12: the tapped card loses its button
+            replies.insert(0, Reply(strategy_runner.CONFIRMED, edit=True))
         run_id, left = strategy_runner.open_count(self.strategy)
         if left and replies:  # the last message gets the way to close the review at once
             replies[-1] = Reply(replies[-1].text, [(f"Reject the rest ({left})", f"sx:{run_id}")])
