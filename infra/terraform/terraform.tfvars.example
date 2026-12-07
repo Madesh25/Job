@@ -5,7 +5,9 @@ region     = "europe-west1"
 
 # Optional secrets that already have a value (secrets.tf optional_secret_readers).
 # Add "vertex-api-key" once it has a value (Gemini on Vertex AI for Cloud Run).
-optional_secrets = ["jooble-api-key", "github-token"]
+# gmail-mm-token (the second alerts mailbox) has a value since 7 Dec: listed so a Terraform
+# apply keeps both runtime accounts' access to it (F27-06).
+optional_secrets = ["jooble-api-key", "github-token", "gmail-mm-token"]
 
 # Optional (P17): your address for the crash and uptime alerts (monitoring.tf). Empty: none.
 # alert_email = "you@example.com"
