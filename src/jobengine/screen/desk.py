@@ -114,6 +114,7 @@ REBUILD_ASK = (
 )
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 MATRIX_LINE = re.compile(r"^(Strong|Transferable|Gap) \| ")
+MAX_UNTRUSTED = 10  # F27-03: old Apply verdicts without a table set aside before one card
 MAX_WAITING_LIST = 25
 MIN_PER_BOARD = 5
 REFERENCE_TTL_SECONDS = 600
@@ -895,14 +896,38 @@ class Desk:
         except Exception:  # a Config read that fails keeps the short card
             return True
 
+    def _untrusted_apply(self, row: JobRow, body: list[str]) -> bool:
+        """F27-03 (7 Dec, Full test 2 C-05): Serco led /pending as Apply high while its Why
+        said "not screened (the AI gave no table)": screened on 5 Nov, before a description
+        with fewer than 2 requirements became Needs review (20 Nov). Such a row is set to
+        Needs review here, with a note, and the next card is shown. True when it was."""
+        if not str(row.screen_verdict or "").startswith("Apply"):
+            return False
+        if not any(b.startswith(SECTION_PREFIX) for b in body) or match_rows(body):
+            return False
+        assert self.repo is not None
+        if self.deps.write:
+            try:
+                self.repo.update(row.page_id, {"Screen verdict": "Needs review"})
+                self.repo.append_body(row.page_id, [
+                    f"Screening check ({self.today().isoformat()}): the screening has no "
+                    f"requirement table, so its {row.screen_verdict} is not trusted: Needs "
+                    "review. /screen with the job's link screens it again."])
+            except http.HttpError as exc:
+                log.warning("could not mark %s Needs review: %s", row.page_id, exc)
+        log.info("%s: %s without a requirement table, now Needs review", row.page_id,
+                 row.screen_verdict)
+        return True
+
     def card(self, row: JobRow, index: int, total: int, buttons: bool = True,
-             full: bool | None = None) -> Reply:
+             full: bool | None = None, body: list[str] | None = None) -> Reply:
         """A job's /pending card. Short (S11, 23 Nov, your ask): verdict, company and role,
         place, the top 3 gaps and one Why line, the rest behind More; `full`: every line."""
         assert self.repo is not None
         if full is None:
             full = not self.short_cards()
-        body = self.repo.read_body(row.page_id)
+        if body is None:
+            body = self.repo.read_body(row.page_id)
         if not full:
             return self._short_card(row, index, total, body, buttons)
         counts = match_counts(body)
@@ -1015,7 +1040,17 @@ class Desk:
                     if scope != "all" else "Nothing to review right now.")
             return [Reply("\n".join(t for t in (text, waiting) if t), more)]
         index = index % len(rows)
-        reply = self.card(rows[index], index, len(rows))
+        body: list[str] | None = None
+        for _ in range(MAX_UNTRUSTED):  # F27-03: an old Apply verdict without the AI's table
+            body = self.repo.read_body(rows[index].page_id)
+            if not self._untrusted_apply(rows[index], body):
+                break
+            rows = [r for r in rows if r.page_id != rows[index].page_id]
+            if not rows:
+                return [Reply("Nothing to review right now.")]
+            index %= len(rows)
+            body = None
+        reply = self.card(rows[index], index, len(rows), body=body)
         if scope != "all" or country:  # 5-01 (11 Nov), 12 Nov: the other days, one tap away
             reply.buttons += self.scope_buttons(everything)
         if waiting:
