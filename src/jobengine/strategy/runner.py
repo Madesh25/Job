@@ -37,6 +37,10 @@ FOLD_REMINDER = ("They are used from now on, on top of V16: resume and ATS tips 
                  "V16 stays the main rules and is never changed by a tip.")
 OPEN_TIPS = ("The strategy date (and /fetch) moves only when every tip is adopted or rejected; "
              "Reject the rest closes the review at once.")
+EMPTY_OPEN = ("The review of {started} found no tips and is not confirmed yet. Tap Confirm "
+              "review to close it (the strategy date and /fetch move then), or send /update "
+              "new to research again.")
+CONFIRMED = "No new tips this month. Review confirmed."
 
 SYSTEM_PROMPT = """You research current job search practice for one candidate: a DevOps
 engineer with about 3 years of experience, an Indian national who needs a work permit,
@@ -173,6 +177,10 @@ def run_update(deps: StrategyDeps, force: bool = False) -> UpdateResult:
     if run and not run.get("complete") and not force:
         cards = pending_cards(run) or ([confirm_card(run["run_id"])]
                                        if not run.get("tips") else [])
+        if cards and not run.get("tips"):
+            # F26-12 (7 Dec, Full test 1 G-01): "You still have 1 to review ... every tip is
+            # adopted or rejected" for a month without tips; the 1 was the Confirm button.
+            return UpdateResult([EMPTY_OPEN.format(started=run.get("started"))], cards)
         if cards:
             return UpdateResult([f"You still have {len(cards)} to review from the run of "
                                  f"{run.get('started')}. {OPEN_TIPS} Send /update new to "

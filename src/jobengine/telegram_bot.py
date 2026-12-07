@@ -317,9 +317,10 @@ def _download(token: str, file_path: str, timeout: float) -> dict[str, Any]:
 
 
 def keyboard(buttons: list[tuple[str, str]], column: bool = False) -> dict[str, Any]:
-    """Inline buttons: one row, or one button per row (a list to pick from)."""
+    """Inline buttons: one row, or one button per row (a list to pick from). No buttons: no
+    row, which removes the buttons of an edited message (F26-12)."""
     keys = [{"text": label, "callback_data": data} for label, data in buttons]
-    return {"inline_keyboard": [[k] for k in keys] if column else [keys]}
+    return {"inline_keyboard": [[k] for k in keys] if column else ([keys] if keys else [])}
 
 
 def register_menu(client: TelegramClient, s: Settings) -> None:
