@@ -31,7 +31,7 @@ from jobengine.mail import sender as mail_sender
 from jobengine.mail import timing as mail_timing
 from jobengine.mail.drafter import MailDeps
 from jobengine.notion_repo import FakeJobsRepo, JobsRepo, select_filter
-from jobengine.reference import GENERAL_WORDS, Reference
+from jobengine.reference import GENERAL_WORDS, Reference, tool_names
 from jobengine.resume import builder as resume_builder
 from jobengine.resume.builder import BuildOutcome, ResumeDeps
 from jobengine.safety import contact_lookups, paid_api_allowed
@@ -50,6 +50,7 @@ from jobengine.screen.jd_capture import Capture, Captures
 from jobengine.screen.models import (
     JobRow,
     ScreenSummary,
+    clean_gap,
     clean_gaps,
     plain_role,
     requirement_skills,
@@ -314,6 +315,13 @@ def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = Non
     if len(text) > WHY_CHARS:
         text = text[:WHY_CHARS - 3].rstrip() + "..."
     return f"Why: {text}"
+
+
+def gap_name(gap: str) -> str:
+    """The skill a Gaps item names (P9), else the item without the AI's comment."""
+    from jobengine.screen.models import _no_comment
+
+    return clean_gap(gap) or " ".join(_no_comment(gap).split())
 
 
 def owned_gap(ref: Any, gap: str) -> bool:
@@ -1990,8 +1998,10 @@ class Desk:
         job_id, values = found
         body = self.repo.read_body(job_id) if self.repo else []
         jd, _kind = description(body)
-        gaps = split_gaps(values.get("Gaps"))
-        have = list(self.ranker().keywords(jd).have) if jd else []
+        ref = self.reference()
+        # F26-09: proper names (Go, not "go, golang"), and no skill you have under Gaps.
+        gaps = [g for g in split_gaps(values.get("Gaps")) if not owned_gap(ref, gap_name(g))]
+        have = tool_names(self.ranker().keywords(jd).have, ref) if jd else []
         company, role = without_region(values.get("Company") or ""), values.get("Role") or ""
         llm = self.resume.llm(self.deps.config()) if self.resume is not None else None
         qs = (interview.questions(llm, company=company, role=role, jd=jd,
@@ -3072,7 +3082,8 @@ class Desk:
             jd, _kind = description(self.repo.read_body(pid))
             if jd:
                 found = self.ranker().keywords(jd)
-                jobs.append((list(found.have), list(found.missing)))
+                ref = self.reference()  # F26-09: "GCP", "Go", one entry for go and golang
+                jobs.append((tool_names(found.have, ref), tool_names(found.missing)))
         config = self.deps.config()
         profile = " ".join(str(config.get(k) or "") for k in keywords_report.PROFILE_KEYS)
         same = keywords_report.aliases(self.reference().term_map)

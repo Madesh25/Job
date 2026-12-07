@@ -22,6 +22,7 @@ from typing import Any
 
 from jobengine.apply import facts as facts_mod
 from jobengine.apply.phrase import as_phrase
+from jobengine.reference import TOOL_NAMES, canon_term
 
 log = logging.getLogger("jobengine.apply")
 
@@ -134,7 +135,10 @@ def their_words(detail: str) -> str:
         detail = re.sub(rf"\b{word}\b", new, detail)
     # Phase 23 3-04 (8 Nov): "hearing about Secure the cloud-native platforms": a detail
     # starts mid-sentence, so its first word is lowercase (not an acronym like "AWS").
-    if len(detail) > 1 and detail[0].isupper() and detail[1].islower():
+    first = detail.split(" ", 1)[0].strip(",.;:")
+    # F26-09 (F-04): "kubernetes Operators": a tool's name keeps its capital letter.
+    if (len(detail) > 1 and detail[0].isupper() and detail[1].islower()
+            and canon_term(first) not in TOOL_NAMES):
         detail = detail[0].lower() + detail[1:]
     return detail.rstrip(".")
 

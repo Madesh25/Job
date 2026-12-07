@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.sweep.normalize import canon, canon_company
@@ -70,6 +71,61 @@ SYNONYMS = {
     "k8s": "kubernetes",
     "golang": "go",
 }
+# F26-09 (7 Dec, Full test 1 D-10, F-03, F-04): tools came out in lower case ("gcp",
+# "python", "aws", "kubernetes Operators"): the canonical keys were shown as they are. The
+# spelling to show for a canonical key; Go and Golang are one.
+TOOL_NAMES = {
+    "aws": "AWS", "gcp": "GCP", "azure": "Azure", "python": "Python", "bash": "Bash",
+    "linux": "Linux", "kubernetes": "Kubernetes", "docker": "Docker", "helm": "Helm",
+    "terraform": "Terraform", "ansible": "Ansible", "go": "Go", "golang": "Go",
+    "argo cd": "Argo CD", "argocd": "Argo CD", "prometheus": "Prometheus",
+    "grafana": "Grafana", "gitlab ci": "GitLab CI", "gitlab": "GitLab",
+    "github actions": "GitHub Actions", "github": "GitHub", "jenkins": "Jenkins",
+    "azure devops": "Azure DevOps", "powershell": "PowerShell",
+    "cloudformation": "CloudFormation", "java": "Java", "kafka": "Kafka",
+    "mongodb": "MongoDB", "postgresql": "PostgreSQL", "mysql": "MySQL", "redis": "Redis",
+    "elasticsearch": "Elasticsearch", "datadog": "Datadog", "splunk": "Splunk",
+    "dynatrace": "Dynatrace", "new relic": "New Relic", "istio": "Istio",
+    "openshift": "OpenShift", "vmware": "VMware", "javascript": "JavaScript",
+    "typescript": "TypeScript", "node js": "Node.js", "nodejs": "Node.js", "c#": "C#",
+    "dotnet": ".NET", "net core": ".NET Core", "sql server": "SQL Server", "sql": "SQL",
+    "snowflake": "Snowflake", "databricks": "Databricks", "spark": "Spark",
+    "airflow": "Airflow", "rust": "Rust", "perl": "Perl", "pulumi": "Pulumi",
+    "nomad": "Nomad", "consul": "Consul", "vault": "Vault", "bicep": "Bicep",
+    "arm templates": "ARM templates", "azure cli": "Azure CLI", "servicenow": "ServiceNow",
+    "selinux": "SELinux", "sap": "SAP", "salesforce": "Salesforce", "oracle": "Oracle",
+    "power bi": "Power BI", "ruby": "Ruby", "php": "PHP", "react": "React",
+    "angular": "Angular", "django": "Django", "flask": "Flask", "fastapi": "FastAPI",
+    "spring boot": "Spring Boot", "maven": "Maven", "gradle": "Gradle", "scala": "Scala",
+    "kotlin": "Kotlin", "c++": "C++", "rabbitmq": "RabbitMQ", "puppet": "Puppet",
+    "chef": "Chef", "saltstack": "SaltStack", "teamcity": "TeamCity",
+    "openstack": "OpenStack", "cassandra": "Cassandra", "hadoop": "Hadoop",
+    "active directory": "Active Directory", "windows server": "Windows Server",
+    "macos": "macOS", "hyper v": "Hyper-V", "vsphere": "vSphere", "eks": "EKS",
+    "aks": "AKS", "gke": "GKE", "ec2": "EC2", "s3": "S3", "iam": "IAM", "ci cd": "CI/CD",
+    "sre": "SRE", "jira": "Jira", "confluence": "Confluence", "git": "Git", "yaml": "YAML",
+    "operators": "Operators",
+}
+
+
+def tool_name(term: str, ref: Any = None) -> str:
+    """The name to show for a tool: the spelling above, else your Skills Inventory's own
+    spelling of the same term, else the term as it came."""
+    key = canon_term(term)
+    if key in TOOL_NAMES:
+        return TOOL_NAMES[key]
+    backing = ref.lookup(term) if ref is not None else None
+    if backing is not None and backing.kind == "skill" and backing.name and (
+            canon_term(backing.name) in term_keys(term)):
+        return backing.name
+    return term
+
+
+def tool_names(terms: Iterable[str], ref: Any = None) -> list[str]:
+    """tool_name() of each, each name once ("go" and "golang" are one Go)."""
+    return list(dict.fromkeys(tool_name(t, ref) for t in terms))
+
+
 # A requirement made only of these words names no tool ("build tooling", "artifact
 # repositories", "DevOps tooling", "CI/CD pipelines") and never fails the tech check.
 GENERAL_WORDS = frozenset("""
