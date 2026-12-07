@@ -281,7 +281,7 @@ def create_app(
             return JSONResponse({"ok": True, "ignored": "not an update"})
         if recent.seen(update_id):
             return JSONResponse({"ok": True, "duplicate": True})
-        if tb.end_now(client, s, update):  # /end must not wait behind the run it stops
+        if tb.end_now(client, s, update, desk):  # /end must not wait behind what it stops
             return JSONResponse({"ok": True})
         if tb.fetch_busy_now(client, s, update, fetch):  # P30: a second /fetch, at once
             return JSONResponse({"ok": True})

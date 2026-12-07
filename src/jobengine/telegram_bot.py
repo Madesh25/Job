@@ -733,14 +733,29 @@ def answer_tap_now(client: TelegramClient, s: Settings, update: dict[str, Any]) 
         log.warning("answerCallbackQuery failed: %s", exc)
 
 
-def end_now(client: TelegramClient, s: Settings, update: dict[str, Any]) -> bool:
+def end_reply(desk: Desk | None = None) -> str:
+    """/end: stop the running command, and close an open /jd paste (F27-04)."""
+    text = end_text()
+    closed = None
+    if desk is not None:
+        try:
+            closed = desk.close_paste()
+        except Exception as exc:  # /end always answers
+            log.warning("could not close the /jd paste: %s", exc)
+    if closed is None:
+        return text
+    return closed if text == "Nothing is running." else f"{text}\n{closed}"
+
+
+def end_now(client: TelegramClient, s: Settings, update: dict[str, Any],
+            desk: Desk | None = None) -> bool:
     """The webhook answers /end at once, before the worker queue (where it would wait behind
     the very run it should stop). True when the update was /end from the configured chat."""
     message = update.get("message") or {}
     chat = str((message.get("chat") or {}).get("id", ""))
     if chat != str(s.telegram_chat_id) or parse_command(message.get("text") or "") != "end":
         return False
-    client.send_message(chat, telegram_text(end_text(), s))
+    client.send_message(chat, telegram_text(end_reply(desk), s))
     return True
 
 
@@ -823,7 +838,7 @@ def poll_once(
                 raise Restart(offset)
             continue  # a /restart from before this start: already done
         if now == "end" and dispatch is not None:
-            client.send_message(chat, telegram_text(end_text(), s))
+            client.send_message(chat, telegram_text(end_reply(desk), s))
             continue
         if command and mine:
             log.info("not running /%s sent before the bot started", command)
@@ -929,6 +944,9 @@ def _handle_one(client: TelegramClient, s: Settings, update: dict[str, Any],
     text = message.get("text") or ""
     if parse_command(text) == "gmailtoken" or gmail_renew.looks_like_answer(text):
         gmail_token_message(client, s, message, desk)
+        return
+    if desk is not None and parse_command(text) == "end":  # F27-04: closes a /jd paste too
+        client.send_message(chat, telegram_text(end_reply(desk), s))
         return
     if desk is not None and parse_command(text) == "autopilot":
         if text.split()[1:2] in (["when"], ["schedule"]):
