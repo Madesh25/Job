@@ -318,19 +318,12 @@ def unowned_gaps(gaps: list[str], reference: Reference) -> list[str]:
     """F26-09 (7 Dec, Full test 1 B-08): the resume said "Not in your skills: Golang (modern
     programming language requirement; candidate has Python and Bash)" while your Skills
     Inventory has Go (/keywords: "you have it"): the AI's comment in brackets kept the look-up
-    from finding it. Each gap is looked up by its skill name (Golang is Go), kept without the
-    AI's comment, and left out when you have it."""
-    from jobengine.screen.models import _no_comment, clean_gap
+    from finding it. Each gap is looked up by its skill name (Golang is Go) and left out when
+    you have it. F26-10: only skill names are shown, the AI's comment gone, and a line that
+    names no skill ("Experience working with systems in production") is not a gap."""
+    from jobengine.screen.models import clean_gaps
 
-    out: list[str] = []
-    for gap in gaps:
-        name = clean_gap(gap)
-        if name is not None and reference.lookup(name):
-            continue
-        shown = name or " ".join(_no_comment(gap).split())
-        if shown and shown.casefold() not in (o.casefold() for o in out):
-            out.append(shown)
-    return out
+    return [skill for skill in clean_gaps(gaps) if not reference.lookup(skill)]
 
 
 def merge_gaps(existing: str | None, new: list[str]) -> str:
