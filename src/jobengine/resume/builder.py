@@ -314,6 +314,25 @@ def owned_removed(existing: str | None, reference: Any, forced: list[str]) -> st
                       or not reference.lookup(g)])
 
 
+def unowned_gaps(gaps: list[str], reference: Reference) -> list[str]:
+    """F26-09 (7 Dec, Full test 1 B-08): the resume said "Not in your skills: Golang (modern
+    programming language requirement; candidate has Python and Bash)" while your Skills
+    Inventory has Go (/keywords: "you have it"): the AI's comment in brackets kept the look-up
+    from finding it. Each gap is looked up by its skill name (Golang is Go), kept without the
+    AI's comment, and left out when you have it."""
+    from jobengine.screen.models import _no_comment, clean_gap
+
+    out: list[str] = []
+    for gap in gaps:
+        name = clean_gap(gap)
+        if name is not None and reference.lookup(name):
+            continue
+        shown = name or " ".join(_no_comment(gap).split())
+        if shown and shown.casefold() not in (o.casefold() for o in out):
+            out.append(shown)
+    return out
+
+
 def merge_gaps(existing: str | None, new: list[str]) -> str:
     """The job's Gaps text with the resume's reported gaps added once (case-insensitive)."""
     from jobengine.screen.models import join_gaps, split_gaps
@@ -520,7 +539,7 @@ def preview_existing(deps: ResumeDeps, job_id: str) -> BuildOutcome | None:
     html, pdf, fill = _render_checked(deps, ctx, plan)
     # A skill in your Skills Inventory is never a gap (Phase 19 A-02: CloudFormation and
     # Datadog were "added" and "not in your skills" in the same preview).
-    plan.gaps_reported = [g for g in plan.gaps_reported if not ctx.reference.lookup(g)]
+    plan.gaps_reported = unowned_gaps(plan.gaps_reported, ctx.reference)
     changes = gate.summarise(ctx.master, plan)
     revision = int(row.get("Revision") or 1)
     name = (row.get("Resume name") or "").rsplit(" r", 1)[0]
@@ -659,7 +678,7 @@ def build_resume(
 
     # A skill in your Skills Inventory is never a gap (Phase 19 A-02: CloudFormation and
     # Datadog were "added" and "not in your skills" in the same preview).
-    plan.gaps_reported = [g for g in plan.gaps_reported if not ctx.reference.lookup(g)]
+    plan.gaps_reported = unowned_gaps(plan.gaps_reported, ctx.reference)
     changes = gate.summarise(ctx.master, plan)
     if left_out:
         changes.lines.append("Left out (broke a rule): " + "; ".join(left_out))
