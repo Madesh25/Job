@@ -214,8 +214,20 @@ def split_gaps(text: str | None) -> list[str]:
     """The gaps in a Gaps cell. Since 5 Oct they are separated by ";" because one gap can hold
     commas ("monitoring, logging, and observability"); older cells use ",". Each gap once."""
     raw = str(text or "")
-    parts = raw.split(";") if ";" in raw else raw.split(",")
+    parts = _outside_brackets(raw, ";" if ";" in raw else ",")
     return join_list([p.strip() for p in parts if p.strip()])
+
+
+def _outside_brackets(text: str, sep: str) -> list[str]:
+    """F26-10: `text` split at `sep`, not inside brackets: "MongoDB (document database; not in
+    the resume)" is one gap, the AI's comment kept whole so it can go."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")" and depth > 0)
+        if ch == sep and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    return [*parts, text[start:]]
 
 
 # F25-03 (3 Dec, DEV bot): screening sometimes writes a requirement as the job phrased it:
@@ -261,6 +273,14 @@ _DUTY = re.compile(r"^(?:responsible|accountable|responsibility)\s+for\b|^(?:ens
                    r"ensuring)\b", re.I)
 _FIELD_END = frozenset({"tools", "solutions", "technologies", "practices", "concepts",
                         "principles", "processes", "systems", "platforms", "frameworks"})
+# F26-10 (7 Dec, Full test 1 B-08, F-03): what every engineering job asks for, naming no tool:
+# /prep's Gaps listed "systems in production", "command line" and "modern programming language".
+_GENERIC = re.compile(
+    r"^(?:(?:a|an|any|another|other|one|at least one|modern|general[- ]purpose|high[- ]level|"
+    r"object[- ]oriented)\s+)*(?:programming|scripting|coding|software)\s+languages?$"
+    r"|^(?:the\s+)?command[- ]line(?:\s+tools?|\s+interfaces?)?$"
+    r"|^(?:working\s+with\s+)?(?:systems|services|software|applications)\s+in\s+production$"
+    r"|^production\s+(?:systems|environments?|workloads|services)$", re.I)
 _ACRONYM_HEAD = re.compile(r"^(.+?\([A-Z][A-Za-z0-9&/-]{1,9}\))\s+(.+)$")
 
 
@@ -277,9 +297,10 @@ def _skill_piece(piece: str) -> str:
 
 
 def _not_a_skill(piece: str) -> bool:
-    """A filler ("similar"), a duty ("responsible for monitoring") or a field in plain words
-    ("cloud compliance/auditing/monitoring tools")."""
-    if piece.casefold() in _FILLERS or _DUTY.match(piece):
+    """A filler ("similar"), a duty ("responsible for monitoring"), a line every job asks for
+    ("command line", F26-10) or a field in plain words ("cloud compliance/auditing/monitoring
+    tools")."""
+    if piece.casefold() in _FILLERS or _DUTY.match(piece) or _GENERIC.match(piece):
         return True
     words = piece.split()
     return (len(words) > 1 and not re.search(r"[A-Z0-9]", piece)

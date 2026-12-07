@@ -18,7 +18,7 @@ from jobengine.screen.tiering import matrix_item
     ("Experience supporting compliance and audit", ["compliance and audit"]),
     ("Golang (modern programming language requirement; candidate has Python and Bash)",
      ["Golang"]),
-    ("Strong command line experience", ["command line"]),
+    ("Strong command line experience", []),  # F26-10: every job asks for it, no tool named
     ("Strong stakeholder management and communication skills", []),
     ("Strong analytical and critical thinking skills", []),
     ("Experience with Azure security solutions such as Microsoft Sentinel, Microsoft Defender, "
