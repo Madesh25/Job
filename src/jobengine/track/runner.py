@@ -120,6 +120,19 @@ class DailyReport:
     def ok(self) -> bool:
         return not self.errors and all(v is None for v in self.tokens.values())
 
+    @property
+    def mail_read(self) -> bool:
+        """The mail is read with the sender's token: when it fails, no step reads Gmail."""
+        return self.tokens.get("sender") is None
+
+    def not_read_line(self) -> str:
+        """F26-11 (7 Dec, Full test 1 F-01): /today said "Nothing new since the last check."
+        though both tokens had failed and no mail was read. The marker does not move on a
+        failed run, so the next check still reads from the last good one."""
+        shown = self.last_check or self.since
+        return (f"Mail not checked: the Gmail token failed (see above, /gmailtoken). Nothing "
+                f"is lost: the next check reads from {shown:%d %b %H:%M}.")
+
     def text(self) -> str:
         lines = self.token_lines()
         # 8 Nov (Q-24): the heading names the last check, not the search start one day
@@ -127,6 +140,8 @@ class DailyReport:
         shown = self.last_check or self.since
         lines.append(f"Daily check {self.day.isoformat()} (since "
                      f"{shown.strftime('%Y-%m-%d %H:%M')})")
+        if not self.mail_read:
+            lines.append(self.not_read_line())
         if self.sent:
             lines.append(f"Sent: {len(self.sent)} mails detected ({', '.join(self.sent)})")
         if self.deleted_drafts:
@@ -178,7 +193,9 @@ class DailyReport:
                   (len(self.followups) + len(self.followups_queued), "follow-ups"),
                   (len(self.ghosted_contacts) + len(self.ghosted_jobs), "ghosted")]
         found = [f"{n} {what}" for n, what in counts if n]
-        if found or not self.followups_dry:
+        if not self.mail_read:
+            lines.append(self.not_read_line())
+        elif found or not self.followups_dry:
             lines.append(" · ".join(found) if found else "Nothing new since the last check.")
         if self.followups_dry:
             # LOG-13 (24 Nov): "Nothing new since the last check." while the page listed
