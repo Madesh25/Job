@@ -4788,11 +4788,38 @@ class Desk:
             return self._rebuild_answer(message) or self.starter_text(message)
         if self.captures.expired(capture, self.now()):
             return [self._discarded(capture)]
+        if self._rebuild_asked_after(capture.started()):
+            # F27-04 (7 Dec, Full test 2 D-10): a Rebuild tapped after /jd started; its answer
+            # went into the paste ("Got it (35 characters so far)"). The newest question wins.
+            answer = self._rebuild_answer(message)
+            if answer is not None:
+                return answer
         capture = self.captures.add(capture, message)
         if capture.page_id is None and self._create_row(capture) is None:
             return [Reply("Still need the company and role as two lines:\n"
                           "Company: <name>\nRole: <title>")]
         return [Reply(f"Got it ({capture.chars} characters so far). Send /done when finished.")]
+
+    def _rebuild_asked_after(self, when: datetime) -> bool:
+        ask = self.state.get(REBUILD_KEY) or {}
+        try:
+            asked = datetime.fromisoformat(str(ask.get("at")))
+        except ValueError:
+            return False
+        if (asked.tzinfo is None) != (when.tzinfo is None):
+            asked, when = asked.replace(tzinfo=None), when.replace(tzinfo=None)
+        return bool(ask.get("log")) and asked > when
+
+    def close_paste(self) -> str | None:
+        """F27-04: /end closes an open /jd paste (it said "Nothing is running" and the paste
+        kept taking your messages). None when no paste was open."""
+        capture = self.captures.get()
+        if capture is None:
+            return None
+        self.captures.clear()
+        what = (f"the {capture.chars} characters pasted were not saved" if capture.chars
+                else "nothing was pasted")
+        return f"Closed the /jd paste ({what}). /jd <link> starts again."
 
     def _rebuild_answer(self, message: str) -> list[Reply] | None:
         """The message right after a Rebuild tap is the correction for that resume."""
@@ -4820,8 +4847,10 @@ class Desk:
             return [Reply("Send the company and role first, as two lines:\n"
                           "Company: <name>\nRole: <title>")]
         text = capture.text()
-        if not text:
-            return [Reply("No description collected yet. Paste it, then send /done.")]
+        if not text:  # F27-04: the paste stayed open and took the next message
+            self.captures.clear()
+            return [Reply("No description was pasted, so the /jd paste is closed. /jd <link> "
+                          "starts again.")]
         if len(text) < MIN_PASTE_CHARS:  # 10 Nov: "manychat.com" was saved as a description
             return [Reply(f"Only {len(text)} characters collected: that is not a job "
                           "description. Paste the whole text (or send the saved page), then "

@@ -333,9 +333,35 @@ def merge_gaps(existing: str | None, new: list[str]) -> str:
     return join_gaps([*split_gaps(existing), *new])
 
 
+def order_changes(previous: Plan | None, plan: Plan) -> list[str]:
+    """F27-04 (7 Dec, Full test 2 D-10): "put Kubernetes first in the skills" gave version 2
+    with "Skills: no changes": a new order is no change against the master. What moved since
+    the last version, in a few words ("Kubernetes first in Containers")."""
+    if previous is None:
+        return []
+    out: list[str] = []
+    for table, old_rows in ((plan.skills_main, previous.skills_main),
+                            (plan.skills_also, previous.skills_also)):
+        labels = [r.label.casefold() for r in table]
+        old_labels = [r.label.casefold() for r in old_rows]
+        if labels and old_labels and labels != old_labels and set(labels) == set(old_labels):
+            out.append(f"{table[0].label} row first")
+        before = {r.label.casefold(): r for r in old_rows}
+        for row in table:
+            old = before.get(row.label.casefold())
+            if old is None or not row.items or list(row.items) == list(old.items):
+                continue
+            if row.items[0] != (old.items[0] if old.items else None):
+                out.append(f"{row.items[0]} first in {row.label}")
+            elif set(row.items) == set(old.items):
+                out.append(f"{row.label} reordered")
+    return out
+
+
 def caption(
     revision: int, values: dict[str, Any], fill: float, changes: gate.Changes, plan: Plan,
     log_id: str | None, fill_min: float = 88, fill_max: float = 96, usage: str | None = None,
+    since: list[str] | None = None,
 ) -> str:
     """The preview caption in plain sections (Telegram allows 1024 characters). `usage` is
     the "AI used: ..." line of the build."""
@@ -343,7 +369,10 @@ def caption(
         f"Resume for {values.get('Company')}, {values.get('Role')} (version {revision})",
         f"One page, {fill:.1f}% full (the target is {fill_min:g} to {fill_max:g}%)",
     ]
-    skills = _skill_lines(changes.skills) or ["- no changes"]
+    skills = _skill_lines(changes.skills)
+    if since:  # F27-04: what your correction moved since the last version
+        skills.append(f"- Since version {revision - 1}: {'; '.join(since)}")
+    skills = skills or ["- no changes"]
     words = ("no words added" if not changes.words else
              f"{changes.words} word{'s' if changes.words != 1 else ''} added in "
              f"{changes.bullets} bullet{'s' if changes.bullets != 1 else ''}")
@@ -715,7 +744,8 @@ def build_resume(
         revision=revision, log_id=log_id, pdf=pdf, filename=name, plan=plan, fill=fill,
         changes=changes.lines,
         caption=caption(revision, values, fill, changes, plan, log_id, ctx.fill_min,
-                        ctx.fill_max, usage=_usage_line(llm)),
+                        ctx.fill_max, usage=_usage_line(llm),
+                        since=order_changes(previous, plan) if correction else None),
         model=_model_of(llm),
     )
 
