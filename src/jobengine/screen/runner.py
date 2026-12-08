@@ -826,7 +826,11 @@ def work_counts(repo: JobsRepo, state: Any = None) -> WorkCounts:
 
 
 WAITING_SCOPE = {"today": "found today", "week": "found this week", "all": "all days"}
-WAITING_STATUSES = (None, "", "New")  # Expired, Declined ... no longer wait for /jd
+# Expired, Declined ... no longer wait for /jd. F27-08 (7 Dec, Full test 2 retest): /add on a
+# job with only a snippet sets Status Approved while it stays Unscreened; /screen offered
+# those 4 jobs at every run ("4 (over the limit)", then "0 screened") because /jd counted only
+# New rows. An Approved or Screened row without a description waits for /jd too.
+WAITING_STATUSES = (None, "", "New", "Approved", "Screened")
 
 
 def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
