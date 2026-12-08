@@ -126,7 +126,9 @@ def test_contacts_live_never_opens_other_paid_calls():
 
 
 def test_resolve_model():
-    assert resolve_model("claude-opus-4-1", dev()) == "claude-haiku-4-5"
+    assert resolve_model("claude-opus-4-1", dev(force_model="claude-haiku-4-5")) == \
+        "claude-haiku-4-5"
+    assert resolve_model("claude-opus-4-1", dev()) == "claude-opus-4-1"  # AI-MIX-01: no force
     assert resolve_model("claude-opus-4-1", prod()) == "claude-opus-4-1"
 
 

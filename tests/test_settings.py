@@ -67,8 +67,10 @@ def test_missing_secrets_are_none_and_present_ones_are_read():
     assert s.gmail_sender_token_json is None
 
 
-def test_dev_forces_haiku_and_local_gemini():
-    for env, model in (("local", "gemini-3.5-flash-lite"), ("dev", "claude-haiku-4-5")):
+def test_dev_runs_the_mix_and_local_forces_gemini():
+    # AI-MIX-01 (8 Dec): DEV no longer forces Haiku; config/dev.yaml llm.stage_models picks
+    # each stage's model (tests/test_dev_ai_mix.py).
+    for env, model in (("local", "gemini-3.5-flash-lite"), ("dev", None)):
         s = load_settings(env, {})
         assert s.force_model == model  # local: Gemini on Vertex AI since 28 Oct
         assert s.gmail_sender == "madeshwaranm02@gmail.com"

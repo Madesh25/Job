@@ -21,7 +21,22 @@ notion:
 gmail:
   sender: "madeshwaranm02@gmail.com"
 llm:
-  force_model: "claude-haiku-4-5"
+  # AI-MIX-01 (8 Dec): DEV runs the AI mix (plan C, docs/ai-models.md) from here, not from the
+  # Notion Config model rows, which prod shares. DeepSeek for most work, Gemini for the web
+  # searches, Claude Haiku as the backup when a call fails (and for Rebuild with Claude).
+  force_model: null
+  stage_models:
+    score: "deepseek-v4-flash"
+    email: "deepseek-v4-flash"
+    reply: "deepseek-v4-flash"
+    tailor: "deepseek-v4-flash"
+    resume: "deepseek-v4-flash"
+    cover: "deepseek-v4-flash"
+    prep: "deepseek-v4-flash"
+    apply: "deepseek-v4-flash"
+    strategy: "gemini-3.5-flash-lite"
+    people: "gemini-3.5-flash-lite"
+    fetch: "gemini-3.5-flash-lite"
 sweep:
   # 2 Nov: old DEV job pages get their descriptions tidied during /fetch, 150 a /fetch so
   # the ~700 old pages are done in about 5 runs (a few minutes each run).

@@ -407,23 +407,28 @@ def _check_stage(stage: str) -> None:
         raise LLMError(f"unknown LLM stage {stage!r}; allowed: {', '.join(STAGES)}")
 
 
-def model_setting(stage: str, config: ConfigStore) -> str:
-    """The Config value for a stage: model.<stage>, else its parent's, else haiku."""
+def model_setting(stage: str, config: ConfigStore, s: Settings | None = None) -> str:
+    """The value for a stage: DEV's llm.stage_models (AI-MIX-01) when it names the stage or
+    its parent, else the Config model.<stage>, else its parent's, else haiku."""
     parent = STAGE_PARENT.get(stage)
-    raw = config.get(f"model.{stage}") or (config.get(f"model.{parent}") if parent else None)
+    mix = (s.stage_models if s is not None else None) or {}
+    raw = mix.get(stage) or (mix.get(parent) if parent else None)
+    if not raw:
+        raw = config.get(f"model.{stage}") or (config.get(f"model.{parent}") if parent
+                                                else None)
     return str(raw or DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
 
 def model_for(stage: str, config: ConfigStore, s: Settings) -> str:
-    """Config model.<stage> (first word only, e.g. "claude-sonnet-5 + web search"),
-    then safety.resolve_model, which applies llm.force_model outside prod."""
-    return resolve_model(model_setting(stage, config).split()[0], s)
+    """The stage's model (first word only, e.g. "claude-sonnet-5 + web search"), then
+    safety.resolve_model, which applies llm.force_model outside prod."""
+    return resolve_model(model_setting(stage, config, s).split()[0], s)
 
 
-def thinking_for(stage: str, config: ConfigStore) -> str | None:
-    """Gemini's thinking level from the Config value, e.g. "gemini-3.8-flash thinking:low";
-    None keeps the model's own default."""
-    for word in model_setting(stage, config).split()[1:]:
+def thinking_for(stage: str, config: ConfigStore, s: Settings | None = None) -> str | None:
+    """Gemini's thinking level from the value, e.g. "gemini-3.8-flash thinking:low"; None
+    keeps the model's own default."""
+    for word in model_setting(stage, config, s).split()[1:]:
         name, _, value = word.partition(":")
         if name.lower() == "thinking" and value:
             return value.lower()
@@ -985,6 +990,31 @@ def gemini_key_problem(s: Settings, post: Callable[..., Any] | None = None) -> s
     return None
 
 
+DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
+
+
+def deepseek_key_problem(s: Settings, get: Callable[..., Any] | None = None) -> str | None:
+    """/health (AI-MIX-01): None when DeepSeek accepts the key and the account has a balance,
+    else why not. The balance call is free (no tokens)."""
+    from jobengine import http
+
+    if not s.deepseek_api_key:
+        return "no key (DEEPSEEK_API_KEY): Haiku answers instead"
+    try:
+        data = (get or http.get_json)(
+            DEEPSEEK_BALANCE_URL, s=s,
+            headers={"Authorization": f"Bearer {s.deepseek_api_key}"})
+    except http.HttpError as exc:
+        if exc.status in (401, 403):
+            return f"refused by DeepSeek ({exc.status}): check the deepseek-api-key secret"
+        return f"not checked ({exc.status or type(exc).__name__})"
+    except Exception as exc:  # /health never fails over this check
+        return f"not checked ({type(exc).__name__})"
+    if isinstance(data, dict) and data.get("is_available") is False:
+        return "no balance: every DeepSeek call falls back to Haiku (top up at DeepSeek)"
+    return None
+
+
 class DeepSeekLLM:
     """DeepSeek's chat API (OpenAI style, JSON mode) through jobengine.http. Only the stages
     in DEEPSEEK_STAGES (all but the web searches) may call it."""
@@ -1134,7 +1164,7 @@ class ModelRouter:
                     client: Any = self.gemini() if is_gemini(current) else self.deepseek()
                     return client.complete_json(stage, system, user, model=current,
                                                 max_tokens=max_tokens,
-                                                thinking=thinking_for(stage, self.config))
+                                                thinking=thinking_for(stage, self.config, self.s))
                 except LLMError as exc:
                     if i + 1 < len(tries):  # the balancer's Gemini failed: DeepSeek again
                         log.warning("%s %s failed, %s answers instead: %s", current, stage,
@@ -1166,7 +1196,7 @@ class ModelRouter:
             try:
                 return self.gemini().complete_json_with_search(
                     stage, system, user, model=model, max_tokens=max_tokens,
-                    thinking=thinking_for(stage, self.config), titles=titles)
+                    thinking=thinking_for(stage, self.config, self.s), titles=titles)
             except LLMError as exc:
                 if not fallback:
                     raise

@@ -40,7 +40,7 @@ locals {
     "tomba-api-secret"     = ["prod"]
     "lusha-api-key"        = ["prod"]
     "gemini-api-key"       = ["prod"]
-    "deepseek-api-key"     = ["prod"]
+    "deepseek-api-key"     = ["dev", "prod"]
     "vertex-api-key"       = ["dev", "prod"]
     "apollo-api-key-2"     = ["prod"]
     "hunter-api-key-2"     = ["prod"]

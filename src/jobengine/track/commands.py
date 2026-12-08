@@ -166,7 +166,8 @@ def gemini_line(s: Settings, check: Any) -> str:
         problem = check()
     except Exception as exc:  # report, never raise
         problem = f"not checked ({type(exc).__name__})"
-    model = s.force_model if s.force_model and s.force_model.startswith("gemini-") else ""
+    model = s.force_model if s.force_model and s.force_model.startswith("gemini-") else \
+        next((m for m in s.stage_models.values() if m.startswith("gemini-")), "")  # AI-MIX-01
     head = ", ".join(x for x in (model, where) if x)
     return f"{head}: {'OK' if problem is None else problem}" if head else (
         "OK" if problem is None else problem)
@@ -203,9 +204,16 @@ def health_checks(deps: TrackDeps) -> list[tuple[str, bool | None]]:
         credit = credit_problem(deps.state)  # P21: the model list is free, billing is not
         if credit:
             lines.append((f"Anthropic credit: {credit}", False))
-    if (s.force_model or "").startswith("gemini-") or s.vertex_api_key:
+    if ((s.force_model or "").startswith("gemini-") or s.vertex_api_key
+            or any(m.startswith("gemini-") for m in s.stage_models.values())):
         google = gemini_line(s, deps.gemini_check)
         lines.append((f"Google AI: {google}", google.endswith("OK")))
+    if s.deepseek_api_key or any(m.startswith("deepseek-") for m in s.stage_models.values()):
+        try:
+            problem = deps.deepseek_check()
+        except Exception as exc:  # report, never raise
+            problem = f"not checked ({type(exc).__name__})"
+        lines.append((f"DeepSeek: {'OK' if problem is None else problem}", problem is None))
     lines.append((last_check_line(deps.state), None))
     lines.append((f"Last sweep: {(deps.state.get(SWEEP_SUMMARY) or {}).get('at') or 'never'}",
                   None))

@@ -84,6 +84,8 @@ class TrackDeps:
     key_check: Callable[[], str | None] = lambda: None
     # /health: None when Google answers a Gemini call, else why not (llm.gemini_key_problem).
     gemini_check: Callable[[], str | None] = lambda: None
+    # /health: None when DeepSeek accepts the key with a balance (llm.deepseek_key_problem).
+    deepseek_check: Callable[[], str | None] = lambda: None
 
 
 @dataclass
@@ -981,7 +983,12 @@ def fake_deps(s: Settings, write: bool = True, jobs: JobsRepo | None = None,
 
 def real_deps(s: Settings, state: BotState, write: bool = True) -> TrackDeps:
     from jobengine.gmail_client import GmailClient, refresh_error
-    from jobengine.llm import anthropic_key_problem, gemini_key_problem, make_llm
+    from jobengine.llm import (
+        anthropic_key_problem,
+        deepseek_key_problem,
+        gemini_key_problem,
+        make_llm,
+    )
     from jobengine.mail.templates import load_templates
     from jobengine.notion_repo import NotionClient, contacts_repo_for, jobs_repo_for
     from jobengine.safety import llm_allowed
@@ -1012,4 +1019,5 @@ def real_deps(s: Settings, state: BotState, write: bool = True) -> TrackDeps:
         token_check=token_check, write=write,
         key_check=lambda: anthropic_key_problem(s),
         gemini_check=lambda: gemini_key_problem(s),
+        deepseek_check=lambda: deepseek_key_problem(s),
     )

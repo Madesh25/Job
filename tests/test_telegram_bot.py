@@ -76,7 +76,7 @@ def test_status_reply_shows_env_and_safety():
     _, text = tb.handle_update(update(1, "/status"), settings("dev"))
     assert text.startswith("[DEV] Job Engine | env=dev | dry_run=true")
     assert "sender=m02" in text
-    assert "model=claude-haiku-4-5" in text
+    assert "model=DEV mix (config/dev.yaml)" in text  # AI-MIX-01
 
 
 def test_prod_replies_have_no_prefix():

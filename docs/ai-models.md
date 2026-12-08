@@ -66,9 +66,17 @@ Google retired the 2.5 models in October 2026: use the names above.
   JSON twice) is sent again to Haiku. The cost line then says "N calls failed,
   claude-haiku-4-5 answered". An outage never stops the bot. The cost line also names the
   non-Claude model used ("with gemini-3.5-flash-lite").
-- Local and dev use `llm.force_model` for every AI job, whatever the Config says: dev uses
-  Haiku; the PC uses `gemini-3.5-flash-lite` on Vertex AI since 28 Oct (see below). A failed
-  Gemini call and "Rebuild with Claude" use Haiku there.
+- Local uses `llm.force_model` for every AI job, whatever the Config says: the PC uses
+  `gemini-3.5-flash-lite` on Vertex AI since 28 Oct (see below). A failed Gemini call and
+  "Rebuild with Claude" use Haiku there.
+- DEV runs the AI mix since 8 Dec (AI-MIX-01) from `llm.stage_models` in `config/dev.yaml`,
+  not from the Notion Config `model.*` rows, which prod shares: `deepseek-v4-flash` for
+  screening, mail, replies, resumes, cover letters, /prep and form answers,
+  `gemini-3.5-flash-lite` for strategy, people and /fetch searches, and the Config row for
+  any stage the map leaves out. The quick check (`model.check`) stays on Claude. A failed
+  DeepSeek or Gemini call is answered by Haiku, as in prod. /status says "DEV mix" and
+  /health has a DeepSeek line (the key and the balance; the balance call is free). Prod
+  refuses to start with `llm.stage_models` set.
 - The half-price batch exists only on Claude. When `model.score` is Gemini or DeepSeek,
   `/screen batch` and /autopilot screen at once instead; both cost less at full price than
   the Haiku batch.
