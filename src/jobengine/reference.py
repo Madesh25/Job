@@ -55,6 +55,12 @@ CATEGORY_TERMS = {
                    "monitoring and alerting"),
     "Containers": ("containers", "containerization", "container orchestration"),
     "Version control": ("version control", "version control systems"),
+    # AI-MIX-05 (8 Dec): DeepSeek wrote MongoDB's "major public cloud providers (AWS, Google
+    # Cloud, Azure)" as one term, a gap although AWS is yours.
+    "Cloud": ("public cloud", "public clouds", "public cloud provider",
+              "public cloud providers", "major public cloud providers", "cloud provider",
+              "cloud providers", "major cloud providers", "cloud platform", "cloud platforms",
+              "public cloud platforms", "cloud computing", "hyperscalers", "hyperscaler"),
 }
 CATEGORY_OF = {term: category for category, terms in CATEGORY_TERMS.items() for term in terms}
 

@@ -399,7 +399,8 @@ class _Run:
         if isinstance(prepared, ScreenResult):
             return prepared
         ext, dropped = extract(self.llm, title=row.role, company=row.company,
-                               country=row.country or "", jd=prepared.jd, key=row.page_id)
+                               country=row.country or "", jd=prepared.jd, key=row.page_id,
+                               full=prepared.kind == "full")
         return self.finish(row, prepared, ext, dropped, status_from)
 
     def prepare(self, row: JobRow, status_from: tuple[str, ...]) -> ScreenResult | Prepared:
