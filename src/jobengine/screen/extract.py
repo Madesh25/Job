@@ -145,6 +145,40 @@ def _sponsorship(item: Quoted, dropped: list[str]) -> Quoted:
     return item
 
 
+# AI-MIX-07 (8 Dec, retest 2): a requirement's text is its quote, at most 12 words, and
+# MongoDB's came out as "Kubernetes Operators or extending the", a gap cut mid-phrase in the
+# Gaps column and /prep. The text now runs to the end of the phrase in the description.
+CLAUSE_END = re.compile(r"[.;:!?\n\u2022]|\)")
+MAX_TEXT_WORDS = 16
+DANGLING = frozenset("a an the or and of to with for in on by as at from into using such like "
+                     "including via within e.g. i.e.".split())
+
+
+def phrase_text(quote: str, jd: str) -> str:
+    """A quote that looks cut (it ends on "the", "or"... or inside a bracket), completed to
+    the end of its phrase in the description (at most MAX_TEXT_WORDS words), without a
+    dangling word at the end. A complete quote is kept as it is."""
+    words = quote.split()
+    if not words:
+        return quote
+    if words[-1].strip(",").lower() not in DANGLING and quote.count("(") <= quote.count(")"):
+        return quote
+    found = re.search(r"\s+".join(map(re.escape, words)), jd, re.I)
+    if found:
+        rest = jd[found.end():]
+        stop = CLAUSE_END.search(rest)
+        tail = rest[:stop.start() + (1 if stop and stop.group() == ")" else 0)] if stop \
+            else rest
+        words = [*words, *tail.split()]
+    words = words[:MAX_TEXT_WORDS]
+    while len(words) > 1 and words[-1].strip(",").lower() in DANGLING:
+        words.pop()
+    text = " ".join(words).rstrip(",")
+    if text.count("(") > text.count(")"):  # cut inside brackets: drop the open bracket part
+        text = text[:text.rfind("(")].rstrip(" ,")
+    return text or quote
+
+
 def _items(raw: Any, model: type, jd: str, dropped: list[str], name: str,
            limit: int | None = None) -> list:
     out = []
@@ -153,7 +187,9 @@ def _items(raw: Any, model: type, jd: str, dropped: list[str], name: str,
                 and "value" in entry:
             continue  # "not stated" written out as an item: nothing to keep or drop
         if model is Requirement and isinstance(entry, dict) and not entry.get("text"):
-            entry = {**entry, "text": entry.get("quote") or ", ".join(entry.get("terms") or [])}
+            quote = str(entry.get("quote") or "")
+            entry = {**entry, "text": phrase_text(quote, jd) if quote
+                     else ", ".join(entry.get("terms") or [])}
         try:
             item = model.model_validate(entry)
         except ValidationError:
