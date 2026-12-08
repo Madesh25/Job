@@ -82,6 +82,19 @@ def tomba_left(s: Settings, request: Request) -> str:
     return f"{max(0, available - used)} of {available} searches left this month"
 
 
+def tomba_account(s: Settings, request: Request) -> int | None:
+    """Domain searches left this month for the leftover run (Leftover credits, 8 Dec), or
+    None when Tomba does not say."""
+    data = request("GET", TOMBA_ACCOUNT,
+                   headers=tomba.headers(s.tomba_api_key or "", s.tomba_api_secret or "")) or {}
+    pool = _find(data, "domains", "searches")
+    used = pool.get("used") if isinstance(pool, Mapping) else None
+    available = pool.get("available") if isinstance(pool, Mapping) else None
+    if not isinstance(used, int) or not isinstance(available, int):
+        return None
+    return max(0, available - used)
+
+
 def prospeo_account(s: Settings, request: Request) -> tuple[int | None, Any]:
     """(credits left, days until new credits) for the leftover run."""
     data = request("POST", PROSPEO_ACCOUNT, headers={"X-KEY": s.prospeo_api_key or "",
