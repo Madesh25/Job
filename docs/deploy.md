@@ -138,6 +138,7 @@ or `gcloud secrets versions add NAME --data-file=-` for a new value). Names are 
 | `GEMINI_API_KEY` (optional, docs/ai-models.md) | not mounted | `gemini-api-key` |
 | `DEEPSEEK_API_KEY` (optional, docs/ai-models.md; DEV runs the AI mix since 8 Dec) | `deepseek-api-key` | `deepseek-api-key` |
 | `VERTEX_API_KEY` (optional, Gemini on Vertex AI, docs/ai-models.md) | `vertex-api-key` | `vertex-api-key` |
+| `HEALTHCHECK_URL` (optional, the uptime ping, docs/tracking.md) | not mounted | `healthcheck-url` |
 
 Optional secrets are mounted only when they exist: the deploy checks each name and logs
 "Mounting optional secret ..." or "... not found: skipped". Create one, give the runtime
@@ -169,7 +170,7 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
       `gmail-main-token`, `adzuna-*`, `apollo-api-key`, `hunter-api-key`, `snov-client-*`,
       and the optional ones you created: `gmail-mm-token`, `jooble-api-key`, `github-token`,
       `prospeo-api-key`, `tomba-api-*`, `lusha-api-key`, `gemini-api-key`,
-      `deepseek-api-key`, `vertex-api-key`). An optional secret the runtime
+      `deepseek-api-key`, `vertex-api-key`, `healthcheck-url`). An optional secret the runtime
       account cannot read makes the deploy fail, so grant access before the next deploy
       (7 Dec: `gmail-mm-token` was created and the DEV deploy failed with "Permission
       denied on secret" until both runtime accounts could read it). List it in

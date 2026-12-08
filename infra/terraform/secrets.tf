@@ -49,6 +49,7 @@ locals {
     "prospeo-api-key-2"    = ["prod"]
     "tomba-api-key-2"      = ["prod"]
     "tomba-api-secret-2"   = ["prod"]
+    "healthcheck-url"      = ["prod"]
   }
 
   secret_readers = merge(

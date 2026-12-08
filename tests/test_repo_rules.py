@@ -324,6 +324,21 @@ def test_optional_secrets_are_mounted_only_when_they_exist():
         assert key in example, key
 
 
+def test_every_optional_secret_is_in_terraform_and_the_docs():
+    """8 Dec: healthcheck-url was mounted by the prod deploy but missing from secrets.tf and
+    docs/deploy.md, so a Terraform apply or a new setup would not keep its access (as
+    gmail-mm-token before F27-06)."""
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    names = {pair.split("=", 1)[1] for line in deploy.splitlines() if "OPTIONAL=" in line
+             for pair in line.split('"')[1].split()}
+    secrets_tf = (ROOT / "infra" / "terraform" / "secrets.tf").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    assert "healthcheck-url" in names and "deepseek-api-key" in names
+    for name in sorted(names):
+        assert f'"{name}"' in secrets_tf, name
+        assert f"`{name}`" in docs, name
+
+
 def test_only_the_checked_sender_sends_drafts():
     callers = {p.relative_to(ROOT).as_posix() for p in src_files()
                if SEND_DRAFT_CALL in p.read_text(encoding="utf-8")}
