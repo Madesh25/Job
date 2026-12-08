@@ -4649,8 +4649,7 @@ class Desk:
 
         assert self.repo is not None
         today = self.today()
-        rows = [r for r in waiting_for_jd(self.repo, self.state)
-                if r.status in (None, "", "New")]
+        rows = waiting_for_jd(self.repo, self.state)  # its statuses (F27-08: Approved too)
         if recent:
             rows = [r for r in rows if jd_recent(r, today)]
         top = board == backlog.TOP_BOARD  # S5: today's top 5 of every board
