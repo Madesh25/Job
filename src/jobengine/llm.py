@@ -881,6 +881,22 @@ class GeminiLLM:
             return ""
 
 
+def answer_items(raw: Any, key: str) -> list[Any]:
+    """AI-MIX-04 (8 Dec): the items of an answer's list `key` ("tips"). Gemini with Google
+    Search cannot use JSON mode, so the list may come under another name: when `key` is
+    missing, the only list of objects in the answer counts."""
+    if not isinstance(raw, dict):
+        return []
+    value = raw.get(key)
+    if isinstance(value, list):
+        return value
+    if key in raw:
+        return []
+    lists = [v for v in raw.values()
+             if isinstance(v, list) and v and all(isinstance(i, dict) for i in v)]
+    return lists[0] if len(lists) == 1 else []
+
+
 def _norm_text(text: str) -> str:
     """Words only, lower case: JSON quotes and commas around a value do not count."""
     return " ".join(re.sub(r"[^\w]+", " ", str(text).casefold()).split())
@@ -1178,13 +1194,15 @@ class ModelRouter:
     def complete_json_with_search(
         self, stage: str, system: str, user: str, *, max_tokens: int = 4000,
         max_uses: int = 8, key: str | None = None, titles: dict[str, str] | None = None,
-        gemini_model: str | None = None, fallback: bool = True,
+        gemini_model: str | None = None, fallback: bool = True, required: str | None = None,
     ) -> tuple[dict[str, Any], list[str]]:
         """Gemini searches with Google (it cannot be told a maximum number of searches);
         DeepSeek has no web search, so a DeepSeek model here becomes haiku. `gemini_model`:
         a stronger Gemini for this one call, when the stage runs on Gemini (Google's copy of
         a job advert, 4 Nov). `fallback` False: a failed Gemini call fails, Claude does not
-        search instead (Google's copy is worth a few cents only from Google)."""
+        search instead (Google's copy is worth a few cents only from Google). `required`
+        (AI-MIX-04): the list the answer must hold at least one item in (/update's "tips");
+        a Gemini answer without one counts as a failed call."""
         check_cost(stage, self.config)
         model = self.model(stage)
         if gemini_model and is_gemini(model) and is_gemini(gemini_model):
@@ -1194,9 +1212,14 @@ class ModelRouter:
             if why:  # DeepSeek cannot search and Claude would spend its own cap: it waits
                 raise LLMPausedError(why)
             try:
-                return self.gemini().complete_json_with_search(
+                raw, urls = self.gemini().complete_json_with_search(
                     stage, system, user, model=model, max_tokens=max_tokens,
                     thinking=thinking_for(stage, self.config, self.s), titles=titles)
+                if required and not answer_items(raw, required):
+                    keys = ", ".join(sorted(map(str, raw))) or "none"
+                    raise LLMError(f"Gemini answer for {stage} had no {required} "
+                                   f"(keys: {keys}; {len(urls)} search results)")
+                return raw, urls
             except LLMError as exc:
                 if not fallback:
                     raise
