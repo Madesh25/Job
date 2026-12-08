@@ -172,6 +172,8 @@ class Result:
     # Auto-submit only (apply/form_submit.py): "" not tried, "confirmed", "unclear", or
     # "not submitted: <why>".
     submitted: str = ""
+    # APPLY-01: fields that did not take an answer, read again and filled once more.
+    refilled: int = 0
 
 
 @dataclass
@@ -464,6 +466,9 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     left = [a for a in result.answers if a not in done]
     lines = [head, f"Filled {len(done)} of {len(result.answers)} field(s). The screenshot "
              "shows the form as it would go."]
+    if result.refilled:  # APPLY-01
+        lines.append(f"↻ The form changed while it was being filled: it was read again and "
+                     f"{result.refilled} field(s) filled once more.")
     if done and not short:
         lines.append("")
         lines += [f"✅ {_short(a.field.label)}: {_short(a.value or '', 120)} "
@@ -1094,6 +1099,49 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                 a.value, a.source, a.note = str(shown), "form", ""
 
 
+# APPLY-01 (8 Dec, /dryrun MongoDB on Greenhouse): one run filled 0 of 18, every text field
+# "the form did not take the answer" and every dropdown "no option matches", and the run
+# right after filled 13 of 18: the form was replaced between reading and filling, so the
+# marks the fill looks for were gone. When most fields fail, the form is read again and
+# those fields are filled once more (the same fill: no click, no key).
+FILL_FAILED = "the form did not take the answer"
+REFILL_MIN = 3
+
+
+def _fill_failed(a: Answer) -> bool:
+    return a.note == FILL_FAILED or a.note.startswith("no option matches")
+
+
+def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer],
+                   resume: Path | None = None) -> int:
+    """Read the form again and fill once more the fields that failed, when at least half of
+    the `tried` ones (and REFILL_MIN) failed. Returns how many were filled again."""
+    failed = [a for a in tried if _fill_failed(a)]
+    if len(failed) < REFILL_MIN or 2 * len(failed) < len(tried):
+        return 0
+    log.info("dry run: %d of %d fields did not take an answer, reading the form again",
+             len(failed), len(tried))
+    fields, _blockers, _title = _read_settled(page)
+    free = list(fields)
+    again: list[Answer] = []
+    for a in failed:
+        match = next((f for f in free if f.kind == a.field.kind
+                      and norm(f.label) == norm(a.field.label)), None)
+        if match is None:
+            continue
+        free.remove(match)
+        if a.option is not None and match.options != a.field.options:
+            a.option = choice(match.options, a.value or "")
+        a.field, a.note = match, ""
+        if a.option is None and match.kind in ("select", "radio"):
+            a.note = f'no option matches "{a.value}"'
+            continue
+        again.append(a)
+    if again:
+        _fill(page, again, resume)
+    return sum(1 for a in again if not a.note)
+
+
 def dry_run(s: Settings, url: str, values: Mapping[str, str],
             saved: Sequence[Mapping[str, str]], *, name: str = "form",
             folder: Path = OUT_DIR, prepare: Callable[[Any], None] | None = None,
@@ -1210,7 +1258,11 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 if ai is not None:
                     ai(result.answers)
                     step("the AI answered the open questions")
+                tried = filled(result.answers)
                 _fill(page, result.answers, resume_path)
+                result.refilled = _refill_failed(page, result.answers, tried, resume_path)
+                if result.refilled:
+                    step(f"form read again, {result.refilled} field(s) filled once more")
                 page.wait_for_timeout(READBACK_MS)  # let the form's own scripts run first
                 _read_back(page, result.answers)
                 _refill_cleared(page, result.answers)  # P31: a field a later one reset
