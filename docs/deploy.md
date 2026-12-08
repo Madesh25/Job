@@ -136,7 +136,7 @@ or `gcloud secrets versions add NAME --data-file=-` for a new value). Names are 
 | `APOLLO_API_KEY_2`, `HUNTER_API_KEY_2`, `SNOV_CLIENT_ID_2`, `SNOV_CLIENT_SECRET_2`, `PROSPEO_API_KEY_2`, `TOMBA_API_KEY_2`, `TOMBA_API_SECRET_2` (optional second accounts) | not mounted | `apollo-api-key-2`, `hunter-api-key-2`, `snov-client-id-2`, `snov-client-secret-2`, `prospeo-api-key-2`, `tomba-api-key-2`, `tomba-api-secret-2` |
 | `LUSHA_API_KEY` (optional) | not mounted | `lusha-api-key` |
 | `GEMINI_API_KEY` (optional, docs/ai-models.md) | not mounted | `gemini-api-key` |
-| `DEEPSEEK_API_KEY` (optional, docs/ai-models.md) | not mounted | `deepseek-api-key` |
+| `DEEPSEEK_API_KEY` (optional, docs/ai-models.md; DEV runs the AI mix since 8 Dec) | `deepseek-api-key` | `deepseek-api-key` |
 | `VERTEX_API_KEY` (optional, Gemini on Vertex AI, docs/ai-models.md) | `vertex-api-key` | `vertex-api-key` |
 
 Optional secrets are mounted only when they exist: the deploy checks each name and logs
@@ -153,11 +153,11 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
 - [ ] **Access, dev:** `job-engine-dev-runner` gets `roles/secretmanager.secretAccessor` on
       the dev secrets, `telegram-chat-id`, `adzuna-app-id`, `adzuna-app-key`,
       `gmail-m02-token` and the optional ones it reads (`gmail-mm-token`, `jooble-api-key`,
-      `github-token`, `vertex-api-key`) only:
+      `github-token`, `deepseek-api-key`, `vertex-api-key`) only:
       ```bash
       for s in notion-token-dev telegram-token-dev telegram-chat-id telegram-webhook-secret-dev \
                anthropic-key-dev gmail-m02-token gmail-mm-token adzuna-app-id adzuna-app-key \
-               jooble-api-key github-token vertex-api-key; do
+               jooble-api-key github-token deepseek-api-key vertex-api-key; do
         gcloud secrets add-iam-policy-binding $s --project $PROJECT \
           --member serviceAccount:job-engine-dev-runner@$PROJECT.iam.gserviceaccount.com \
           --role roles/secretmanager.secretAccessor

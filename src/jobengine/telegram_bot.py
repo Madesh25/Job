@@ -642,7 +642,8 @@ def parse_command(text: str) -> str | None:
 
 
 def status_text(s: Settings) -> str:
-    model = s.force_model or "from Notion Config"
+    model = s.force_model or ("DEV mix (config/dev.yaml)" if s.stage_models
+                              else "from Notion Config")
     return f"{banner(s)}\nmodel={model}"
 
 

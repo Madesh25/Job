@@ -101,8 +101,9 @@ class FakeBatches:
 def test_anthropic_client_sends_and_reads_a_batch():
     fake = FakeBatches()
     sdk = SimpleNamespace(messages=SimpleNamespace(batches=fake))
-    llm = AnthropicLLM(load_settings("dev", {"ANTHROPIC_API_KEY": "k"}),
-                       ConfigStore.from_values({}), client=sdk)
+    s = load_settings("dev", {"ANTHROPIC_API_KEY": "k"}).model_copy(
+        update={"stage_models": {}, "force_model": "claude-haiku-4-5"})  # before AI-MIX-01
+    llm = AnthropicLLM(s, ConfigStore.from_values({}), client=sdk)
     assert llm.submit_batch("score", "rules", [("a", "job a"), ("b", "job b")]) == "msgbatch_1"
     params = fake.created[0]["params"]
     assert fake.created[0]["custom_id"] == "a" and params["model"] == "claude-haiku-4-5"

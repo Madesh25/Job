@@ -84,6 +84,10 @@ class Settings(BaseModel):
     prod_sender: str
     dev_sender: str
     force_model: str | None
+    # AI-MIX-01 (8 Dec): DEV's own model per stage (config/dev.yaml llm.stage_models), so DEV
+    # can run the AI mix without changing the Notion Config rows it shares with prod. Never
+    # in prod (safety.check_environment).
+    stage_models: dict[str, str] = Field(default_factory=dict)
     # Gemini on Vertex AI (llm.py): the Google Cloud project and location of the calls.
     vertex_project: str = ""
     vertex_location: str = "global"
@@ -220,6 +224,8 @@ def load_settings(env: str | None = None, environ: Mapping[str, str] | None = No
         prod_sender=safety["prod_sender"],
         dev_sender=safety["dev_sender"],
         force_model=cfg.get("llm", {}).get("force_model"),
+        stage_models={str(k): str(v) for k, v in
+                      (cfg.get("llm", {}).get("stage_models") or {}).items() if v},
         vertex_project=str(cfg.get("llm", {}).get("vertex_project") or ""),
         vertex_location=str(cfg.get("llm", {}).get("vertex_location") or "global"),
         sweep=dict(cfg.get("sweep") or {}),

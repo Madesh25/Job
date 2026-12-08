@@ -209,8 +209,11 @@ def test_the_screen_price_follows_the_screening_model():
     from jobengine.screen.desk import SCREEN_COST_PER_JOB, screen_cost
 
     none = ConfigStore.from_values({})
-    assert screen_cost(load_settings("dev", {}), none) == ("claude-haiku-4-5",
-                                                            SCREEN_COST_PER_JOB)
+    forced = load_settings("dev", {}).model_copy(
+        update={"stage_models": {}, "force_model": "claude-haiku-4-5"})
+    assert screen_cost(forced, none) == ("claude-haiku-4-5", SCREEN_COST_PER_JOB)
+    model, cost = screen_cost(load_settings("dev", {}), none)  # AI-MIX-01: DEV's mix
+    assert model == "deepseek-v4-flash" and 0 < cost < SCREEN_COST_PER_JOB
     assert screen_cost(load_settings("local", {}), none) == ("gemini-3.5-flash-lite", 0.0006)
     model, cost = screen_cost(load_settings("prod", {}),
                               ConfigStore.from_values({"model.score": "deepseek-v4-flash"}))

@@ -43,10 +43,13 @@ class FakeSDK:
 
 
 def settings(env="dev", **environ):
-    return load_settings(env, {"ANTHROPIC_API_KEY": "test-key", **environ})
+    s = load_settings(env, {"ANTHROPIC_API_KEY": "test-key", **environ})
+    if env == "dev":  # AI-MIX-01: DEV runs the mix now; these tests keep a forced Haiku
+        s = s.model_copy(update={"stage_models": {}, "force_model": "claude-haiku-4-5"})
+    return s
 
 
-def test_dev_forces_haiku_even_when_config_says_sonnet():
+def test_a_forced_haiku_wins_even_when_config_says_sonnet():
     sdk = FakeSDK([reply('{"ok": true}')])
     llm = AnthropicLLM(settings("dev"), CONFIG, client=sdk)
     assert llm.complete_json("score", "rules", "job text") == {"ok": True}
