@@ -29,6 +29,10 @@ The Config rows are changed with your OK at go-live (P10-53).
 Rules the code keeps whatever the Config says:
 - **DeepSeek never runs a web search** (it has none): a DeepSeek model in `model.strategy`
   or `model.people` is replaced by Haiku. Before 25 Oct DeepSeek only screened.
+- **Too few requirements:** when a full description gives fewer than 2 named requirements,
+  screening asks once more (quote each one word for word), then once on Haiku when screening
+  runs on DeepSeek or Gemini; the answer naming the most is kept (AI-MIX-05, 8 Dec). A
+  requirement like "major public cloud providers" is backed by your best Cloud skill.
 - **Rebuild with Claude:** when DeepSeek or Gemini wrote a resume, its preview has one more button. It
   builds the next version with Claude (Config `model.resume_rebuild`, Haiku when not set).
 - **/update on Gemini:** Google gives every search result as a redirect link. The bot opens

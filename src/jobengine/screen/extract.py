@@ -7,13 +7,15 @@ treated as "not stated". Nothing is inferred.
 
 from __future__ import annotations
 
+import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
 
 from jobengine.jdtrim import trim_jd
-from jobengine.llm import LLMClient
+from jobengine.llm import DEFAULT_MODEL, LLMClient, LLMError
 from jobengine.screen.models import Extraction, Language, Quoted, Requirement
 
 STAGE = "score"
@@ -25,7 +27,17 @@ STOPWORDS = frozenset(
     "you your will using use".split()
 )
 
+log = logging.getLogger(__name__)
+
 MAX_REQUIREMENTS = 10
+# AI-MIX-05 (8 Dec): deepseek-v4-flash once kept no requirement of MongoDB's full
+# description ("no requirements found"). A full description with fewer than
+# tiering.MIN_REQUIREMENTS named requirements is asked again once with this note, then once
+# on Haiku when the stage runs on another model.
+REQUIREMENTS_AGAIN = (
+    "\n\nThis is the full job description. List every requirement it states in "
+    "mandatory_requirements or nice_to_have, each with a quote copied word for word from the "
+    "text above.")
 MAX_NICE = 6
 MAX_OUTPUT_TOKENS = 1500
 
@@ -197,14 +209,65 @@ def check_quotes(raw: dict[str, Any], jd: str) -> tuple[Extraction, list[str]]:
 
 def extract(
     llm: LLMClient, *, title: str, company: str, country: str, jd: str, key: str | None = None,
+    full: bool = False,
 ) -> tuple[Extraction, list[str]]:
     """One LLM call per job, then the quote check. The LLM gets only the job text: never
-    contacts, emails or phone numbers."""
-    raw = llm.complete_json(
-        STAGE, SYSTEM_PROMPT, request_text(title, company, country, jd), key=key,
-        max_tokens=MAX_OUTPUT_TOKENS,
-    )
-    return check_quotes(raw, jd)
+    contacts, emails or phone numbers. `full` (the whole description, not a snippet,
+    AI-MIX-05): fewer than MIN_REQUIREMENTS named requirements are asked again once, then
+    once on Haiku when the stage runs on another model; the answer naming the most wins."""
+    from jobengine.screen.tiering import MIN_REQUIREMENTS, requirement_count
+
+    def ask(note: str = "") -> tuple[Extraction, list[str]]:
+        raw = llm.complete_json(
+            STAGE, SYSTEM_PROMPT, request_text(title, company, country, jd) + note, key=key,
+            max_tokens=MAX_OUTPUT_TOKENS,
+        )
+        return check_quotes(raw, jd)
+
+    ext, dropped = ask()
+    if not full or requirement_count(ext) >= MIN_REQUIREMENTS:
+        return ext, dropped
+    for attempt in ("again", "claude"):
+        undo = _on_claude(llm) if attempt == "claude" else (lambda: None)
+        if undo is None:
+            break
+        log.info("%s at %s: %d requirements kept (%s dropped), asking %s", title, company,
+                 requirement_count(ext), len(dropped),
+                 "again" if attempt == "again" else DEFAULT_MODEL)
+        try:
+            more, more_dropped = ask(REQUIREMENTS_AGAIN)
+        except LLMError as exc:  # the first answer stands
+            log.warning("requirements asked again for %s failed: %s", company, exc)
+            break
+        finally:
+            undo()
+        if requirement_count(more) > requirement_count(ext):
+            ext, dropped = more, more_dropped
+        if requirement_count(ext) >= MIN_REQUIREMENTS:
+            break
+    return ext, dropped
+
+
+def _on_claude(llm: Any) -> Callable[[], None] | None:
+    """Send the screening stage to Haiku for one call (the router's override, like "Rebuild
+    with Claude"); returns how to undo it, or None when the stage is on Claude already or the
+    client cannot be switched."""
+    overrides = getattr(llm, "overrides", None)
+    model = getattr(llm, "model", None)
+    if not isinstance(overrides, dict) or not callable(model):
+        return None
+    if str(model(STAGE)).startswith("claude-"):
+        return None
+    before = overrides.get(STAGE)
+    overrides[STAGE] = DEFAULT_MODEL
+
+    def undo() -> None:
+        if before is None:
+            overrides.pop(STAGE, None)
+        else:
+            overrides[STAGE] = before
+
+    return undo
 
 
 def request_text(title: str, company: str, country: str, jd: str) -> str:
