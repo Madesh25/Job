@@ -171,6 +171,8 @@ apply_pack:
         without a labour market test."
       salary_floor: "EUR 4,357 a month gross, about EUR 52,300 a year before holiday pay
         (Highly Skilled Migrant minimum under 30, 2026)"
+      # FEAT-04 (8 Dec): the expected salary is never below this plus 10% (apply/salary.py).
+      visa_min: {amount: 4357, currency: EUR, period: month}
     Ireland:
       permit: "I need an Irish employment permit. DevOps is on the Critical Skills Occupations
         List: a Critical Skills Employment Permit (from EUR 40,904 with a relevant degree,
@@ -179,6 +181,9 @@ apply_pack:
       salary_floor: "EUR 40,904 a year for a Critical Skills Employment Permit (relevant degree),
         EUR 36,605 for a General Employment Permit (DETE minimums from 1 March 2026; basic pay
         only, bonuses do not count)"
+      # FEAT-04: the Critical Skills minimum with a relevant degree (the lowest a DevOps
+      # permit route needs); without a relevant degree it is EUR 68,911.
+      visa_min: {amount: 40904, currency: EUR, period: year}
 interview:
   # /prep and /thanks (apply/interview.py). Notion Config interview.ask (one question per line)
   # and interview.thanks win when set.
