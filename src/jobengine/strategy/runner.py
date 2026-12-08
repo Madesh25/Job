@@ -196,7 +196,7 @@ def run_update(deps: StrategyDeps, force: bool = False) -> UpdateResult:
         raw, urls = llm.complete_json_with_search(
             STAGE, SYSTEM_PROMPT.replace("MAX_TIPS", str(max_tips)),
             user_prompt(deps, config, today, max_tips), max_tokens=MAX_TOKENS,
-            max_uses=max_searches, key="update")
+            max_uses=max_searches, key="update", required="tips")
     except LLMError as exc:
         return UpdateResult([f"/update research failed: {exc}. Nothing was written; the gate "
                              "is unchanged."])

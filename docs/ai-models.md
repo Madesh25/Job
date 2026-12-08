@@ -84,6 +84,9 @@ Google retired the 2.5 models in October 2026: use the names above.
 - The half-price batch exists only on Claude. When `model.score` is Gemini or DeepSeek,
   `/screen batch` and /autopilot screen at once instead; both cost less at full price than
   the Haiku batch.
+- /update counts a Gemini answer without tips as a failed call, so Haiku searches instead
+  (AI-MIX-04, 8 Dec: Gemini gave "0 tips to review" on DEV). Tips are also read when Gemini
+  names the list or the tip field otherwise (no JSON mode with Google Search).
 - Gemini calls go through `jobengine.http`, so `generativelanguage.googleapis.com` and
   `aiplatform.googleapis.com` are on `safety.allowed_hosts`. Prompts are never logged.
 

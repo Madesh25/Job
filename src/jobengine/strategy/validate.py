@@ -66,8 +66,10 @@ def is_duplicate(text: str, existing: Iterable[str], ratio: int = DUPLICATE_RATI
 
 
 def parse_tips(raw: dict[str, Any], max_tips: int) -> list[Tip]:
-    items = raw.get("tips") if isinstance(raw, dict) else None
-    tips = [t for t in (Tip.from_raw(item) for item in items or []) if t is not None]
+    from jobengine.llm import answer_items
+
+    items = answer_items(raw, "tips")  # AI-MIX-04: Gemini may name the list otherwise
+    tips = [t for t in (Tip.from_raw(item) for item in items) if t is not None]
     return tips[:max_tips]
 
 
