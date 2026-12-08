@@ -351,6 +351,12 @@ def owned_gap(ref: Any, gap: str) -> bool:
     if named and (ref.lookup(named.group(2)) is not None
                   or ref.lookup(named.group(1)) is not None):
         return True
+    # F27-09: and without the brackets ("Azure Kubernetes Service" is AKS): a name of three or
+    # more capitalised words is looked up by its initials too.
+    words = re.findall(r"[A-Za-z][\w-]*", gap)
+    if len(words) >= 3 and all(w[0].isupper() for w in words):
+        if ref.lookup("".join(w[0] for w in words)) is not None:
+            return True
     words = gap.split()
     while len(words) > 1 and words[-1].casefold() in GENERAL_WORDS:
         words.pop()
@@ -3083,11 +3089,11 @@ class Desk:
                     continue
                 # F25-03, P9: "Strong experience with Azure Cloud" -> Azure Cloud; "Istio or
                 # Linkerd" -> both; a field, a soft skill or a sentence -> nothing
-                for g in requirement_skills(raw):
+                for g in requirement_skills(raw, pairs=True):
                     # 3 Dec (Phase 24): Microsoft Azure, CloudFormation and GitLab were ranked
                     # (and AZ-104 planned on them) although Skills Inventory backs them now.
                     if owned_gap(ref, g):
-                        owned.setdefault(g.casefold(), g)
+                        owned.setdefault(g.casefold(), shown_gap(g, ref))  # F27-09: capital
                         continue
                     gaps.append(g)
             if not gaps:
