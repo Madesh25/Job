@@ -991,6 +991,11 @@ def gemini_key_problem(s: Settings, post: Callable[..., Any] | None = None) -> s
 
 
 DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
+# AI-MIX-03 (8 Dec): DeepSeek's output room. It is paid per token written, so a larger
+# limit costs nothing unless used; a small one (the mail detail pick asks for 50) cut the
+# answer and made "not valid JSON twice" on DEV.
+DEEPSEEK_MIN_TOKENS = 1024
+DEEPSEEK_MAX_TOKENS = 8000
 
 
 def deepseek_key_problem(s: Settings, get: Callable[..., Any] | None = None) -> str | None:
@@ -1029,20 +1034,26 @@ class DeepSeekLLM:
         self, stage: str, system: str, user: str, *, model: str, max_tokens: int = 2000,
         thinking: str | None = None,
     ) -> dict[str, Any]:
+        """AI-MIX-03 (8 Dec): DeepSeek gets at least DEEPSEEK_MIN_TOKENS (the mail detail pick
+        asks for 50 and its answer came back cut). An answer cut at the limit (finish_reason
+        "length") is asked again once with twice the room, up to DEEPSEEK_MAX_TOKENS; any
+        other reply that is not JSON is asked again with RETRY_INSTRUCTION."""
         from jobengine import http
 
         _check_stage(stage)
         if stage not in DEEPSEEK_STAGES:
             raise LLMError(f"DeepSeek is only used for {', '.join(DEEPSEEK_STAGES)}, "
                            f"not {stage}")
-        messages: list[dict[str, Any]] = [{"role": "system", "content": system},
-                                          {"role": "user", "content": user}]
+        base: list[dict[str, Any]] = [{"role": "system", "content": system},
+                                      {"role": "user", "content": user}]
+        messages = base
+        budget = min(max(max_tokens, DEEPSEEK_MIN_TOKENS), DEEPSEEK_MAX_TOKENS)
         for attempt in (1, 2):
             try:
                 data = http.post_json(
                     DEEPSEEK_URL, s=self.s, timeout=GEMINI_TIMEOUT,
                     headers={"Authorization": f"Bearer {self.s.deepseek_api_key or ''}"},
-                    json={"model": model, "messages": messages, "max_tokens": max_tokens,
+                    json={"model": model, "messages": messages, "max_tokens": budget,
                           "temperature": 0, "response_format": {"type": "json_object"}})
             except http.HttpError as exc:
                 log.warning("deepseek call refused: %s", exc)
@@ -1051,21 +1062,35 @@ class DeepSeekLLM:
             usage = data.get("usage") or {}
             self.usage.others.add(model)
             record_cost(stage, self.usage.add(model, deepseek_usage(usage)), DEEPSEEK)
-            log.info("llm stage=%s model=%s input_tokens=%s output_tokens=%s", stage, model,
-                     usage.get("prompt_tokens"), usage.get("completion_tokens"))
             choices = data.get("choices") or [{}]
             first = choices[0] if isinstance(choices[0], dict) else {}
-            if first.get("finish_reason") == "content_filter":
+            finish = first.get("finish_reason")
+            details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+            log.info("llm stage=%s model=%s input_tokens=%s output_tokens=%s finish=%s "
+                     "reasoning_tokens=%s max_tokens=%s", stage, model,
+                     usage.get("prompt_tokens"), usage.get("completion_tokens"), finish,
+                     reasoning, budget)
+            if finish == "content_filter":
                 raise LLMError(f"DeepSeek declined the {stage} request")
             text = str((first.get("message") or {}).get("content") or "")
             try:
                 return parse_json_object(text)
             except ValueError:
+                cut = finish == "length"
                 if attempt == 2:
+                    why = (f" (cut at {budget} output tokens)" if cut
+                           else f" (finish_reason {finish})" if finish else "")
                     raise LLMError(f"DeepSeek reply for {stage} was not valid JSON twice"
-                                   ) from None
-                messages = [*messages, {"role": "assistant", "content": text or "(empty)"},
-                            {"role": "user", "content": RETRY_INSTRUCTION}]
+                                   f"{why}") from None
+                if cut:  # the answer did not fit: the same question with more room
+                    log.warning("deepseek %s reply cut at %s output tokens, asking again "
+                                "with %s", stage, budget, min(budget * 2, DEEPSEEK_MAX_TOKENS))
+                    budget = min(budget * 2, DEEPSEEK_MAX_TOKENS)
+                    messages = base
+                else:
+                    messages = [*base, {"role": "assistant", "content": text or "(empty)"},
+                                {"role": "user", "content": RETRY_INSTRUCTION}]
         raise LLMError("unreachable")  # pragma: no cover
 
 

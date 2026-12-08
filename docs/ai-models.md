@@ -66,6 +66,10 @@ Google retired the 2.5 models in October 2026: use the names above.
   JSON twice) is sent again to Haiku. The cost line then says "N calls failed,
   claude-haiku-4-5 answered". An outage never stops the bot. The cost line also names the
   non-Claude model used ("with gemini-3.5-flash-lite").
+- DeepSeek always gets at least 1,024 tokens of room (it is paid per token written, so the
+  room costs nothing unless used). An answer cut at the limit is asked again once with twice
+  the room, up to 8,000 (AI-MIX-03, 8 Dec: /prep and the mail detail pick came back cut on
+  DEV). The log line shows `finish=` and `reasoning_tokens=` for each call.
 - Local uses `llm.force_model` for every AI job, whatever the Config says: the PC uses
   `gemini-3.5-flash-lite` on Vertex AI since 28 Oct (see below). A failed Gemini call and
   "Rebuild with Claude" use Haiku there.
