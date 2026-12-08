@@ -261,8 +261,10 @@ def is_credit_problem(reason: str) -> bool:
     return CREDIT_WORDS in (reason or "").lower()
 
 
-def note_credit(reason: str | None, now: Callable[[], datetime] = datetime.now) -> None:
-    """A credit refusal (reason) or a call that worked (None). Never raises."""
+def note_credit(reason: str | None, now: Callable[[], datetime] = datetime.now,
+                kind: str = "credit") -> None:
+    """A credit refusal (reason) or a call that worked (None). Never raises. `kind` "key":
+    the key itself was refused (FEAT-05: an urgent message either way)."""
     global _credit_noted
     state = _credit_state
     if state is None:
@@ -270,7 +272,7 @@ def note_credit(reason: str | None, now: Callable[[], datetime] = datetime.now) 
     try:
         if reason:
             state.set(CREDIT_KEY, {"at": now().isoformat(timespec="minutes"),
-                                   "reason": reason.strip(" ()")[:200]})
+                                   "reason": reason.strip(" ()")[:200], "kind": kind})
             _credit_noted = True
         elif _credit_noted is not False:  # read Bot State once, not on every call
             if (state.get(CREDIT_KEY) or {}).get("at"):
@@ -287,6 +289,10 @@ def credit_problem(state: Any) -> str | None:
     at = str(stamp.get("at") or "")
     if not at:
         return None
+    if stamp.get("kind") == "key":
+        return (f"the Anthropic key was refused since {at.replace('T', ' ')}: add a new "
+                "version of the Anthropic secret and redeploy; AI screening, resumes and "
+                "/update wait until then")
     return (f"no credit since {at.replace('T', ' ')}: add credit in Plans and Billing "
             "(console.anthropic.com); AI screening, resumes and /update wait until then")
 
@@ -492,6 +498,7 @@ class AnthropicLLM:
                 raise LLMCreditError(f"no Anthropic credit (HTTP {exc.status_code}{reason})"
                                      ) from None
             if exc.status_code in (401, 403):
+                note_credit(f"HTTP {exc.status_code}", kind="key")  # FEAT-05
                 raise LLMAuthError(
                     f"Anthropic refused ANTHROPIC_API_KEY (HTTP {exc.status_code}): the key "
                     "may be wrong or revoked, or the account may have no credit. The key is "
@@ -561,6 +568,7 @@ class AnthropicLLM:
                 raise LLMCreditError(f"no Anthropic credit (HTTP {exc.status_code}{reason})"
                                      ) from None
             if exc.status_code in (401, 403):
+                note_credit(f"HTTP {exc.status_code}", kind="key")  # FEAT-05
                 raise LLMAuthError(f"Anthropic refused ANTHROPIC_API_KEY (HTTP {exc.status_code})"
                                    ) from None
             log.warning("llm batch call refused: HTTP %s%s", exc.status_code, reason)

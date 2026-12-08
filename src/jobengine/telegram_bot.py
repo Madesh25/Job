@@ -487,7 +487,7 @@ class TelegramClient:
 
     def send_message(
         self, chat_id: str, text: str, buttons: list[tuple[str, str]] | None = None,
-        column: bool = False,
+        column: bool = False, silent: bool = False,
     ) -> int | None:
         """Send a message and return its message_id (None if Telegram did not say).
         `buttons` are (label, callback data) pairs shown in one row under the message. A text
@@ -502,6 +502,8 @@ class TelegramClient:
         result: Any = None
         for i, part in enumerate(parts):
             payload: dict[str, Any] = {"chat_id": chat_id, "text": part}
+            if silent:  # FEAT-05: the pinned To do now list arrives without a sound
+                payload["disable_notification"] = True
             if buttons and i == len(parts) - 1:
                 payload["reply_markup"] = keyboard(buttons, column)
             result = self._call("sendMessage", payload)
@@ -535,6 +537,14 @@ class TelegramClient:
         if text:
             payload["text"] = text
         self._call("answerCallbackQuery", payload)
+
+    def pin_message(self, chat_id: str, message_id: int) -> None:
+        """Pin a message without a notification (FEAT-05, the To do now list)."""
+        self._call("pinChatMessage", {"chat_id": chat_id, "message_id": message_id,
+                                      "disable_notification": True})
+
+    def unpin_message(self, chat_id: str, message_id: int) -> None:
+        self._call("unpinChatMessage", {"chat_id": chat_id, "message_id": message_id})
 
     def delete_message(self, chat_id: str, message_id: int) -> None:
         """Delete a message (a bot may delete incoming messages in a private chat)."""
@@ -1282,6 +1292,12 @@ def handle_callback(
         except TelegramError as exc:
             log.warning("answerCallbackQuery failed: %s", exc)
     action, _, arg = data.partition(":")
+    if action == "td" and arg and desk is not None:  # FEAT-05: Done under the To do now list
+        from jobengine.track import todo_now
+
+        todo_now.mark_done(desk.state, arg, desk.tracking_now().date())
+        refresh_todo(client, s, desk, force=True)
+        return
     count, _, scope = arg.partition(":")  # sc:<n>[:<today|week|all>], a /screen choice
     if action == "sc" and count.isdigit() and desk is not None:
         with Typing(client, sender):
@@ -1542,6 +1558,71 @@ def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,
     replies += _guarded("Leftover credits", desk.leftover_tick)
     if replies:
         send_replies(client, s, str(s.telegram_chat_id), replies)
+    refresh_todo(client, s, desk)  # FEAT-05: at most every 10 minutes
+
+
+def refresh_todo(client: TelegramClient, s: Settings, desk: Desk | None,
+                 force: bool = False) -> None:
+    """FEAT-05 (your choice, 8 Dec): an urgent message for each new urgent item, and the one
+    pinned "To do now" list kept up to date (silent; unpinned when empty). Never raises."""
+    from jobengine.track import todo_now
+
+    if desk is None or desk.state is None:
+        return
+    try:
+        now = desk.tracking_now()
+        if not force and not todo_now.due(desk.state, now):
+            return
+        todo_now.check_tokens(desk.state, desk.s, now.date())
+        found = todo_now.items(desk.state, desk.s, desk.deps.config(), now)
+        _show_todo(client, s, desk.state, found, now)
+    except Exception as exc:  # the list must never stop the bot
+        log.warning("could not refresh the To do now list: %s", exc)
+
+
+def _show_todo(client: TelegramClient, s: Settings, state: Any, found: list[Any],
+               now: datetime) -> None:
+    from jobengine.track import todo_now
+
+    chat = str(s.telegram_chat_id)
+    old = state.get(todo_now.KEY) or {}
+    seen = set(old.get("keys") or [])
+    for item in found:
+        if item.urgent and item.key not in seen:
+            client.send_message(chat, telegram_text(todo_now.URGENT.format(text=item.text), s))
+    keys, body = [i.key for i in found], todo_now.body(found)
+    message_id = old.get("message_id")
+    stamp = now.isoformat(timespec="minutes")
+    if not found:
+        if message_id:
+            try:
+                client.unpin_message(chat, int(message_id))
+                client.edit_message(chat, int(message_id), telegram_text(todo_now.EMPTY, s), [])
+            except TelegramError as exc:
+                log.info("To do now list not cleared: %s", exc)
+        state.set(todo_now.KEY, {"at": stamp})
+        return
+    text = telegram_text(todo_now.text(found, now), s)
+    buttons = todo_now.buttons(found)
+    if message_id and old.get("body") == body:
+        state.set(todo_now.KEY, {**old, "keys": keys, "at": stamp})
+        return
+    if message_id:
+        try:
+            client.edit_message(chat, int(message_id), text, buttons)
+            state.set(todo_now.KEY, {"message_id": message_id, "keys": keys, "body": body,
+                                     "at": stamp})
+            return
+        except TelegramError as exc:  # deleted by you, or too old to edit: a new one
+            log.info("To do now list not edited, sending a new one: %s", exc)
+    message_id = client.send_message(chat, text, buttons, silent=True)
+    if message_id:
+        try:
+            client.pin_message(chat, int(message_id))
+        except TelegramError as exc:
+            log.warning("To do now list not pinned: %s", exc)
+    state.set(todo_now.KEY, {"message_id": message_id, "keys": keys, "body": body,
+                             "at": stamp})
 
 
 SLOW_SECONDS = 90.0

@@ -73,6 +73,15 @@ def fetch_gate():
 
 
 @pytest.fixture(autouse=True)
+def no_todo_list(request, monkeypatch):
+    """FEAT-05: the pinned To do now list (and its urgent messages and daily Gmail token
+    check) would add messages to every test that counts them. Tests marked `todo_now` keep
+    it."""
+    if request.node.get_closest_marker("todo_now") is None:
+        monkeypatch.setattr("jobengine.telegram_bot.refresh_todo", lambda *a, **k: None)
+
+
+@pytest.fixture(autouse=True)
 def no_working_line(request, monkeypatch):
     """F26-03: the "Working on it..." line comes after 2.5 s; a slow CI machine must not add
     it to tests that count messages. Tests marked `working_line` keep the real delay."""
