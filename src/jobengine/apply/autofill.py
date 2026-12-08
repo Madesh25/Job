@@ -30,6 +30,13 @@ from jobengine.config_store import ConfigStore
 from jobengine.settings import Settings
 
 CODE_PREFIX = "JE1:"
+# FEAT-03 (a) (your choice, 8 Dec): every code carries the version of the bookmark it was made
+# for, and a bookmark older than the code says so instead of filling with old rules. Raise it
+# whenever AUTOFILL_JS changes in a way an old bookmark would get wrong.
+BOOKMARK_VERSION = 2
+OLD_BOOKMARK = ("Your Job Engine autofill bookmark is old (version {have}, this code needs "
+                "{need}). Send /autofill, delete the old bookmark and drag the new one onto the "
+                "bar, then click it again. Nothing was filled.")
 MAX_CODE = 3600  # one Telegram message (4096) with the line before it
 PROFILE = {"email": "profile.email", "phone": "profile.phone",
            "linkedin": "profile.linkedin_url", "github": "profile.github",
@@ -95,6 +102,7 @@ def code(s: Settings, config: ConfigStore, state: Any, values: dict[str, Any], *
     """The code for one job, at most MAX_CODE characters: the oldest saved answers go first
     when it is too long, then the cover letter (it is in its own message anyway)."""
     data: dict[str, Any] = {
+        "v": BOOKMARK_VERSION,
         "job": f"{values.get('Company') or ''}, {values.get('Role') or ''}".strip(", "),
         "fields": fields(s, config, values, letter=letter, why=why,
                          salary=saved_salary(state, values.get("Country"))),
@@ -116,11 +124,18 @@ def message(s: Settings, config: ConfigStore, state: Any, values: dict[str, Any]
     return f"{HOW}\n{code(s, config, state, values, letter=letter, why=why)}"
 
 
+def script() -> str:
+    """AUTOFILL_JS with this bookmark's version and the old-bookmark message filled in."""
+    old = json.dumps(OLD_BOOKMARK.replace("{have}", str(BOOKMARK_VERSION)))
+    return (AUTOFILL_JS.replace("__VERSION__", str(BOOKMARK_VERSION))
+            .replace("__OLD_BOOKMARK__", old))
+
+
 def bookmarklet() -> str:
     """The bookmark's address: javascript:void plus AUTOFILL_JS on one line. "void" (Phase 19
     A-05, 3 Nov): Firefox replaces the page with what a javascript: address returns, so the
     script's own messages never showed there."""
-    one_line = " ".join(line.strip() for line in AUTOFILL_JS.strip().splitlines() if line.strip())
+    one_line = " ".join(line.strip() for line in script().strip().splitlines() if line.strip())
     return "javascript:void%20" + quote(one_line, safe="()[]{};,.:=!?&|<>+*/'\"_-$ ").replace(
         " ", "%20")
 
@@ -136,7 +151,9 @@ SETUP = ("Job Engine autofill, set up once per browser (Chrome, Edge or Firefox)
          "click the bookmark, paste the autofill code from the job's Apply pack. Every field it "
          "filled is marked in orange; check them, fill the rest, attach the resume and press "
          "Submit yourself. On Workday, click it again on each page (it remembers the code for "
-         "2 hours in that tab). It always answers with a message: what it filled, or why not.")
+         "2 hours in that tab). It always answers with a message: what it filled, or why not.\n"
+         "When the bot learns new form rules, a code says your bookmark is old: then send "
+         "/autofill again and replace the bookmark (FEAT-03).")
 
 
 def setup_page() -> bytes:
@@ -210,6 +227,12 @@ AUTOFILL_JS = r"""
     } catch (e) { alert('The code could not be read: copy it again from Telegram.'); return; }
     try { sessionStorage.setItem(KEY, JSON.stringify({at: Date.now(), data: data})); }
     catch (e) { console.warn('autofill code not kept', e); }
+  }
+  const VERSION = __VERSION__;
+  if ((data.v || 1) > VERSION) {
+    try { sessionStorage.removeItem(KEY); } catch (e) { console.warn('not cleared', e); }
+    alert(__OLD_BOOKMARK__.replace('{need}', String(data.v)));
+    return;
   }
   const f = data.fields || {};
   const NOT_SPONSOR = new RegExp('\\bauthori[sz]|\\beligib|\\bright to work\\b|\\blegally\\b|' +
