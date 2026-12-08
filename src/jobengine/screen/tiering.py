@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import date
 
-from jobengine.reference import Backing, Reference
+from jobengine.reference import Backing, Reference, term_keys
 from jobengine.screen import visa
 from jobengine.screen.gates import unbacked_tools
 from jobengine.screen.models import Extraction, JobRow, MatrixItem, Requirement
@@ -27,6 +28,39 @@ FRESH_BOOST = 3  # as much as stated sponsorship
 WEEK_BOOST = 1  # posted 3 to 7 days ago
 
 
+# AI-MIX-06 (8 Dec, MongoDB on DeepSeek): "Kubernetes certifications" was Strong from
+# Kubernetes (AKS) experience. A certification requirement is backed only by a certification.
+CERTIFICATION = re.compile(r"\bcertif|\bcertified\b|\bcertificate", re.I)
+CERT_NAME = re.compile(r"\bcertif|\b(?:az|ai|dp|sc|pl|ms|md)-\d{3}\b|\bck(?:a|ad|s)\b|"
+                       r"\bassociate\b|\bprofessional\b|\bpractitioner\b|\bspecialty\b", re.I)
+
+
+def is_certification(req: Requirement) -> bool:
+    return req.kind == "certification" or bool(CERTIFICATION.search(req.text or ""))
+
+
+# Programming languages: a Term Map adjacency ("scripting and automation" for Go) is never
+# Strong for one (your row: "Never claim Go itself"). A platform row such as Amazon EKS ->
+# "Kubernetes on AWS" stays Strong.
+LANGUAGES = frozenset({"go", "golang", "java", "python", "ruby", "rust", "c", "c++", "c#",
+                       "csharp", "javascript", "typescript", "scala", "kotlin", "groovy", "php",
+                       "perl", "swift", "elixir", "haskell", "clojure", "dotnet", ".net"})
+
+
+def is_language(term: str) -> bool:
+    return any(key in LANGUAGES for key in term_keys(term))
+
+
+def names_term(term: str, backing: Backing) -> bool:
+    """True when a Term Map row's truthful equivalent names the term itself ("Kubernetes
+    (AKS)" for Kubernetes), False for an adjacency ("scripting and automation" for Golang,
+    whose row says never claim Go itself)."""
+    if backing.kind != "term_map":
+        return True
+    named = {w for key in term_keys(backing.name) for w in key.split()}
+    return any(w in named for key in term_keys(term) for w in key.split())
+
+
 def _strength(backings: list[Backing]) -> tuple[str, Backing | None]:
     for backing in backings:
         if backing.kind == "term_map" or backing.level == "Production":
@@ -39,11 +73,21 @@ def _strength(backings: list[Backing]) -> tuple[str, Backing | None]:
 
 def matrix_item(req: Requirement, ref: Reference, mandatory: bool) -> MatrixItem:
     terms = req.terms or [req.text]
-    backings = [b for b in (ref.lookup(t) for t in terms) if b is not None]
-    if not backings:  # "Scripting language": your best skill of that kind (20 Nov audit)
+    found = [(t, b) for t, b in ((t, ref.lookup(t)) for t in terms) if b is not None]
+    certification = is_certification(req)
+    if certification:  # AI-MIX-06: experience is not a certification
+        found = [(t, b) for t, b in found if CERT_NAME.search(b.name or "")]
+    backings = [b for _t, b in found]
+    if not backings and not certification:  # "Scripting language": your best skill of that
+        # kind (20 Nov audit)
         backings = [b for b in (ref.category_backing(t) for t in [*terms, req.text])
                     if b is not None][:1]
     strength, backing = _strength(backings)
+    if strength == "Strong" and backing is not None and any(
+            is_language(t) and not names_term(t, b) for t, b in found if b is backing):
+        # AI-MIX-06 (8 Dec): "We mostly use Golang" was Strong from the Term Map row
+        # "scripting and automation". A language backed by an adjacency is Transferable.
+        strength = "Transferable"
     named = [t for t in req.terms if t.strip()]
     backed = sum(1 for t in named if ref.lookup(t) is not None)
     if strength == "Strong" and len(named) >= 2 and 2 * backed < len(named):
