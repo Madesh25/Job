@@ -17,11 +17,11 @@ from typing import Any
 
 from jobengine.bot_state import BotState
 from jobengine.config_store import ConfigStore
-from jobengine.llm import LLMError, SearchLLM
+from jobengine.llm import DEFAULT_MODEL, LLMError, SearchLLM, use_claude_once
 from jobengine.notion_repo import StrategyRepo, find_by_ref, page_ref
 from jobengine.settings import Settings
 from jobengine.strategy import validate
-from jobengine.strategy.models import Tip
+from jobengine.strategy.models import Checked, Tip
 from jobengine.strategy.rules_view import adopted_tips, non_negotiables
 from jobengine.sweep.gate import STAMP_KEY
 
@@ -192,17 +192,36 @@ def run_update(deps: StrategyDeps, force: bool = False) -> UpdateResult:
         return UpdateResult(["/update cannot research: ANTHROPIC_API_KEY is not set."])
     max_tips = _setting(deps, config, "max_tips", 8)
     max_searches = _setting(deps, config, "max_searches", 8)
-    try:
+    patterns = deps.s.strategy.get("reject_patterns") or []
+    existing = [v.get("Tip / rule") or "" for _, v in deps.existing()]
+
+    def research() -> Checked:
         raw, urls = llm.complete_json_with_search(
             STAGE, SYSTEM_PROMPT.replace("MAX_TIPS", str(max_tips)),
             user_prompt(deps, config, today, max_tips), max_tokens=MAX_TOKENS,
             max_uses=max_searches, key="update", required="tips")
+        return validate.check(validate.parse_tips(raw, max_tips), urls, patterns, existing)
+
+    try:
+        checked = research()
     except LLMError as exc:
         return UpdateResult([f"/update research failed: {exc}. Nothing was written; the gate "
                              "is unchanged."])
-    patterns = deps.s.strategy.get("reject_patterns") or []
-    existing = [v.get("Tip / rule") or "" for _, v in deps.existing()]
-    checked = validate.check(validate.parse_tips(raw, max_tips), urls, patterns, existing)
+    if not checked.kept and not checked.rejected and checked.no_source:
+        # AI-MIX-04 (8 Dec): Gemini's only tip had no source among its search results, so
+        # 0 tips to review. Research once more on Haiku; its answer counts if it keeps more.
+        undo = use_claude_once(llm, STAGE)
+        if undo is not None:
+            log.info("/update: %d tips without a search source, researching on %s",
+                     checked.no_source, DEFAULT_MODEL)
+            try:
+                again = research()
+                if len(again.kept) + len(again.rejected) > 0:
+                    checked = again
+            except LLMError as exc:  # the first answer stands
+                log.warning("/update research on %s failed: %s", DEFAULT_MODEL, exc)
+            finally:
+                undo()
     run_id = f"{today.strftime('%Y%m%d')}-{secrets.token_hex(2)}"
 
     def create(props: dict[str, Any], n: int) -> str:
