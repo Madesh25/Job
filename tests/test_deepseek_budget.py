@@ -78,15 +78,16 @@ def test_mail_detail_pick_cut_answer_is_asked_again_with_more_room(web):
     assert seen[1]["messages"] == seen[0]["messages"]  # the same question, no cut text
 
 
-def test_prep_gets_twice_its_room_then_all_of_it_and_no_retry_instruction(web):
-    """Part 2 (8 Dec retest): /prep was cut at 1,500 and again at 3,000 on DEV."""
+def test_prep_starts_with_all_the_room_and_no_retry_instruction(web):
+    """Part 2 (8 Dec retest): /prep was cut at 1,500 and again at 3,000 on DEV; AI-MIX-07
+    (retest 2): the first try at 3,000 was cut every time."""
     seen, queue = web
     queue.append(answer('{"questions": [{"q": "Tell me about', finish="length", out=1500))
     queue.append(answer('{"questions": []}'))
     got = client().complete_json("prep", "rules", "job", model=MODEL, max_tokens=1500)
     assert got == {"questions": []}
-    assert [s["max_tokens"] for s in seen] == [1500 * DEEPSEEK_ROOM_FACTOR,
-                                               DEEPSEEK_MAX_TOKENS]
+    # AI-MIX-07: a long answer (1,500 or more) starts with all the room
+    assert [s["max_tokens"] for s in seen] == [DEEPSEEK_MAX_TOKENS, DEEPSEEK_MAX_TOKENS]
     assert len(seen[1]["messages"]) == 2
 
 
@@ -113,6 +114,13 @@ def test_prose_still_gets_the_retry_instruction(web):
     assert client().complete_json("prep", "r", "u", model=MODEL) == {"ok": True}
     assert seen[1]["messages"][-1]["content"].startswith("Return only valid JSON")
     assert seen[1]["max_tokens"] == seen[0]["max_tokens"]
+
+
+def test_a_short_answer_gets_twice_its_room(web):
+    seen, queue = web
+    queue.append(answer('{"kind": "reply"}'))
+    client().complete_json("reply", "r", "u", model=MODEL, max_tokens=700)
+    assert seen[0]["max_tokens"] == 700 * DEEPSEEK_ROOM_FACTOR
 
 
 def test_the_log_line_shows_finish_and_reasoning(web, caplog):

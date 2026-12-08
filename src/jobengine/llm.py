@@ -1054,6 +1054,10 @@ DEEPSEEK_MAX_TOKENS = 8000
 # AI-MIX-03 part 2 (8 Dec): DeepSeek writes more than Claude for the same answer (its
 # reasoning counts as output), so it gets this many times the stage's room.
 DEEPSEEK_ROOM_FACTOR = 2
+# AI-MIX-07 (8 Dec, retest 2): /prep's first try was cut at 3,000 every time (reasoning
+# 3,000), so each /prep made 2 calls and took about 75 s. A long answer (the stage asks for
+# this much or more: /prep, screening, form answers, resumes) starts with all the room.
+DEEPSEEK_LONG_ANSWER = 1500
 
 
 def deepseek_key_problem(s: Settings, get: Callable[..., Any] | None = None) -> str | None:
@@ -1107,8 +1111,9 @@ class DeepSeekLLM:
         base: list[dict[str, Any]] = [{"role": "system", "content": system},
                                       {"role": "user", "content": user}]
         messages = base
-        budget = min(max(max_tokens * DEEPSEEK_ROOM_FACTOR, DEEPSEEK_MIN_TOKENS),
-                     DEEPSEEK_MAX_TOKENS)
+        budget = (DEEPSEEK_MAX_TOKENS if max_tokens >= DEEPSEEK_LONG_ANSWER else
+                  min(max(max_tokens * DEEPSEEK_ROOM_FACTOR, DEEPSEEK_MIN_TOKENS),
+                      DEEPSEEK_MAX_TOKENS))
         for attempt in (1, 2):
             try:
                 data = http.post_json(
