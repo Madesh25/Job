@@ -68,7 +68,9 @@ CATEGORY_OF = {term: category for category, terms in CATEGORY_TERMS.items() for 
 # Words a posting puts around a tool name that do not change the tool: "MS Azure", "Linux
 # OS", "Apache Kafka", "HashiCorp Vault". Only dropped when a word is left.
 FILLER_WORDS = frozenset({"ms", "microsoft", "os", "operating", "system", "systems", "apache",
-                          "hashicorp", "amazon"})
+                          "hashicorp", "amazon",
+                          # AI-MIX-06 (8 Dec): MongoDB's "Linux distributions" was a gap.
+                          "distribution", "distributions", "distro", "distros"})
 # Other names of the same thing, in canonical form.
 SYNONYMS = {
     "amazon web services": "aws",
