@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
 
 from jobengine.jdtrim import trim_jd
-from jobengine.llm import DEFAULT_MODEL, LLMClient, LLMError
+from jobengine.llm import DEFAULT_MODEL, LLMClient, LLMError, use_claude_once
 from jobengine.screen.models import Extraction, Language, Quoted, Requirement
 
 STAGE = "score"
@@ -228,7 +227,7 @@ def extract(
     if not full or requirement_count(ext) >= MIN_REQUIREMENTS:
         return ext, dropped
     for attempt in ("again", "claude"):
-        undo = _on_claude(llm) if attempt == "claude" else (lambda: None)
+        undo = use_claude_once(llm, STAGE) if attempt == "claude" else (lambda: None)
         if undo is None:
             break
         log.info("%s at %s: %d requirements kept (%s dropped), asking %s", title, company,
@@ -246,28 +245,6 @@ def extract(
         if requirement_count(ext) >= MIN_REQUIREMENTS:
             break
     return ext, dropped
-
-
-def _on_claude(llm: Any) -> Callable[[], None] | None:
-    """Send the screening stage to Haiku for one call (the router's override, like "Rebuild
-    with Claude"); returns how to undo it, or None when the stage is on Claude already or the
-    client cannot be switched."""
-    overrides = getattr(llm, "overrides", None)
-    model = getattr(llm, "model", None)
-    if not isinstance(overrides, dict) or not callable(model):
-        return None
-    if str(model(STAGE)).startswith("claude-"):
-        return None
-    before = overrides.get(STAGE)
-    overrides[STAGE] = DEFAULT_MODEL
-
-    def undo() -> None:
-        if before is None:
-            overrides.pop(STAGE, None)
-        else:
-            overrides[STAGE] = before
-
-    return undo
 
 
 def request_text(title: str, company: str, country: str, jd: str) -> str:

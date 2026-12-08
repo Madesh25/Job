@@ -860,11 +860,28 @@ class GeminiLLM:
         webs = [c.get("web") or {} for c in grounding.get("groundingChunks") or []
                 if isinstance(c, dict)]
         chunks = [self._real_url(str(w.get("uri") or "")) for w in webs]
+        real = {str(w.get("uri") or ""): u for w, u in zip(webs, chunks, strict=True) if u}
+        self._own_sources(raw, real)
         if titles is not None:  # Google gives the site name here, not the page title
             titles.update({u: str(w.get("title") or "") for u, w in zip(chunks, webs,
                                                                          strict=True) if u})
         attach_sources(raw, grounding.get("groundingSupports") or [], chunks)
         return raw, list(dict.fromkeys(u for u in chunks if u))
+
+    def _own_sources(self, raw: dict[str, Any], real: dict[str, str]) -> None:
+        """AI-MIX-04 (8 Dec): a source the model wrote itself as a Google grounding redirect
+        link becomes the address behind it, so the /update source check can match it with
+        the search results (before, such a tip was dropped as "without a search source")."""
+        for items in raw.values():
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict) or not item.get("sources"):
+                    continue
+                own = item["sources"]
+                own = [own] if isinstance(own, str) else list(own)
+                item["sources"] = [real.get(str(u)) or self._real_url(str(u))
+                                   if str(u).startswith(GROUNDING_REDIRECT) else u
+                                   for u in own]
+                item["sources"] = [u for u in item["sources"] if u]
 
     def _real_url(self, url: str) -> str:
         """The address behind a Google grounding redirect link ("" when it cannot be read)."""
@@ -879,6 +896,28 @@ class GeminiLLM:
         except http.HttpError as exc:
             log.info("grounding link not resolved: %s", exc)
             return ""
+
+
+def use_claude_once(llm: Any, stage: str) -> Callable[[], None] | None:
+    """Send `stage` to Haiku for the next call (the router's override, like "Rebuild with
+    Claude"); returns how to undo it, or None when the stage is on Claude already or the
+    client cannot be switched (AI-MIX-05 screening, AI-MIX-04 /update)."""
+    overrides = getattr(llm, "overrides", None)
+    model = getattr(llm, "model", None)
+    if not isinstance(overrides, dict) or not callable(model):
+        return None
+    if str(model(stage)).startswith("claude-"):
+        return None
+    before = overrides.get(stage)
+    overrides[stage] = DEFAULT_MODEL
+
+    def undo() -> None:
+        if before is None:
+            overrides.pop(stage, None)
+        else:
+            overrides[stage] = before
+
+    return undo
 
 
 def answer_items(raw: Any, key: str) -> list[Any]:
@@ -1244,6 +1283,9 @@ class ModelRouter:
                     keys = ", ".join(sorted(map(str, raw))) or "none"
                     raise LLMError(f"Gemini answer for {stage} had no {required} "
                                    f"(keys: {keys}; {len(urls)} search results)")
+                if required and not urls:  # AI-MIX-04: no source can pass the check
+                    raise LLMError(f"Gemini answer for {stage} had no search results "
+                                   "(it did not search, or no result link was resolved)")
                 return raw, urls
             except LLMError as exc:
                 if not fallback:
