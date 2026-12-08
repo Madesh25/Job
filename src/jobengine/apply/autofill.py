@@ -63,8 +63,12 @@ def fields(s: Settings, config: ConfigStore, values: dict[str, Any], *,
         value = answer(s, config, key)
         if value != MISSING.format(key=key):
             out[key] = value
-    if salary:  # your saved amount for this job's country wins (Phase 23 4-04)
-        out["expected_salary"] = " ".join(salary.split())
+    # Your saved amount for this job's country wins (Phase 23 4-04); else FEAT-04's rules
+    # (the middle of a posted range, or your Config figure, never below the visa minimum
+    # plus 10%), with the amount per year, per month and as a number for the form bot.
+    from jobengine.apply import salary as salary_rules
+
+    out.update(salary_rules.fields(salary_rules.expected(s, config, values), salary))
     for name, key in PROFILE.items():
         if config.get(key):
             out[name] = " ".join(str(config.get(key)).split())

@@ -215,6 +215,36 @@ def saved_for(label: str, saved: Sequence[Mapping[str, str]]) -> str | None:
     return best
 
 
+SALARY_MONTH = re.compile(r"\b(month|monthly|per month|a month|mies\w*|maand\w*)\b")
+SALARY_YEAR = re.compile(r"\b(year|yearly|annual|annually|per annum|a year|gross annual|rok\w*|"
+                         r"jaar\w*)\b")
+SALARY_CURRENCY = re.compile(r"\b(eur|euro|euros|pln|zl|zloty|usd|dollars?|gbp|pounds?)\b")
+CURRENCY_WORDS = {"euro": "EUR", "euros": "EUR", "zl": "PLN", "zloty": "PLN",
+                  "dollar": "USD", "dollars": "USD", "pound": "GBP", "pounds": "GBP"}
+
+
+def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | None, str]:
+    """FEAT-04 (8 Dec): the expected salary as this field asks: per month or per year, only
+    the number in a number field, nothing when it asks in another currency. (value, note)."""
+    text = norm(label)
+    period = ("month" if SALARY_MONTH.search(text) else
+              "year" if SALARY_YEAR.search(text) else None)
+    asked = SALARY_CURRENCY.search(text)
+    ours = values.get("expected_salary_currency")
+    if asked and ours:
+        word = asked.group(1)
+        code = CURRENCY_WORDS.get(word, word.upper())
+        if code != ours:
+            return None, f"no answer yet (it asks in {code}, your figure is in {ours})"
+    if kind == "number":
+        number = values.get(f"expected_salary_{period or 'year'}_number")
+        # no figure: the words, which the number check below names (16 Nov, Teamtailor)
+        return number or values.get("expected_salary"), ""
+    if period and values.get(f"expected_salary_{period}"):
+        return values[f"expected_salary_{period}"], ""
+    return values.get("expected_salary"), ""
+
+
 def rule_for(label: str, values: Mapping[str, str], kind: str) -> str | None:
     # 16 Nov, real Personio form: "Location* (required)" missed the "location" rule.
     text = re.sub(r"( required)+$", "", norm(label))
@@ -383,6 +413,11 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
         if value is None and f.hint and not _words(f.label)[1:]:
             # A one-word label ("First", "Last"): the field's own name says what it asks.
             value = rule_for(norm(f.hint), values, f.kind)
+        if value is not None and source == "profile" and value == values.get("expected_salary"):
+            value, why_not = salary_for(f.label, f.kind, values)
+            if value is None:
+                out.append(Answer(f, note=why_not))
+                continue
         if value is None:
             out.append(Answer(f, note="no answer yet"))
             continue

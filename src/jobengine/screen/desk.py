@@ -1598,6 +1598,21 @@ class Desk:
 
     # ------------------------------------------------------------ Apply pack (PR 11)
 
+    def expected_salary(self, config: Any, values: dict[str, Any]) -> tuple[str | None,
+                                                                            str | None]:
+        """FEAT-04 (your choices, 8 Dec): (the amount, how it was found) for this job. Your
+        saved /answer for the country wins; then the middle of a posted range or your Config
+        figure (apply.salary.<country>), never below the visa minimum plus 10%."""
+        from jobengine.apply import salary as salary_rules
+
+        saved = answers.saved_salary(self.state, values.get("Country"))
+        if saved:
+            return saved, "your saved /answer"
+        found = salary_rules.expected(self.s, config, values)
+        if found is None:
+            return None, None
+        return found.money.text(), found.how
+
     def apply_pack(self, job_id: str, resume_pdf: bytes | None = None) -> list[Reply]:
         """Ready answers for this job's portal form; also saved on the job's Notion page.
         With the approved resume PDF, a cover letter written from it follows (feature 4)."""
@@ -1611,9 +1626,11 @@ class Desk:
             return []
         body = self.repo.read_body(job_id)
         country = values.get("Country")
-        text = pack.build(self.s, self.deps.config(), values, specific_details(body),
+        config = self.deps.config()
+        salary, salary_how = self.expected_salary(config, values)
+        text = pack.build(self.s, config, values, specific_details(body),
                           self.today(), answers.pack_lines(self.state, country),
-                          salary=answers.saved_salary(self.state, country),
+                          salary=salary, salary_how=salary_how,
                           interviews=answers.saved_interviews(self.state, country))
         letter = self.cover_letter(job_id, values, body, resume_pdf)
         if self.deps.write:
