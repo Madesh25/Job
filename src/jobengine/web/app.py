@@ -205,10 +205,12 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
         return {"ok": True, "sent": bool(sent)}
 
     def health() -> dict[str, Any]:
-        """The morning check (track/health_report.py): once a day before the morning run."""
+        """The morning check (track/health_report.py): once a day before the morning run.
+        FEAT-05: the pinned To do now list is refreshed with it."""
         sent = desk.health_report_tick()
         if sent:
             send(sent)
+        tb.refresh_todo(client, s, desk, force=True)
         return {"ok": True, "sent": bool(sent)}
 
     def nudge() -> dict[str, Any]:
@@ -225,6 +227,7 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
         sent = desk.autoapply_tick()
         if sent:
             send(sent)
+        tb.refresh_todo(client, s, desk, force=True)  # FEAT-05: every 15 minutes
         return {"ok": True, "sent": len(sent)}
 
     from jobengine.track import run_log

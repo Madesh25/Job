@@ -59,4 +59,5 @@ markers = [
     "posting_age: keeps the sweep.max_posted_age_days filter on (tests/conftest.py)",
     "skill_match: keeps the sweep.min_skill_match check on (tests/conftest.py)",
     "working_line: keeps the 2.5 s \"Working on it...\" line on (tests/conftest.py)",
+    "todo_now: keeps the pinned To do now list on (FEAT-05, tests/conftest.py)",
 ]
