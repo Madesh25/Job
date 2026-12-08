@@ -35,6 +35,22 @@ CERT_NAME = re.compile(r"\bcertif|\b(?:az|ai|dp|sc|pl|ms|md)-\d{3}\b|\bck(?:a|ad
                        r"\bassociate\b|\bprofessional\b|\bpractitioner\b|\bspecialty\b", re.I)
 
 
+# AI-MIX-08 (8 Dec, MongoDB on DeepSeek): "Kubernetes development experience for custom
+# components" and "building Kubernetes Operators or extending the Kubernetes APIs" were
+# Strong from Kubernetes (AKS). Running clusters is not building Operators (Haiku made both
+# gaps): such a requirement is backed only by a skill or row that names that work.
+K8S_WORDS = re.compile(r"\bkubernetes\b|\bk8s\b", re.I)
+K8S_BUILD = re.compile(
+    r"\boperators?\b|\bcontrollers?\b|\bcustom (?:resources?|components?|controllers?)\b|"
+    r"\bcrds?\b|\binternals\b|\bkubernetes apis?\b|\bextending (?:the )?kubernetes\b|"
+    r"\bclient-go\b|\bkubebuilder\b|\boperator sdk\b", re.I)
+
+
+def is_k8s_building(req: Requirement) -> bool:
+    text = " ".join([req.text or "", *req.terms])
+    return bool(K8S_WORDS.search(text) and K8S_BUILD.search(text))
+
+
 def is_certification(req: Requirement) -> bool:
     return req.kind == "certification" or bool(CERTIFICATION.search(req.text or ""))
 
@@ -77,9 +93,12 @@ def matrix_item(req: Requirement, ref: Reference, mandatory: bool) -> MatrixItem
     certification = is_certification(req)
     if certification:  # AI-MIX-06: experience is not a certification
         found = [(t, b) for t, b in found if CERT_NAME.search(b.name or "")]
+    building = is_k8s_building(req)
+    if building:  # AI-MIX-08: running clusters is not building Operators
+        found = [(t, b) for t, b in found if K8S_BUILD.search(b.name or "")]
     backings = [b for _t, b in found]
-    if not backings and not certification:  # "Scripting language": your best skill of that
-        # kind (20 Nov audit)
+    if not backings and not certification and not building:
+        # "Scripting language": your best skill of that kind (20 Nov audit)
         backings = [b for b in (ref.category_backing(t) for t in [*terms, req.text])
                     if b is not None][:1]
     strength, backing = _strength(backings)

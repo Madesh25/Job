@@ -64,3 +64,49 @@ def test_linux_distributions_is_linux():
     assert strengths(req("Linux distributions", "Linux distributions"), ref=BASE) == [
         ("Strong", "Linux")]
     assert strengths(req("Linux distros", "Linux distros"), ref=BASE) == [("Strong", "Linux")]
+
+
+# AI-MIX-08 (8 Dec, /screen MongoDB on DeepSeek): the table said "Strong | major public cloud
+# providers | AWS" while the Gaps column listed "public cloud providers", and two Kubernetes
+# Operator requirements were Strong from Kubernetes (AKS).
+
+
+def test_the_gaps_column_agrees_with_the_table():
+    from jobengine.screen.gates import unbacked_tools
+
+    cloud = req("major public cloud providers", "public cloud providers")
+    e = Extraction(mandatory_requirements=[cloud, req("Cobol", "Cobol")])
+    assert strengths(cloud, ref=BASE) == [("Strong", "AWS")]
+    assert unbacked_tools(e, BASE) == ["Cobol"]
+
+
+def test_building_kubernetes_operators_is_not_running_clusters():
+    for text, terms in (
+            ("building Kubernetes Operators or extending the Kubernetes APIs",
+             ["Kubernetes Operators", "Kubernetes APIs"]),
+            ("Kubernetes development experience for custom components", ["Kubernetes"]),
+            ("writing Kubernetes controllers and CRDs", ["Kubernetes"])):
+        r = req(text, *terms)
+        assert strengths(r, ref=BASE) == [("Gap", None)], text
+        from jobengine.screen.gates import unbacked_tools
+        assert unbacked_tools(Extraction(mandatory_requirements=[r]), BASE) == terms
+
+
+def test_kubernetes_work_without_building_is_still_strong():
+    assert strengths(req("Kubernetes in production on AKS", "Kubernetes"), ref=BASE) == [
+        ("Strong", "Kubernetes")]
+    from jobengine.screen.tiering import is_k8s_building
+
+    # no Kubernetes named: the Operator rule does not apply
+    assert not is_k8s_building(req("Support the operators of our trading desk", "Excel"))
+    assert is_k8s_building(req("Kubernetes development experience for custom components"))
+
+
+def test_an_operator_skill_backs_an_operator_requirement():
+    from jobengine.reference import Skill
+
+    ref = Reference(skills=[*BASE.skills, Skill(row_id="sk-op", name="Kubernetes Operators",
+                                                level="Production", category="Containers")],
+                    term_map=BASE.term_map)
+    assert strengths(req("building Kubernetes Operators", "Kubernetes Operators"), ref=ref) \
+        == [("Strong", "Kubernetes Operators")]

@@ -34,8 +34,10 @@ UOP = [Quoted(value="UoP", quote="q")]
 
 def ext(gaps=0, **kw):
     nice = [req(f"Gap {i}", "Cobol", kind="other") for i in range(gaps)]
+    # AI-MIX-08: "Kubernetes operators" is a gap now (running clusters is not building
+    # Operators), so the second backed requirement is plain Kubernetes work.
     base = dict(mandatory_requirements=[req("Kubernetes", "Kubernetes"),
-                                        req("Kubernetes operators", "Kubernetes")],
+                                        req("Kubernetes in production", "Kubernetes")],
                 nice_to_have=nice,
                 contract_types=UOP)
     base.update(kw)
@@ -75,7 +77,7 @@ def test_apply_high_needs_zero_gaps_large_employer_and_permanent():
 def must_gaps(n, **kw):
     """A job with n mandatory requirements you lack (not tools)."""
     return ext(mandatory_requirements=[req("Kubernetes", "Kubernetes"),
-                                       req("Kubernetes operators", "Kubernetes"),
+                                       req("Kubernetes in production", "Kubernetes"),
                                        *(req(f"Gap {i}", "Cobol", kind="other")
                                          for i in range(n))], **kw)
 
