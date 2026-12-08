@@ -495,6 +495,13 @@ NO_FULL_JD = ("Only a short snippet of the job description was found, so the mat
               "checked. Open the link to read the job, or paste it with /jd <link>.")
 
 
+def _has_key(provider: str, settings: Any) -> bool:
+    """The account's keys are set (Leftover credits: every account)."""
+    if provider == "tomba":
+        return bool(settings.tomba_api_key and settings.tomba_api_secret)
+    return bool(getattr(settings, f"{provider}_api_key", None))
+
+
 def short_link(url: str | None) -> str | None:
     """A LinkedIn alert link without its tracking query (it made the /pending card huge,
     5 Oct test P7); any other link as it is."""
@@ -2474,55 +2481,56 @@ class Desk:
         return [Reply(text[:MAX_TEXT], [("Referral asks", f"rf:{short_id(job_id)}")])]
 
     def leftover_tick(self) -> list[Reply]:
-        """Your idea of 23 Oct: on the last day before Prospeo or Hunter renews, the credits
-        left are spent on your connections (Target Companies first). Asked once a day."""
-        from jobengine.contacts import balance
+        """Your idea of 23 Oct, built in full 8 Dec (contacts/leftover.py): on the last day
+        before an account renews, its credits left are spent: your LinkedIn connections,
+        then contacts at Target Companies with no job yet, then checks of Unverified
+        emails. Every account of Prospeo, Hunter and Tomba. Asked once a day."""
         from jobengine.contacts import connection_lookup as lookup
+        from jobengine.contacts import leftover
+        from jobengine.contacts.finder import accounts
 
         c = self.contacts
-        if c is None or self.connections is None or self.state is None:
+        if c is None or self.state is None:
             return []
-        live = [name for name, key in (("prospeo", self.s.prospeo_api_key),
-                                       ("hunter", self.s.hunter_api_key))
-                if key and paid_api_allowed(name, self.s)]
+        live = [(name, account, settings) for name in leftover.PROVIDERS
+                if paid_api_allowed(name, self.s) for account, settings in accounts(name, self.s)
+                if _has_key(name, settings)]
         today = self.today()
         if not live or lookup.checked_today(self.state, today):
             return []
+        config = c.config()
+        months = config.get_int("contacts.cache_months") or int(
+            self.s.contacts.get("cache_months", 6))
+        renewal = {"hunter": self.s.contacts.get("hunter_renewal_day"),
+                   "tomba": self.s.contacts.get("tomba_renewal_day")}
         replies: list[Reply] = []
         rows: list[Any] | None = None
-        for name in live:
+        jobs: list[dict[str, Any]] | None = None
+        targets = list(c.reference().companies)
+        for name, account, settings in live:
             request = c.request(name)
             try:
-                if name == "prospeo":
-                    left, days = balance.prospeo_account(self.s, request)
-                    renews = lookup.renewal_from_days(days, today)
-                else:
-                    left, reset = balance.hunter_account(self.s, request)
-                    renews = (lookup.renewal_from_date(reset) or lookup.renewal_from_day(
-                        self.s.contacts.get("hunter_renewal_day"), today))
+                left, renews = leftover.account_balance(name, settings, request, today,
+                                                        renewal.get(name))
             except (http.HttpError, ValueError, TypeError) as exc:
-                log.warning("%s balance not read for the leftover run: %s", name, exc)
+                log.warning("%s balance not read for the leftover run: %s", account, exc)
                 continue
-            if not lookup.leftover_due(self.state, name, left, renews, today):
+            if not lookup.leftover_due(self.state, account, left, renews, today):
                 continue
             assert renews is not None and left is not None
-            if rows is None:
+            if rows is None and self.connections is not None:
                 rows = self.connections.rows()
-            targets = list(c.reference().companies)
-            limit = min(left, lookup.MAX_LEFTOVER)
-            if name == "prospeo":
-                key = str(self.s.prospeo_api_key)
-                out = lookup.run(self.connections, lookup.prospeo_picks(rows, targets, limit),
-                                 lambda row, r=request, k=key: lookup.prospeo_lookup(row, r, k),
-                                 pause=lambda: c.sleep(lookup.PROSPEO_PAUSE))
-            else:
-                key = str(self.s.hunter_api_key)
-                out = lookup.run(self.connections, lookup.hunter_picks(rows, targets, limit),
-                                 lambda pick, r=request, k=key: lookup.hunter_lookup(
-                                     pick[0], pick[1], r, k))
-            lookup.mark_done(self.state, name, renews)
-            why = f"{left} credits left, new credits on {renews:%d %b}"
-            replies.append(Reply(lookup.summary(name.title(), out, why)))
+            if jobs is None:
+                jobs = [v for _, v in self.repo.query_rows()] if self.repo is not None else []
+            spent = leftover.spend(
+                name, account, settings, request, left, connections=self.connections,
+                connection_rows=rows, targets=targets, contacts=c.contacts, job_rows=jobs,
+                today=today, months=months, pause=lambda: c.sleep(lookup.PROSPEO_PAUSE),
+                patterns=self.s.contacts.get("title_patterns"))
+            lookup.mark_done(self.state, account, renews)
+            line = spent.line() + f" New credits on {renews:%d %b}."
+            leftover.note_report(self.state, today, [line])
+            replies.append(Reply(line))
         return replies
 
     def referral_mail_tap(self, job_id: str) -> list[Reply]:
@@ -3450,6 +3458,9 @@ class Desk:
                 waiting = [f"{len(pending_rows(self.repo))} job(s) in /pending",
                            f"{len(no_jd)} need a description, all days ({recent} of the last "
                            f"{JD_DAYS} days: /jd)"]
+                from jobengine.contacts import leftover
+
+                waiting += leftover.report_lines(self.state, today)  # one line per account
             except Exception as exc:  # the report still comes without these two counts
                 log.warning("daily report: could not count waiting jobs: %s", exc)
         entry = day_ledger.day(self.state, today)
