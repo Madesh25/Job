@@ -320,6 +320,26 @@ def _no_comment(text: str) -> str:
 _ACRONYM = re.compile(r"[A-Z0-9][A-Z0-9/+.#-]+")
 
 
+def _named(text: str) -> bool:
+    """A tool's name: a known one, or written with a capital, a digit or a slash after its
+    first letter ("CI/CD", "SQL/Oracle", "Apache Kafka"); "audit" is a field word."""
+    from jobengine.reference import TOOL_NAMES
+
+    text = text.strip(" .;:-")
+    return bool(text) and (text.casefold() in TOOL_NAMES
+                           or bool(re.search(r"[A-Z0-9/]", text[1:])))
+
+
+def _named_pair(piece: str) -> list[str]:
+    """F27-09 (7 Dec, Full test 2): /gaps showed "Kubernetes and CI/CD" and "Apache Kafka and
+    SQL/Oracle" as one skill each. Two tool names joined by "and" are two skills; "compliance
+    and audit" stays one."""
+    left, sep, right = piece.partition(" and ")
+    if sep and " and " not in right and _named(left) and _named(right):
+        return [left.strip(), right.strip()]
+    return [piece]
+
+
 def _tool_run(piece: str) -> list[str]:
     """Three or more tool names in a row with nothing between them ("Linux Kubernetes CI/CD"),
     each a known tool (reference.TOOL_NAMES) or an acronym; [] otherwise ("Azure DevOps")."""
@@ -333,7 +353,7 @@ def _tool_run(piece: str) -> list[str]:
     return []
 
 
-def requirement_skills(text: str | None) -> list[str]:
+def requirement_skills(text: str | None, pairs: bool = False) -> list[str]:
     """P9: the skills a requirement names, short ("Istio or Linkerd" -> Istio, Linkerd;
     "Certifications such as AZ-400, AZ-104" -> AZ-400, AZ-104), or [] when it names none
     (a field, a soft skill, a sentence)."""
@@ -352,6 +372,8 @@ def requirement_skills(text: str | None) -> list[str]:
     pieces = [p for p in re.split(r"\s*,\s*|\s+(?:and/or|or)\s+", raw) if p.strip()]
     if len(pieces) > 1 and any(len(p.split()) > 3 for p in pieces):
         pieces = [raw]  # a sentence with a comma in it, not a list of skills
+    if pairs:  # F27-09: gap lists only; a card's Why line keeps "X and Y"
+        pieces = [part for piece in pieces for part in _named_pair(piece)]
     out: list[str] = []
     for piece in pieces:
         piece = re.sub(r"^(?:and|or|&)\s+", "", piece.strip(" .;:-"), flags=re.I)
@@ -410,7 +432,7 @@ def clean_gaps(gaps: list[str]) -> list[str]:
     """Every skill the Gaps items name, each once (P9)."""
     out: list[str] = []
     for gap in gaps:
-        for skill in requirement_skills(gap):
+        for skill in requirement_skills(gap, pairs=True):
             if skill.casefold() not in (o.casefold() for o in out):
                 out.append(skill)
     return out
