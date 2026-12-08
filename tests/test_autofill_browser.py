@@ -187,3 +187,20 @@ def test_questions_seen_on_real_forms_get_the_right_answer_or_none(tmp_path):
     assert s["dpn"] == "Select..."  # a privacy notice is not the notice period
     assert s["gender2:x"] is True
     assert s["perm"] == "Yes, I am an EU citizen"  # "Yes" is the start of that choice
+
+
+@needs_browser
+def test_an_old_bookmark_says_so_and_fills_nothing(tmp_path):
+    """FEAT-03 (a) (your choice, 8 Dec): a code made for a newer bookmark."""
+    result = run(tmp_path, {**DATA, "v": autofill.BOOKMARK_VERSION + 1})
+    alert = result["dialogs"][-1]["message"]
+    assert alert.startswith("Your Job Engine autofill bookmark is old (version "
+                            f"{autofill.BOOKMARK_VERSION}, this code needs "
+                            f"{autofill.BOOKMARK_VERSION + 1}).")
+    assert result["state"]["fn"] == "" and not result["state"]["SUBMITTED"]
+
+
+@needs_browser
+def test_a_code_for_this_bookmark_fills_as_before(tmp_path):
+    result = run(tmp_path, {**DATA, "v": autofill.BOOKMARK_VERSION})
+    assert result["state"]["fn"] == "Test"
