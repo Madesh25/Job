@@ -11,6 +11,7 @@ from jobengine import http
 from jobengine.llm import (
     DEEPSEEK_MAX_TOKENS,
     DEEPSEEK_MIN_TOKENS,
+    DEEPSEEK_ROOM_FACTOR,
     DeepSeekLLM,
     LLMError,
     Usage,
@@ -73,17 +74,19 @@ def test_mail_detail_pick_cut_answer_is_asked_again_with_more_room(web):
     job = type("Job", (), {"role": "DevOps Engineer", "company": "Acme"})()
     got = pick_detail(["Kubernetes platform work", "on-call for payments"], job, Router())
     assert got == "on-call for payments"
-    assert [s["max_tokens"] for s in seen] == [DEEPSEEK_MIN_TOKENS, 2 * DEEPSEEK_MIN_TOKENS]
+    assert [s["max_tokens"] for s in seen] == [DEEPSEEK_MIN_TOKENS, DEEPSEEK_MAX_TOKENS]
     assert seen[1]["messages"] == seen[0]["messages"]  # the same question, no cut text
 
 
-def test_prep_cut_answer_gets_twice_the_room_and_no_retry_instruction(web):
+def test_prep_gets_twice_its_room_then_all_of_it_and_no_retry_instruction(web):
+    """Part 2 (8 Dec retest): /prep was cut at 1,500 and again at 3,000 on DEV."""
     seen, queue = web
     queue.append(answer('{"questions": [{"q": "Tell me about', finish="length", out=1500))
     queue.append(answer('{"questions": []}'))
     got = client().complete_json("prep", "rules", "job", model=MODEL, max_tokens=1500)
     assert got == {"questions": []}
-    assert [s["max_tokens"] for s in seen] == [1500, 3000]
+    assert [s["max_tokens"] for s in seen] == [1500 * DEEPSEEK_ROOM_FACTOR,
+                                               DEEPSEEK_MAX_TOKENS]
     assert len(seen[1]["messages"]) == 2
 
 
@@ -92,14 +95,14 @@ def test_the_room_never_goes_past_the_maximum(web):
     queue.append(answer("{", finish="length"))
     queue.append(answer('{"ok": 1}'))
     client().complete_json("resume", "r", "u", model=MODEL, max_tokens=6000)
-    assert [s["max_tokens"] for s in seen] == [6000, DEEPSEEK_MAX_TOKENS]
+    assert [s["max_tokens"] for s in seen] == [DEEPSEEK_MAX_TOKENS, DEEPSEEK_MAX_TOKENS]
 
 
 def test_cut_twice_says_so(web):
     _seen, queue = web
     queue.append(answer("{", finish="length"))
     queue.append(answer("{", finish="length"))
-    with pytest.raises(LLMError, match=r"not valid JSON twice \(cut at 4000 output tokens\)"):
+    with pytest.raises(LLMError, match=r"not valid JSON twice \(cut at 8000 output tokens\)"):
         client().complete_json("prep", "r", "u", model=MODEL, max_tokens=2000)
 
 

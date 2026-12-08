@@ -1051,6 +1051,9 @@ DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 # answer and made "not valid JSON twice" on DEV.
 DEEPSEEK_MIN_TOKENS = 1024
 DEEPSEEK_MAX_TOKENS = 8000
+# AI-MIX-03 part 2 (8 Dec): DeepSeek writes more than Claude for the same answer (its
+# reasoning counts as output), so it gets this many times the stage's room.
+DEEPSEEK_ROOM_FACTOR = 2
 
 
 def deepseek_key_problem(s: Settings, get: Callable[..., Any] | None = None) -> str | None:
@@ -1089,10 +1092,12 @@ class DeepSeekLLM:
         self, stage: str, system: str, user: str, *, model: str, max_tokens: int = 2000,
         thinking: str | None = None,
     ) -> dict[str, Any]:
-        """AI-MIX-03 (8 Dec): DeepSeek gets at least DEEPSEEK_MIN_TOKENS (the mail detail pick
-        asks for 50 and its answer came back cut). An answer cut at the limit (finish_reason
-        "length") is asked again once with twice the room, up to DEEPSEEK_MAX_TOKENS; any
-        other reply that is not JSON is asked again with RETRY_INSTRUCTION."""
+        """AI-MIX-03 (8 Dec): DeepSeek gets twice the stage's room, at least
+        DEEPSEEK_MIN_TOKENS (the mail detail pick asks for 50 and its answer came back cut).
+        An answer cut at the limit (finish_reason "length") is asked again once with
+        DEEPSEEK_MAX_TOKENS: /prep was cut at 1,500 and again at 3,000 on DEV, where Haiku
+        needs less than 1,500. Any other reply that is not JSON is asked again with
+        RETRY_INSTRUCTION."""
         from jobengine import http
 
         _check_stage(stage)
@@ -1102,7 +1107,8 @@ class DeepSeekLLM:
         base: list[dict[str, Any]] = [{"role": "system", "content": system},
                                       {"role": "user", "content": user}]
         messages = base
-        budget = min(max(max_tokens, DEEPSEEK_MIN_TOKENS), DEEPSEEK_MAX_TOKENS)
+        budget = min(max(max_tokens * DEEPSEEK_ROOM_FACTOR, DEEPSEEK_MIN_TOKENS),
+                     DEEPSEEK_MAX_TOKENS)
         for attempt in (1, 2):
             try:
                 data = http.post_json(
@@ -1138,10 +1144,11 @@ class DeepSeekLLM:
                            else f" (finish_reason {finish})" if finish else "")
                     raise LLMError(f"DeepSeek reply for {stage} was not valid JSON twice"
                                    f"{why}") from None
-                if cut:  # the answer did not fit: the same question with more room
-                    log.warning("deepseek %s reply cut at %s output tokens, asking again "
-                                "with %s", stage, budget, min(budget * 2, DEEPSEEK_MAX_TOKENS))
-                    budget = min(budget * 2, DEEPSEEK_MAX_TOKENS)
+                if cut:  # the answer did not fit: the same question with all the room
+                    log.warning("deepseek %s reply cut at %s output tokens (reasoning %s), "
+                                "asking again with %s", stage, budget, reasoning,
+                                DEEPSEEK_MAX_TOKENS)
+                    budget = DEEPSEEK_MAX_TOKENS
                     messages = base
                 else:
                     messages = [*base, {"role": "assistant", "content": text or "(empty)"},
