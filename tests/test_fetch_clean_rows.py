@@ -41,8 +41,10 @@ def test_a_linkedin_link_keeps_only_the_job_address():
             "&refId=x&midToken=AQ&midSig=1&otpToken=secret&eid=e")
     assert job_link("LinkedIn", href, "4012345678") == \
         "https://www.linkedin.com/jobs/view/4012345678/"
+    # FETCH-02: the other boards lose the mail's tracking too
     other = "https://justjoin.it/job-offer/acme-devops?utm_source=mail"
-    assert job_link("JustJoin IT", other, "acme-devops") == other
+    assert job_link("JustJoin IT", other, "acme-devops") == \
+        "https://justjoin.it/job-offer/acme-devops"
 
 
 def nfj_page(posting):
@@ -93,3 +95,27 @@ def test_an_adzuna_job_that_lands_on_nofluffjobs_gets_its_description():
     read = fulltext.read(job, get_page)
     assert read is not None and not read.description_is_snippet
     assert read.url == landed and "Requirements: Kubernetes" in read.description
+
+
+def test_alert_links_of_other_boards_lose_the_mail_tracking():
+    """FETCH-02 (9 Dec retest): JustJoin IT with utm_ and d=, Glassdoor with guid, uido,
+    jrtk, IrishJobs a click.irishjobs.ie tracking link."""
+    jj = ("https://justjoin.it/job-offer/acme-devops-engineer-warszawa-devops?utm_source="
+          "newsletter&utm_medium=email&utm_campaign=alert&d=AbCdEf123")
+    assert job_link("JustJoin IT", jj, "acme-devops-engineer-warszawa-devops") == \
+        "https://justjoin.it/job-offer/acme-devops-engineer-warszawa-devops"
+    gd = ("https://www.glassdoor.com/partner/jobListing.htm?pos=101&ao=1136043&s=58&guid="
+          "0000018c&src=GD_JOB_AD&t=ESR&extid=1&exst=OL&ist=&ast=OL&vt=e&slr=true&cs=1_abc"
+          "&cb=1702&jobListingId=1009012345678&uido=XYZ&jrtk=5-yul1-0-1hh")
+    assert job_link("Glassdoor", gd, None) == \
+        "https://www.glassdoor.com/partner/jobListing.htm?jobListingId=1009012345678"
+    irish = ("https://click.irishjobs.ie/f/a/AbC~~/AAQRxRA~/RgRn?url=https%3A%2F%2Fwww."
+             "irishjobs.ie%2Fjob%2Fdevops-engineer%2Facme-job101234567%3Futm_source%3Dalert")
+    assert job_link("IrishJobs.ie", irish, None) == \
+        "https://www.irishjobs.ie/job/devops-engineer/acme-job101234567"
+    # a tracking link without the address inside: kept as it is (never opened)
+    opaque = "https://click.irishjobs.ie/f/a/AbC~~/AAQRxRA~/RgRn"
+    assert job_link("IrishJobs.ie", opaque, None) == opaque
+    # another board: only the known tracking keys go
+    other = "https://careers.acme.example/jobs/42?lang=en&utm_source=x&gclid=y"
+    assert job_link("Other", other, None) == "https://careers.acme.example/jobs/42?lang=en"
