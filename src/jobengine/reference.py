@@ -234,6 +234,9 @@ class Skill:
     notes: str = ""
 
 
+USE_JOB_WORDS = "Use the job's word"  # the Term Map checkbox (ATS-02)
+
+
 @dataclass(frozen=True)
 class TermRow:
     row_id: str
@@ -243,6 +246,10 @@ class TermRow:
     category: str | None = None
     notes: str = ""
     evidence: tuple[str, ...] = ()  # Evidence Library page IDs ("Backed by evidence")
+    # ATS-02 (9 Dec, your choice a): you ticked "Use the job's word": the job's own words for
+    # this row ("high availability, disaster recovery") are yours in the ATS check and the
+    # resume. Unticked rows (a tool you lack, like Go or Flux) stay out.
+    use_job_words: bool = False
 
     @property
     def is_gap(self) -> bool:
@@ -333,9 +340,11 @@ class Reference:
                     truthful_equivalent=v.get("Truthful equivalent") or "",
                     status=v.get("Status"), category=v.get("Category"),
                     notes=v.get("Notes") or "",
-                    evidence=tuple(v.get("Backed by evidence") or ()))
+                    evidence=tuple(v.get("Backed by evidence") or ()),
+                    use_job_words=bool(v.get(USE_JOB_WORDS)))
             for pid, v in rows("term_map", ("JD term", "Truthful equivalent", "Status",
-                                            "Category", "Notes", "Backed by evidence"))
+                                            "Category", "Notes", "Backed by evidence",
+                                            USE_JOB_WORDS))
             if v.get("JD term")
         ]
         companies = [
@@ -367,7 +376,8 @@ class Reference:
                     truthful_equivalent=r.get("Truthful equivalent") or "",
                     status=r.get("Status"), category=r.get("Category"),
                     notes=r.get("Notes") or "",
-                    evidence=tuple(r.get("Backed by evidence") or ()))
+                    evidence=tuple(r.get("Backed by evidence") or ()),
+                    use_job_words=bool(r.get(USE_JOB_WORDS)))
             for r in load("term_map.json")
         ]
         companies = [
@@ -408,6 +418,32 @@ class Reference:
                 return Backing(kind="term_map", level=None, row_id=row.row_id,
                                name=row.truthful_equivalent)
         return None
+
+    def owns_word(self, term: str) -> bool:
+        """ATS-02: the word may go into a resume as written: a Skills Inventory skill you own,
+        or a Term Map word you ticked "Use the job's word" for. A Term Map row that only
+        backs an equivalent ("Go" -> "scripting and automation") does not count."""
+        backing = self.lookup(term)
+        if backing is None:
+            return False
+        if backing.kind == "skill":
+            return True
+        row = next((r for r in self.term_map if r.row_id == backing.row_id), None)
+        return bool(row and row.use_job_words)
+
+    def job_word_terms(self, text: str) -> list[str]:
+        """ATS-02: the Term Map words you ticked "Use the job's word" for, as the job writes
+        them, that the job text names ("High availability", "Disaster recovery")."""
+        flat = f" {canon(text)} "
+        out: list[str] = []
+        for row in self.term_map:
+            if not (row.backs and row.use_job_words):
+                continue
+            for term in row.jd_terms:
+                key = canon(term)
+                if key and f" {key} " in flat and term.strip() not in out:
+                    out.append(term.strip())
+        return out
 
     def category_backing(self, term: str) -> Backing | None:
         """Your best owned skill of the kind a general requirement names ("Scripting

@@ -1395,7 +1395,10 @@ class Desk:
             jd, _kind = description(self.repo.read_body(job_id))
             if not jd:
                 return []
-            return self.inventory_terms(self.ranker().keywords(jd).have)
+            have = self.inventory_terms(self.ranker().keywords(jd).have)
+            # ATS-02: the job's words for Term Map rows you ticked "Use the job's word"
+            words = [w for w in self.reference().job_word_terms(jd) if w not in have]
+            return [*have, *words]
         except Exception as exc:  # the build goes on without them
             log.info("job keywords not read for %s: %s", job_id, exc)
             return []
@@ -1417,8 +1420,9 @@ class Desk:
             minimum = int(str(self.deps.config().get(ATS_MIN_KEY) or cover.ATS_MIN).strip())
         except ValueError:
             minimum = cover.ATS_MIN
+        yours = [*self.inventory_terms(words.have), *self.reference().job_word_terms(jd)]
         return cover.ats_line([*words.have, *words.missing], cover.pdf_text(outcome.pdf),
-                              minimum, yours=self.inventory_terms(words.have))
+                              minimum, yours=yours)
 
     def resume_match(self, outcome: BuildOutcome) -> tuple[str | None, list[str]]:
         """(the match line, the job's keywords you have that the resume leaves out). Only

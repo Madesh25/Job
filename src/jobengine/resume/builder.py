@@ -803,8 +803,8 @@ def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> lis
     for term in dict.fromkeys(k.strip() for k in keywords if k and k.strip()):
         if len(added) >= MAX_KEYWORDS or not plan.skills_main:
             break
-        if reference.lookup(term) is None:
-            continue  # never a skill you do not have
+        if not reference.owns_word(term):
+            continue  # never a skill you do not have, nor an unticked Term Map word
         present = any(gate.item_key(i) == gate.item_key(term)
                       for r in plan.skills_main + plan.skills_also for i in r.items)
         if present or _shown_as_label(plan, term):
