@@ -1908,6 +1908,7 @@ class Desk:
         now = self.tracking_now()
         config = self.deps.config()
         ready, unapproved = self._apply_ready()
+        dropped = queue.prune(self.state, ready)  # APPLY-04: queued before APPLY-03
         if args.strip().lower() != "status":
             added, left = queue.add(self.state, config, ready, now,
                                     gate_open=self._submit_open(config, now))
@@ -1916,6 +1917,9 @@ class Desk:
         else:
             head = "Auto-apply queue:"
         head += self._approval_line(unapproved)
+        if dropped:
+            head += (f"\nRemoved {len(dropped)} queued job(s) whose resume you have not "
+                     "approved (queued before 9 Dec).")
         waiting = len(queue.waiting(self.state, now))
         where = ("the bot on this machine fills them, 3 at a time" if self.s.bot_mode != "webhook"
                  else "your laptop if it is on, else Cloud Run, 3 at a time")
@@ -1950,12 +1954,19 @@ class Desk:
 
         now = self.tracking_now()
         config = self.deps.config()
+        ready: list[str] | None = None
         if (config.get("apply.auto") or "false").strip().lower() == "true":
-            queue.add(self.state, config, self._apply_ready()[0], now,
+            ready = self._apply_ready()[0]
+            queue.add(self.state, config, ready, now,
                       gate_open=self._submit_open(config, now))
         elif not queue.waiting(self.state, now):
             return []  # auto-apply off and nothing queued by /autoapply: no Bot State writes
         if self.on_holiday():  # /pause: the queue waits (I8)
+            return []
+        # APPLY-04: a job queued before APPLY-03, or whose resume is no longer approved and
+        # built, is dropped, never filled without its CV.
+        queue.prune(self.state, self._apply_ready()[0] if ready is None else ready)
+        if not queue.waiting(self.state, now):
             return []
         if self.s.bot_mode != "webhook":  # the bot on your laptop is the laptop worker
             queue.laptop_seen(self.state, now)
