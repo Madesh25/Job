@@ -138,8 +138,15 @@ VISA_WORDS = re.compile(r"visa|sponsor|work(?:ing)? permit|residence permit|perm
                         re.I)
 
 
+# SCREEN-02 (9 Dec, Air Apps): "open to support with relocation" became "Sponsorship
+# stated". A relocation sponsorship or package is moving help, not a visa.
+RELOCATION_ONLY = re.compile(r"relocation\s+(?:sponsor\w*|support\w*|packages?|assistance|"
+                             r"bonus|budget|help)", re.I)
+
+
 def _sponsorship(item: Quoted, dropped: list[str]) -> Quoted:
-    if item.value == "stated_yes" and not VISA_WORDS.search(str(item.quote or "")):
+    quote = RELOCATION_ONLY.sub(" ", str(item.quote or ""))
+    if item.value == "stated_yes" and not VISA_WORDS.search(quote):
         dropped.append("sponsorship")
         return Quoted(value="not_mentioned")
     return item

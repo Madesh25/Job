@@ -74,6 +74,10 @@ def pre_gate(row: JobRow, jd_years: int | None, limit: int = MAX_YEARS,
         gate = (3 if label == fit.B2B_ONLY else 7 if label == fit.NO_SPONSORSHIP
                 else 8 if label == fit.FULLY_REMOTE else 2)
         return GateHit(gate, fit.skip_reason(label), label)
+    abroad = fit.onsite_abroad(jd, row.country, row.city)
+    if abroad:  # SCREEN-02: the description places the on-site job in another country
+        return GateHit(2, fit.skip_reason(fit.LOCATION),
+                       f"on site in {abroad}, not {row.city or row.country}")
     return None
 
 
