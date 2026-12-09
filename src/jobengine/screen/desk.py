@@ -1865,6 +1865,26 @@ class Desk:
 
     # ------------------------------------------------------------ auto-apply queue (H8)
 
+    def _apply_ready(self) -> tuple[list[str], int]:
+        """APPLY-03 (9 Dec, your choice a): the jobs auto-apply may queue, oldest first, and
+        how many built resumes still wait for your Approve resume. The form bot attaches only
+        an approved resume (_approved_resume), so a job with a built but unapproved resume
+        was filled without its CV ("no approved resume for this job")."""
+        ready = self._ready()
+        log_repo = self.resume.resume_log if self.resume is not None else None
+        if not ready or log_repo is None:
+            return [], len(ready)
+        approved = {str(job).replace("-", "").lower() for _, row in log_repo.approved_rows()
+                    for job in row.get("Job") or []}
+        queued = [job for job in ready if job.replace("-", "").lower() in approved]
+        return queued, len(ready) - len(queued)
+
+    def _approval_line(self, unapproved: int) -> str:
+        if not unapproved:
+            return ""
+        return (f"\n{unapproved} built resume(s) wait for your Approve resume: not queued (a "
+                "form is filled only with the resume you approved).")
+
     def autoapply_command(self, args: str) -> list[Reply]:
         """/autoapply: queue the jobs whose resume is built (50 a day since 27 Oct);
         /autoapply status: the queue and the auto-submit gate."""
@@ -1872,13 +1892,15 @@ class Desk:
 
         now = self.tracking_now()
         config = self.deps.config()
+        ready, unapproved = self._apply_ready()
         if args.strip().lower() != "status":
-            added, left = queue.add(self.state, config, self._ready(), now,
+            added, left = queue.add(self.state, config, ready, now,
                                     gate_open=self._submit_open(config, now))
             head = (f"Queued {added} job(s) to fill (submitted only when auto-submit is on, "
                     f"else a dry run); {left} more allowed today.")
         else:
             head = "Auto-apply queue:"
+        head += self._approval_line(unapproved)
         waiting = len(queue.waiting(self.state, now))
         where = ("the bot on this machine fills them, 3 at a time" if self.s.bot_mode != "webhook"
                  else "your laptop if it is on, else Cloud Run, 3 at a time")
@@ -1914,7 +1936,7 @@ class Desk:
         now = self.tracking_now()
         config = self.deps.config()
         if (config.get("apply.auto") or "false").strip().lower() == "true":
-            queue.add(self.state, config, self._ready(), now,
+            queue.add(self.state, config, self._apply_ready()[0], now,
                       gate_open=self._submit_open(config, now))
         elif not queue.waiting(self.state, now):
             return []  # auto-apply off and nothing queued by /autoapply: no Bot State writes
