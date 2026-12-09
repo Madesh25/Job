@@ -1252,7 +1252,8 @@ class Desk:
         self.say(Reply(f"Building resume for {values.get('Company')}{who}..."))
         deps = resume_builder.with_claude(self.resume) if claude else self.resume
         outcome = resume_builder.build_resume(
-            deps, page_id, correction=correction, force=force, force_terms=force_terms)
+            deps, page_id, correction=correction, force=force, force_terms=force_terms,
+            keywords=self.owned_job_keywords(page_id))
         if outcome.status == "correction_refused" and correction:
             # "Add anyway": list it in the skills section; you learn it before the interview.
             self.state.set(FORCE_KEY, {"job": page_id, "text": correction})
@@ -1384,6 +1385,20 @@ class Desk:
                                        correction=f"add {', '.join(terms)} to the skills",
                                        force=True, force_terms=terms)
         return [Reply(note, edit=True), *rebuilt]
+
+    def owned_job_keywords(self, job_id: str) -> list[str]:
+        """ATS-01: the job's keywords you have (Skills Inventory names), for the first build,
+        so the resume reaches the ATS target without "Add keywords". [] when unknown."""
+        if self.repo is None:
+            return []
+        try:
+            jd, _kind = description(self.repo.read_body(job_id))
+            if not jd:
+                return []
+            return self.inventory_terms(self.ranker().keywords(jd).have)
+        except Exception as exc:  # the build goes on without them
+            log.info("job keywords not read for %s: %s", job_id, exc)
+            return []
 
     def resume_cover_line(self, outcome: BuildOutcome) -> str | None:
         """Feature 11: how many of the job's keywords you have the final resume shows."""
