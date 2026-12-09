@@ -28,6 +28,8 @@ MONTH = re.compile(r"\b(month|monthly|mo|mth|miesi\w*|maand\w*)\b|/\s*m\b", re.I
 YEAR = re.compile(r"\b(year|yearly|yr|annual|annually|annum|p\.?a|rok\w*|jaar\w*)\b|/\s*y\b",
                   re.I)
 HOUR = re.compile(r"\b(hour|hourly|hr|godz\w*|uur)\b|/\s*h\b", re.I)
+# FETCH-01 (9 Dec): a B2B day rate ("1200 - 1680 PLN a day") is not a salary either.
+DAY = re.compile(r"\b(day|daily|dzie\w*|dag)\b|/\s*d\b", re.I)
 NUMBER = re.compile(r"(\d{1,3}(?:[   .,]\d{3})+|\d+(?:[.,]\d+)?)\s*([kK])?\b")
 CURRENCY = re.compile(r"€|£|\$|zł|\b(?:eur|euro|euros|pln|zl|usd|gbp)\b", re.I)
 # Without a word for the period: below this a month, from it a year (a Polish salary is
@@ -76,8 +78,8 @@ def _currency(text: str) -> str | None:
 
 
 def _period(text: str, amount: float, currency: str | None = None) -> str | None:
-    if HOUR.search(text):
-        return None  # an hourly rate is not a salary the forms ask for
+    if HOUR.search(text) or DAY.search(text):
+        return None  # an hourly or day rate is not a salary the forms ask for
     if MONTH.search(text):
         return "month"
     if YEAR.search(text):

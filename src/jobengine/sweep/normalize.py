@@ -138,6 +138,20 @@ def _without_company(title: str, company: str | None) -> str:
     return title
 
 
+def saved_role(title: str, company: str | None) -> str:
+    """The title as the row's Role: without an "@ Company" ending that names the posting's
+    company (FETCH-01, 9 Dec: "GCP Platform Engineer (B2B) @ Reply Polska" was saved whole;
+    /jd hid it, the row kept it). Any other "@" stays."""
+    title = " ".join((title or "").split())
+    found = re.search(r"\s+@\s+(.+)$", title)
+    if not found or not company:
+        return title
+    tail, name = canon_company(found.group(1)), canon_company(company)
+    if tail and name and (tail == name or tail in name or name in tail):
+        return title[:found.start()].strip() or title
+    return title
+
+
 def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     """V16 company-role-city key, all parts canonical (a "(IE)" style tag, a legal suffix
     and a trailing country or generic word of the company are left out, and so is an
@@ -520,7 +534,7 @@ def normalize(
         source=raw.source,
         board=raw.board,
         company=raw.company.strip(),
-        role=raw.title.strip(),
+        role=saved_role(raw.title, raw.company),
         city=city,
         country=country,
         url=raw.url,

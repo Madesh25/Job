@@ -30,3 +30,19 @@ def test_an_approved_job_without_a_description_waits_for_jd():
     assert {r.page_id for r in waiting_for_jd(jobs, state)} == {"added", "new"}
     counts = work_counts(jobs, state)
     assert (counts.to_screen, counts.waiting_jd) == (1, 2)  # only "full" is left to screen
+
+
+def test_a_noted_row_with_another_status_is_not_offered_to_screen():
+    """FETCH-01 (9 Dec, final test): /status said "4 to screen" and /screen all screened 0:
+    rows a screening run noted without a description (any Status) are not "to screen"."""
+    jobs = FakeJobsRepo([
+        {"page_id": "odd", "Company": "Acme", "Role": "SRE", "Status": "Resume built",
+         "Screen verdict": "Unscreened", "Board": "NoFluffJobs",
+         "URL": "https://nofluffjobs.com/pl/job/sre-acme"},
+        {"page_id": "full", "Company": "Delta", "Role": "SRE", "Status": "New",
+         "Screen verdict": "Unscreened", "Board": "Company site",
+         "URL": "https://careers.delta.example/jobs/1"}])
+    state = FakeBotState()
+    assert work_counts(jobs, state).to_screen == 2
+    waiting.note(state, ["odd"], TODAY)
+    assert work_counts(jobs, state).to_screen == 1

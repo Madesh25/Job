@@ -34,8 +34,24 @@ def _number(value: Any) -> str:
     return str(int(round(float(value))))
 
 
+# FETCH-01 (9 Dec): Adzuna gives the posted figures without a period, so a B2B day rate
+# "1200 - 1680 PLN" read as a monthly salary. The highest figure up to these limits is an
+# hour, a day, a month; above them a year.
+PERIOD_LIMITS = {"PLN": (500, 5000, 60000), "EUR": (150, 2000, 20000)}
+PERIOD_LIMITS_OTHER = (150, 2000, 20000)
+
+
+def period_word(high: float, currency: str) -> str:
+    hour, day, month = PERIOD_LIMITS.get(currency.upper(), PERIOD_LIMITS_OTHER)
+    if high <= hour:
+        return "an hour"
+    if high <= day:
+        return "a day"
+    return "a month" if high <= month else "a year"
+
+
 def salary_text(result: Mapping[str, Any], currency: str) -> str | None:
-    """"{min} - {max} {currency} (Adzuna)", or None when predicted or missing."""
+    """"{min} - {max} {currency} {period} (Adzuna)", or None when predicted or missing."""
     if str(result.get("salary_is_predicted", "0")) == "1":
         return None
     low, high = result.get("salary_min"), result.get("salary_max")
@@ -45,7 +61,8 @@ def salary_text(result: Mapping[str, Any], currency: str) -> str | None:
         amount = f"{_number(low)} - {_number(high)}"
     else:
         amount = _number(low if low is not None else high)
-    return f"{amount} {currency} (Adzuna)".strip()
+    top = max(float(v) for v in (low, high) if v is not None)
+    return f"{amount} {currency} {period_word(top, currency)} (Adzuna)".replace("  ", " ")
 
 
 def _posted(value: str | None) -> date | None:
