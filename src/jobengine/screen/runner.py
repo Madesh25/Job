@@ -348,6 +348,8 @@ def plan_props(
         props["Tech stack"] = terms
     if result.gaps:
         props["Gaps"] = join_gaps(clean_gaps(result.gaps) or result.gaps)  # P9: skills, short
+    elif row.gaps:  # SCREEN-02 (9 Dec, Dot Collective): a gate Skip kept the old Gaps
+        props["Gaps"] = ""
     return props
 
 
@@ -438,7 +440,8 @@ class _Run:
                                   notes=[f"gate {early.gate}: {early.detail} (no AI used)"])
             if self.deps.write:
                 props = {key: value for key, value in plan_props(result, row, status_from).items()
-                         if key in ("Screen verdict", "Status", "Skip reason")} | years_fix
+                         if key in ("Screen verdict", "Status", "Skip reason", "Gaps")} \
+                    | years_fix
                 repo.update(row.page_id, props)
                 repo.append_body(row.page_id, body_section(result, self.today))
                 day_ledger.count(f"screened.{result.verdict}")
