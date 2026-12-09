@@ -461,3 +461,32 @@ def test_approve_resume_sets_resume_built_on_an_approved_row(deps):
     deps.jobs.update(JOB, {"Status": "Approved"})
     assert finalise(deps, out.log_id).status == "approved"
     assert deps.jobs.rows[JOB]["Status"] == "Resume built"
+
+
+def test_the_first_build_puts_in_the_jobs_keywords_you_have():
+    """ATS-01 (9 Dec, final test: ATS 45% on EY and 64% on OPP, "Add keywords" offered
+    after the build): the job's keywords you have go in on the first build, never one
+    nothing backs, and none is marked as forced (they are yours)."""
+    from jobengine.reference import Reference, Skill
+    from jobengine.resume.builder import place_keywords
+    from jobengine.resume.models import Plan, PlanRow
+
+    ref = Reference(skills=[Skill("1", "Python", "Production", category="Scripting"),
+                            Skill("2", "Helm", "Hands-on", category="Containers"),
+                            Skill("3", "Bash", "Production", category="Scripting")])
+    plan = Plan(skills_main=[PlanRow(label="Kubernetes", items=["Docker"]),
+                             PlanRow(label="Scripting", items=["Bash"])], skills_also=[])
+    added = place_keywords(plan, ref, ["Python", "Helm", "Zscaler", "Bash", "Python"])
+    assert added == ["Python", "Helm"]  # Zscaler is not yours; Bash is already there
+    items = [i for row in plan.skills_main for i in row.items]
+    assert "Python" in items and "Helm" in items and "Zscaler" not in items
+    assert plan.forced_skills == []
+
+
+def test_build_resume_never_adds_a_keyword_nothing_backs(deps):
+    out = build_resume(deps, JOB, keywords=["Zscaler", "Crowdstrike"])
+    assert out.status == "built"
+    plan = json.loads(deps.resume_log.read_body(out.log_id)[1])
+    items = [i for row in plan["skills_main"] + plan["skills_also"] for i in row["items"]]
+    assert "Zscaler" not in items and "Crowdstrike" not in items
+    assert plan.get("forced_skills", []) == []

@@ -71,10 +71,16 @@ def pdf_text(pdf: bytes | None) -> str:
 def _named(term: str, text: str) -> bool:
     if re.search(rf"(?<![\w]){re.escape(term)}(?![\w])", text, re.I):
         return True
+    from jobengine.reference import canon_term
     from jobengine.sweep.normalize import canon
 
     wanted = canon(term)
-    return bool(wanted) and f" {wanted} " in f" {canon(text)} "
+    if bool(wanted) and f" {wanted} " in f" {canon(text)} ":
+        return True
+    # ATS-01 (Europe): a British spelling in the job ("containerisation", "optimisation")
+    # and the American one in the resume are the same keyword.
+    spelled = canon_term(term)
+    return bool(spelled) and f" {spelled} " in f" {canon_term(text)} "
 
 
 def main_words(term: str) -> list[str]:
@@ -130,7 +136,9 @@ def cover_line(terms: list[str], resume_text: str, limit: int = 6,
     return line + "."
 
 
-ATS_MIN = 60  # S8 (23 Nov): below this share of the job's key skills, a warning
+# S8 (23 Nov): below this share of the job's key skills, a warning. ATS-01 (9 Dec, your
+# target): 80%.
+ATS_MIN = 80
 
 
 def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
@@ -147,13 +155,27 @@ def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
     share = round(100 * len(named) / len(terms))
     line = (f"ATS check: the resume names {len(named)} of the {len(terms)} tools the job names "
             f"({share}%)")
+    more = [t for t in dict.fromkeys(yours or []) if t and not _names(t, resume_text)]
     if share < minimum:
         line = f"⚠️ {line}, below {minimum}%: screening software may filter it out"
-    more = [t for t in dict.fromkeys(yours or []) if t and not _names(t, resume_text)]
+        owned = {_key(t) for t in yours or []}
+        lacking = [t for t in terms if t not in named and _key(t) not in owned]
+        if lacking and not more:  # ATS-01: why the target cannot be reached honestly
+            from jobengine.reference import tool_names
+
+            shown = ", ".join(dict.fromkeys(tool_names(lacking[:5])))
+            line += (f"; the rest are tools you do not have ({shown}"
+                     f"{' and more' if len(lacking) > 5 else ''}), never added")
     if more:
         line += (f"; {len(more)} more are skills you have (the card's Skill match): Add "
                  "keywords puts them in")
     return line + "."
+
+
+def _key(term: str) -> str:
+    from jobengine.reference import canon_term
+
+    return canon_term(term)
 
 
 # P10 / F25-22 (4 Dec, EY): the letter read as AI-written ("I am writing to express my

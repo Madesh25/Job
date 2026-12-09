@@ -581,9 +581,12 @@ def build_resume(
     correction: str | None = None,
     force: bool = False,
     force_terms: list[str] | None = None,
+    keywords: list[str] | None = None,
 ) -> BuildOutcome:
-    """Build the next revision. Without `force` (the first Approve), an existing build is
-    shown again instead of building another one.
+    """Build the next revision. `keywords` (ATS-01): the job's keywords you have (Skills
+    Inventory), put in the skills tables when the plan left them out, so the first version
+    already names them; a keyword nothing backs is never added. Without `force` (the first
+    Approve), an existing build is shown again instead of building another one.
 
     `force_terms` is your "Add anyway": [] lists the skills named in `correction` although
     they are not backed; named terms are also added to the skills table if the plan left them
@@ -652,6 +655,8 @@ def build_resume(
                              tips=resume_tips)
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
+        if keywords:
+            place_keywords(plan, ctx.reference, keywords)
         if force_terms is not None:
             plan.correction_refused = None
             force_skills(plan, ctx.master, ctx.reference, correction or "", force_terms)
@@ -676,6 +681,8 @@ def build_resume(
         forced = list(plan.forced_skills)
 
         def keep_forced(p: Plan) -> list[str]:
+            if keywords:  # ATS-01: the job's keywords you have, again
+                place_keywords(p, ctx.reference, keywords)
             if forced:  # the master's skills tables are back: list the forced skills again
                 force_skills(p, ctx.master, ctx.reference, correction or "", forced)
             return _gate(deps, ctx, p)
@@ -782,6 +789,29 @@ def _usage_line(llm: Any) -> str | None:
 
 
 # ---------------------------------------------------------------- forced skills
+
+
+# ATS-01 (9 Dec, final test: ATS 45% on EY, 64% on Online Payment Platform, with "Add
+# keywords" offered after the build): the first version names the job's keywords you have.
+MAX_KEYWORDS = 10
+
+
+def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> list[str]:
+    """Put each of the job's keywords you have (backed by your Skills Inventory or Term Map)
+    that the plan left out in the skills row it belongs to. Returns the ones added."""
+    added: list[str] = []
+    for term in dict.fromkeys(k.strip() for k in keywords if k and k.strip()):
+        if len(added) >= MAX_KEYWORDS or not plan.skills_main:
+            break
+        if reference.lookup(term) is None:
+            continue  # never a skill you do not have
+        present = any(gate.item_key(i) == gate.item_key(term)
+                      for r in plan.skills_main + plan.skills_also for i in r.items)
+        if present or _shown_as_label(plan, term):
+            continue
+        _place(plan, term, reference)
+        added.append(term)
+    return added
 
 
 def force_skills(

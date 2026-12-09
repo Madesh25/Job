@@ -28,7 +28,14 @@ NONE_EQUIVALENT = "(none)"
 # Spellings postings use for the same word (20 Nov: NoFluffJobs' Motorola tag "Continous
 # integration/Continous delivery").
 SPELLINGS = {"continous": "continuous", "continious": "continuous", "virtualisation":
-             "virtualization", "containerisation": "containerization"}
+             "virtualization", "containerisation": "containerization",
+             # ATS-01 (9 Dec): European postings use British spelling; the same keyword.
+             "optimisation": "optimization", "organisation": "organization",
+             "modernisation": "modernization",
+             "automatisation": "automation", "authorisation": "authorization",
+             "centre": "center", "licence": "license", "analyse": "analyze",
+             "behaviour": "behavior", "standardisation": "standardization",
+             "monitorisation": "monitoring", "programme": "program"}
 
 
 def canon_term(term: str | None) -> str:
