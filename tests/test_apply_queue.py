@@ -82,14 +82,17 @@ def test_auto_submit_stays_off_until_enough_approved_runs():
         "apply.submit = true")
 
 
-def make_desk(webhook=False):
+def make_desk(webhook=False, approved=4):
     s = settings()
     if webhook:
         s = s.model_copy(update={"bot_mode": "webhook"})
     d = fake_desk(s, FAKE_TODAY, now=Clock())
     d._track_now = lambda: NOW
-    for page_id in list(d.repo.rows)[:4]:
+    for n, page_id in enumerate(list(d.repo.rows)[:4]):
         d.repo.rows[page_id]["Status"] = "Resume built"
+        # APPLY-03: only a job whose resume you approved is queued
+        d.resume.resume_log.create({"Job": [page_id], "Revision": 1,
+                                    "Approved": n < approved}, [])
     d.dry_run_job = lambda ref, form_url=None, submit=False: [Reply(f"dry run {ref}")]
     return d
 
@@ -152,3 +155,20 @@ def test_auto_apply_fills_each_job_once():
     assert len(d.autoapply_tick()) == 1
     assert d.autoapply_tick() == []
     assert d.autoapply_command("")[0].text.startswith("Queued 0 job(s)")
+
+
+def test_a_built_resume_you_did_not_approve_is_not_queued():
+    """APPLY-03 (9 Dec, final test, your choice a): /dryrun Zinkworks, InterSystems and OPP
+    all said "no approved resume for this job": /autoapply queued every Resume built job,
+    while the form bot attaches only an approved resume."""
+    d = make_desk(approved=1)
+    [head] = d.autoapply_command("")
+    assert head.text.startswith("Queued 1 job(s) to fill")
+    assert "3 built resume(s) wait for your Approve resume: not queued" in head.text
+    [status] = d.autoapply_command("status")
+    assert "3 built resume(s) wait for your Approve resume" in status.text
+
+
+def test_no_approved_resume_means_nothing_to_queue():
+    d = make_desk(approved=0)
+    assert d._apply_ready() == ([], 4)  # the auto-apply tick queues from this list too
