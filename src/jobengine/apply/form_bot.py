@@ -124,7 +124,8 @@ SOURCES = {"profile": "your profile and Apply pack", "saved": "your saved answer
            "form": "shown on the form already",
            "resume": "the approved resume for this job",
            "ai": "🤖 AI from your facts: check it",
-           "company": "you have not worked for the company you apply to: check it"}
+           "company": "you have not worked for the company you apply to: check it",
+           "notice": "a data protection notice: acknowledged"}
 
 
 def norm(text: Any) -> str:
@@ -368,6 +369,45 @@ FOLLOW_UP = re.compile(r"^\s*if (?:you )?(?:answered|selected|chose|picked)\b|"
 FOLLOW_UP_NOTE = "a follow-up to another question: left empty (answer it if it applies)"
 
 
+# APPLY-02 (9 Dec, InterSystems on Greenhouse): School, Degree and the "Data Protection
+# Information Notice" are fixed lists, and the answers matched no option. Other words for
+# the same answer, tried in order after it.
+DEGREE_FIELD = re.compile(r"\bdegree\b|\bqualification\b|\beducation level\b")
+SCHOOL_FIELD = re.compile(r"\b(school|university|college|institution|institute)\b")
+NOTICE_FIELD = re.compile(r"\b(data protection|privacy (notice|policy|statement)|gdpr|"
+                          r"information notice|data privacy)\b")
+BACHELOR = re.compile(r"\b(bachelor\w*|b ?e|b ?tech|b ?sc|b ?s|b ?eng|b ?ca|undergraduate)\b")
+MASTER = re.compile(r"\b(master\w*|m ?e|m ?tech|m ?sc|m ?s|m ?eng|m ?ca|mba|postgraduate)\b")
+NOTICE_ANSWERS = ("Acknowledge", "I acknowledge", "I have read", "I agree", "Yes")
+
+
+def alternatives(label: str, value: str) -> list[str]:
+    """Other ways to say `value` for a fixed list: a bachelor's degree as "Bachelor's
+    Degree", a school not on the list as "Other", a data notice as "Acknowledge"."""
+    text, want = norm(label), norm(value)
+    out: list[str] = []
+    if NOTICE_FIELD.search(text):
+        out += list(NOTICE_ANSWERS)
+    elif DEGREE_FIELD.search(text) and not SCHOOL_FIELD.search(text):
+        if MASTER.search(want):
+            out += ["Master's Degree", "Master's", "Master"]
+        elif BACHELOR.search(want):
+            out += ["Bachelor's Degree", "Bachelor's", "Bachelor"]
+    elif SCHOOL_FIELD.search(text):
+        out += ["Other"]
+    return [a for a in out if norm(a) != want]
+
+
+def _school_pick(options: Sequence[str], value: str) -> int | None:
+    """The school option closest to your school's name (90% alike), else None."""
+    from rapidfuzz import fuzz
+
+    want = norm(value)
+    scored = [(fuzz.token_set_ratio(want, norm(o)), i) for i, o in enumerate(options)]
+    best = max(scored, default=(0, -1))
+    return best[1] if best[0] >= 90 else None
+
+
 def plan(fields: Sequence[Field], values: Mapping[str, str],
          saved: Sequence[Mapping[str, str]], resume: str | None = None) -> list[Answer]:
     """An answer for every field, or the reason it stays empty. Nothing is guessed.
@@ -408,6 +448,9 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             out.append(Answer(f, value=f.options[0], source="form"))
             continue
         value, source = saved_for(f.label, saved), "saved"
+        if value is None and f.kind in ("select", "radio", "combobox") \
+                and NOTICE_FIELD.search(norm(f.label)):
+            value, source = NOTICE_ANSWERS[0], "notice"  # APPLY-02: you acknowledge it
         if value is None:
             value, source = rule_for(f.label, values, f.kind), "profile"
         if value is None:
@@ -439,6 +482,12 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             index = choice(options, value)
             if index is None and source == "profile":
                 index = permit_choice(f.label, options, value)
+            if index is None and SCHOOL_FIELD.search(norm(f.label)):
+                index = _school_pick(options, value)
+            for other in alternatives(f.label, value) if index is None else []:
+                index = choice(options, other)
+                if index is not None:
+                    break
             if index is None:
                 out.append(Answer(f, value=value, source=source,
                                   note=f"no option matches \"{value}\""))
@@ -912,11 +961,36 @@ FORM_PAGES = (
 READ_MORE = 6  # a form built by JavaScript after the page loads (Ashby): wait up to 6 s more
 
 
-def form_page(url: str) -> str | None:
-    """The application form's own address for a job page on a known board, else None."""
+RECRUITEE_JOB = re.compile(r"^(https://[^/]+/o/[^/?#]+)/?(?:[?#].*)?$")
+GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
+GREENHOUSE_BOARD_IN_PAGE = re.compile(
+    r"greenhouse\.io/(?:embed/job_board(?:/js)?\?for=|embed/job_app\?for=)([\w-]+)", re.I)
+GREENHOUSE_EMBED = "https://job-boards.greenhouse.io/embed/job_app?for={board}&token={job}"
+HOST_NOISE = ("www", "careers", "career", "jobs", "job", "apply", "work", "join")
+
+
+def form_page(url: str, html: str = "") -> str | None:
+    """The application form's own address for a job page on a known board, else None.
+    APPLY-02 (9 Dec): a Recruitee board on the company's own domain
+    (jobs.onlinepaymentplatform.com/o/<job>, the page names Recruitee) has its form at
+    <job>/c/new; a company page of a Greenhouse job (?gh_jid=) has Greenhouse's embedded form
+    (the board from the page's Greenhouse script, else the site's name)."""
     for pattern, form in FORM_PAGES:
         if pattern.match(url):
             return pattern.sub(form, url)
+    lower = html.lower()
+    if RECRUITEE_JOB.match(url) and "recruitee" in lower:
+        return RECRUITEE_JOB.sub(r"\1/c/new", url)
+    job = GH_JID.search(url)
+    if job:
+        found = GREENHOUSE_BOARD_IN_PAGE.search(html)
+        board = found.group(1).lower() if found else ""
+        if not board:
+            parts = [p for p in (urlsplit(url).hostname or "").lower().split(".")
+                     if p not in HOST_NOISE]
+            board = parts[-2] if len(parts) >= 2 else ""
+        if board:
+            return GREENHOUSE_EMBED.format(board=board, job=job.group(1))
     return None
 
 
@@ -1080,6 +1154,10 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                 if a.source == "form":
                     continue  # it shows an answer already: left as it is
                 chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": a.value or ""})
+                for other in alternatives(f.label, a.value or "") if not chosen else []:
+                    chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": other})
+                    if chosen:  # APPLY-02: "Bachelor's Degree", "Other", "Acknowledge"
+                        break
                 if chosen:
                     a.value = str(chosen)
                 else:  # 16 Nov: typed text alone is lost; it is not an answer
@@ -1220,9 +1298,16 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             links: list[str] = []
             fields, blockers, result.title = _read_settled(page, links)
             landed = page.url
-            known = form_page(page.url)
+            try:
+                html = page.content()
+            except Exception:  # a page that went away: the address alone
+                html = ""
+            known = form_page(page.url, html)
             if known and known not in links:
-                links.append(known)  # 16 Nov: its own form page, when no Apply link leads there
+                if GH_JID.search(page.url):  # APPLY-02: the embedded form is the form
+                    links.insert(0, known)
+                else:
+                    links.append(known)  # 16 Nov: its own form page, when no Apply link leads
             if not blockers and not application_form(fields) and links:
                 # The job's description page (Phase 19, 3 Nov): open its Apply link (a plain
                 # GET, nothing pressed) and read the form there.
