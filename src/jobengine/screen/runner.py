@@ -592,8 +592,14 @@ def screen_pending(
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
     every = unscreened_rows(deps, today)
     rows = [r for r in every if in_scope(r, scope, today)]
-    if len(every) > len(rows):
-        summary.errors.append(_outside_note(scope, len(every) - len(rows)))
+    # FETCH-01 (9 Dec): "24 older jobs: /screen week", then /screen week and /screen all
+    # screened 0: the older rows were waiting for a description. Only rows a run can screen
+    # are offered.
+    noted = set(waiting.noted(deps.state))
+    taken = {r.page_id for r in rows}
+    outside = sum(1 for r in every if r.page_id not in taken and r.page_id not in noted)
+    if outside:
+        summary.errors.append(_outside_note(scope, outside))
     in_batch = len(_batch_rows(deps))
     if in_batch:
         summary.errors.append(f"{in_batch} jobs wait in a half-price batch: /screen collect "
@@ -821,8 +827,11 @@ class WorkCounts:
 
 def work_counts(repo: JobsRepo, state: Any = None) -> WorkCounts:
     waiting = {r.page_id for r in waiting_for_jd(repo, state)}
+    # FETCH-01 (9 Dec): /status said "4 to screen" and /screen all screened 0: rows a
+    # screening run found without a description (noted, any Status) are not "to screen".
+    skip = waiting | set(waiting_noted(state))
     to_screen = sum(1 for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
-                    if v.get("Status") != "Expired" and pid not in waiting)
+                    if v.get("Status") != "Expired" and pid not in skip)
     return WorkCounts(to_screen, len(waiting), len(pending_rows(repo)))
 
 
@@ -832,6 +841,10 @@ WAITING_SCOPE = {"today": "found today", "week": "found this week", "all": "all 
 # those 4 jobs at every run ("4 (over the limit)", then "0 screened") because /jd counted only
 # New rows. An Approved or Screened row without a description waits for /jd too.
 WAITING_STATUSES = (None, "", "New", "Approved", "Screened")
+
+
+def waiting_noted(state: Any) -> dict[str, str]:
+    return waiting.noted(state) if state is not None else {}
 
 
 def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:

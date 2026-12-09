@@ -49,7 +49,8 @@ def test_linkedin_alert_parsed_from_cards():
     assert senior.company == "Northwind Cloud"
     assert senior.location_text == "Dublin, County Dublin, Ireland"
     assert senior.posting_id == "4012345678"
-    assert senior.url.startswith("https://www.linkedin.com/comm/jobs/view/4012345678/")
+    # FETCH-01: the bare job address, without the alert's tracking and login tokens
+    assert senior.url == "https://www.linkedin.com/jobs/view/4012345678/"
     assert senior.description is None and senior.posted_date is None
 
 
@@ -190,10 +191,10 @@ def test_adzuna_fields_and_predicted_salary_not_stored():
     assert first.company == "Vistula Cloud Sp. z o.o."
     assert first.location_area == ("Polska", "Małopolskie", "Kraków")
     assert first.posted_date == date(2026, 9, 29)
-    assert first.salary_text == "18000 - 24000 PLN (Adzuna)"
+    assert first.salary_text == "18000 - 24000 PLN a month (Adzuna)"  # FETCH-01: its period
     assert first.description_is_snippet is True
     assert postings["Senior Site Reliability Engineer"].salary_text is None  # predicted
-    assert postings["Cloud Engineer"].salary_text == "4500 - 6000 EUR (Adzuna)"
+    assert postings["Cloud Engineer"].salary_text == "4500 - 6000 EUR a month (Adzuna)"
     assert http_fake.requested == [
         "https://api.adzuna.com/v1/api/jobs/pl/search/1",
         "https://api.adzuna.com/v1/api/jobs/nl/search/1",
@@ -256,7 +257,8 @@ def test_split_budget(max_calls, countries, expected):
 @pytest.mark.parametrize(
     "result, expected",
     [
-        ({"salary_min": 5000, "salary_max": 5000, "salary_is_predicted": "0"}, "5000 EUR (Adzuna)"),
+        ({"salary_min": 5000, "salary_max": 5000, "salary_is_predicted": "0"},
+         "5000 EUR a month (Adzuna)"),
         ({"salary_min": 5000, "salary_is_predicted": 1}, None),
         ({"salary_is_predicted": "0"}, None),
     ],

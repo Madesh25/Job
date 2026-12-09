@@ -48,6 +48,22 @@ _RATING = re.compile(r"^\d(?:[.,]\d)?\s*★?$|^★\s*\d(?:[.,]\d)?$")
 _TITLE_EXTRAS = re.compile(r"\s+\|\s+")
 
 
+# FETCH-01 (9 Dec): LinkedIn alert links carry trackingId, midToken and otpToken (a login
+# token): they were saved whole in the URL column and the "Earlier link" line. Only the
+# job's own address is kept, built from the alert link itself (never opened).
+
+
+def job_link(board: str, href: str, posting_id: str | None) -> str:
+    """The link to keep for a job in an alert: LinkedIn's bare job address (same host,
+    /jobs/view/<id>/, no query), else the link as it is."""
+    if board != "LinkedIn" or not posting_id or not posting_id.isdigit():
+        return href
+    parts = urlsplit(href)
+    if not parts.hostname:
+        return href
+    return f"https://{parts.hostname}/jobs/view/{posting_id}/"
+
+
 def title_only(text: str) -> str:
     """A title line without what follows " | "."""
     return _TITLE_EXTRAS.split(text.strip())[0].strip(" -|,") or text.strip()
@@ -178,6 +194,7 @@ def parse_alert(message: GmailMessage, gmail_cfg: Mapping[str, Any]) -> list[Raw
 
     postings = []
     for anchor, href, posting_id in found.values():
+        href = job_link(board, href, posting_id)
         lines = _lines(anchor)
         if not lines:
             continue
