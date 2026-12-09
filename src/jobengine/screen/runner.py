@@ -319,6 +319,10 @@ def contacts_to_find(config: Any, s: Settings, verdict: str, row: JobRow,
     return numbers["apply_high" if verdict == "Apply high" else "apply_low"]
 
 
+SCREEN_FLAGS = frozenset({visa.ON_IND, visa.NOT_ON_IND, visa.SALARY_LOW, visa.IE_LOWER_BAND,
+                          visa.SPONSORSHIP_STATED})
+
+
 def plan_props(
     result: ScreenResult, row: JobRow, status_from: tuple[str, ...] = ("New",)
 ) -> dict[str, Any]:
@@ -340,7 +344,11 @@ def plan_props(
         props["Salary"] = str(ext.salary_text.value)
     if row.years_required is None and ext.years is not None:
         props["Years required"] = f"{ext.years}+ years"  # the minimum the LLM read
-    merged = list(row.visa_flags) + [f for f in result.visa_flags if f not in row.visa_flags]
+    # SCREEN-03 (9 Dec, Air Apps): a re-screen kept "Sponsorship stated" from the old screen
+    # (Sponsorship "Not mentioned" now). The flags screening decides are replaced at each
+    # screen; the others (an agency flag from /fetch, one you set) are kept.
+    kept = [f for f in row.visa_flags if f not in SCREEN_FLAGS]
+    merged = kept + [f for f in result.visa_flags if f not in kept]
     if merged != list(row.visa_flags):
         props["Visa flags"] = merged
     terms = tool_terms(ext)

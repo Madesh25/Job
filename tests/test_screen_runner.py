@@ -131,10 +131,11 @@ def test_fabricated_quotes_are_not_written(s, deps):
     assert "Java" not in row["Tech stack"]
 
 
-def test_visa_flags_are_merged_never_removed(s, deps):
+def test_visa_flags_screening_decides_are_replaced_others_kept(s, deps):
+    """SCREEN-03 (9 Dec): before, flags were merged and never removed, so a re-screen kept
+    an old "Sponsorship stated" or salary flag the job no longer has."""
     run(s, deps)
-    assert deps.repo.rows["nl-ind"]["Visa flags"] == ["Salary below visa minimum",
-                                                     "On IND register"]
+    assert deps.repo.rows["nl-ind"]["Visa flags"] == ["On IND register"]
     assert deps.repo.rows["nl-sponsor-yes"]["Visa flags"] == ["On IND register",
                                                              "Sponsorship stated"]
     assert deps.repo.rows["ie-agency"]["Visa flags"] == ["Agency posting (IE)"]
