@@ -4,7 +4,7 @@ import pytest
 
 from jobengine import http
 from jobengine.llm import LLMError
-from jobengine.screen import runner
+from jobengine.screen import runner, visa
 from jobengine.screen.runner import (
     ScreenError,
     description,
@@ -458,3 +458,14 @@ def test_the_short_screen_message():
         "ℹ️ 290 older jobs not screened: /screen week",
         "⚠️ AI failed for X"]
     assert "7,825 tokens" in s.text()  # the full text keeps it (Run Log page)
+
+
+def test_a_free_skip_clears_the_flags_an_older_screen_decided(s, deps):
+    """SCREEN-04 (9 Dec retest): Air Apps was skipped again for free (gate, no AI) but kept
+    "Sponsorship stated": the free skip wrote only Verdict, Status, Skip reason and Gaps."""
+    row = deps.repo.rows["li-no-jd"]
+    row["City"] = "Remote"
+    row["Visa flags"] = [visa.SPONSORSHIP_STATED, visa.AGENCY]
+    [result] = screen_one(s, deps, TODAY, "li-no-jd").results
+    assert (result.verdict, result.llm_used) == ("Skip", False)
+    assert row["Visa flags"] == [visa.AGENCY]  # a flag screening does not decide stays

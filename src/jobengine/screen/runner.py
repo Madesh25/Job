@@ -447,8 +447,11 @@ class _Run:
                                   description_kind=kind, llm_used=False,
                                   notes=[f"gate {early.gate}: {early.detail} (no AI used)"])
             if self.deps.write:
+                # SCREEN-04 (9 Dec retest): "Visa flags" too, so a free skip clears the flags
+                # an older screen decided (Air Apps kept "Sponsorship stated" after SCREEN-03).
                 props = {key: value for key, value in plan_props(result, row, status_from).items()
-                         if key in ("Screen verdict", "Status", "Skip reason", "Gaps")} \
+                         if key in ("Screen verdict", "Status", "Skip reason", "Gaps",
+                                    "Visa flags")} \
                     | years_fix
                 repo.update(row.page_id, props)
                 repo.append_body(row.page_id, body_section(result, self.today))
