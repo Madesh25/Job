@@ -876,6 +876,10 @@ def _place(plan: Plan, term: str, reference: Reference) -> None:
                 if gate.item_key(item) == gate.item_key(inner):
                     row.items[n] = term
                     return
+    row = _kind_row(rows, term, reference)
+    if row is not None:  # ATS-03: "Container orchestration" next to your Kubernetes
+        row.items.append(term)
+        return
     words = _words(term)
     skill = next((s for s in reference.skills if gate.item_key(s.name) == gate.item_key(term)),
                  None)
@@ -888,6 +892,25 @@ def _place(plan: Plan, term: str, reference: Reference) -> None:
             row.items.append(term)
             return
     rows[-1].items.append(term)
+
+
+def _kind_row(rows: list[Any], term: str, reference: Reference) -> Any | None:
+    """The row with most of your skills of the kind `term` names ("container orchestration":
+    the row of Kubernetes, Helm, Docker), or None when it names no kind."""
+    from jobengine.reference import CATEGORY_OF, term_keys
+
+    kind = next((CATEGORY_OF[k] for k in term_keys(term) if k in CATEGORY_OF), None)
+    if kind is None or reference.lookup(term) is not None:
+        return None
+    category = {s.name: s.category for s in reference.skills}
+
+    def count(row: Any) -> int:
+        found = (reference.lookup(item) for item in row.items)
+        return sum(1 for b in found if b is not None and b.kind == "skill"
+                   and category.get(b.name) == kind)
+
+    best = max(rows, key=count, default=None)
+    return best if best is not None and count(best) else None
 
 
 def tidy_rows(plan: Plan, master: MasterResume) -> None:

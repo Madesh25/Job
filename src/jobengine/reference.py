@@ -50,14 +50,18 @@ def canon_term(term: str | None) -> str:
 # Skills Inventory Category. Kinds with no clear skill (virtualization) are not here.
 CATEGORY_TERMS = {
     "Scripting": ("scripting", "scripting language", "scripting languages", "shell scripting",
-                  "scripting skills"),
+                  "scripting skills",
+                  # ATS-03 (10 Dec, StepStone): a kind of skill your Bash and Python are
+                  "scripting and automation", "automation scripting"),
     "CI/CD": ("ci cd", "ci cd tools", "ci cd pipeline", "ci cd pipelines",
               "continuous integration", "continuous delivery", "continuous deployment",
               "continuous integration continuous delivery",
               "continuous integration continuous deployment",
               "continuous integration and continuous delivery",
               "continuous integration and delivery"),
-    "IaC": ("iac", "infrastructure as code"),
+    "IaC": ("iac", "infrastructure as code",
+            # ATS-03 (10 Dec, Booking.com): what your Ansible is
+            "configuration management", "configuration management tools"),
     "Monitoring": ("monitoring", "observability", "monitoring tools",
                    "monitoring and alerting"),
     "Containers": ("containers", "containerization", "container orchestration"),
@@ -165,6 +169,14 @@ def _keys_of(term: str) -> list[str]:
         keys.append(" ".join(words))
     keys.extend(SYNONYMS[k] for k in list(keys) if k in SYNONYMS)
     return keys
+
+
+def kind_word(term: str) -> str:
+    """"container orchestration" -> "Container orchestration", "ci cd pipelines" -> "CI/CD
+    pipelines", "iac" -> "IaC": the canonical key as a resume writes it."""
+    text = re.sub(r"\bci cd\b", "CI/CD", term.strip())
+    text = re.sub(r"\biac\b", "IaC", text)
+    return text[:1].upper() + text[1:]
 
 
 def term_keys(term: str | None) -> list[str]:
@@ -424,10 +436,12 @@ class Reference:
         or a Term Map word you ticked "Use the job's word" for. A Term Map row that only
         backs an equivalent ("Go" -> "scripting and automation") does not count."""
         backing = self.lookup(term)
+        if backing is not None and backing.kind == "skill":
+            return True
+        if self.category_backing(term) is not None:
+            return True  # ATS-03: "Container orchestration", a kind your Kubernetes is
         if backing is None:
             return False
-        if backing.kind == "skill":
-            return True
         row = next((r for r in self.term_map if r.row_id == backing.row_id), None)
         return bool(row and row.use_job_words)
 
@@ -459,6 +473,20 @@ class Reference:
                 return Backing(kind="skill", level=best.level, row_id=best.row_id,
                                name=best.name)
         return None
+
+    def kind_words(self, terms: Iterable[str]) -> list[str]:
+        """ATS-03 (10 Dec, a resume per country): the job's words for a kind of skill that a
+        skill of yours is ("container orchestration": Kubernetes; "configuration management":
+        Ansible), as a resume shows them. Screening already counted them as yours; the resume
+        never named them and the ATS check called them tools you do not have."""
+        out: list[str] = []
+        for term in terms:
+            if self.category_backing(term) is None:
+                continue
+            word = kind_word(term)
+            if word not in out:
+                out.append(word)
+        return out
 
     def is_known_gap(self, term: str) -> bool:
         row = self._terms.get(canon_term(term))

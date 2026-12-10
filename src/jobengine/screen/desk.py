@@ -1395,10 +1395,14 @@ class Desk:
             jd, _kind = description(self.repo.read_body(job_id))
             if not jd:
                 return []
-            have = self.inventory_terms(self.ranker().keywords(jd).have)
+            keywords = self.ranker().keywords(jd)
+            have = self.inventory_terms(keywords.have)
             # ATS-02: the job's words for Term Map rows you ticked "Use the job's word"
             words = [w for w in self.reference().job_word_terms(jd) if w not in have]
-            return [*have, *words]
+            # ATS-03: the job's words for a kind of skill yours are ("Container orchestration")
+            kinds = [w for w in self.reference().kind_words([*keywords.have, *keywords.missing])
+                     if w not in have and w not in words]
+            return [*have, *words, *kinds]
         except Exception as exc:  # the build goes on without them
             log.info("job keywords not read for %s: %s", job_id, exc)
             return []
@@ -1420,7 +1424,8 @@ class Desk:
             minimum = int(str(self.deps.config().get(ATS_MIN_KEY) or cover.ATS_MIN).strip())
         except ValueError:
             minimum = cover.ATS_MIN
-        yours = [*self.inventory_terms(words.have), *self.reference().job_word_terms(jd)]
+        yours = [*self.inventory_terms(words.have), *self.reference().job_word_terms(jd),
+                 *self.reference().kind_words([*words.have, *words.missing])]
         return cover.ats_line([*words.have, *words.missing], cover.pdf_text(outcome.pdf),
                               minimum, yours=yours)
 
