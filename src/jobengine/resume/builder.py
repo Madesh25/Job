@@ -807,11 +807,31 @@ def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> lis
             continue  # never a skill you do not have, nor an unticked Term Map word
         present = any(gate.item_key(i) == gate.item_key(term)
                       for r in plan.skills_main + plan.skills_also for i in r.items)
-        if present or _shown_as_label(plan, term):
+        if present or _shown_as_label(plan, term) or already_shown(plan, term):
             continue
         _place(plan, term, reference)
         added.append(term)
     return added
+
+
+# RESUME-01 (10 Dec, a resume per country): the skills table said "Linux (RHEL / Ubuntu),
+# ..., Linux", "Cloud (AWS): EC2, VPC, IAM, ..., AWS, AWS IAM, AWS VPC" and put "Azure (VNet,
+# Azure Monitor)" in the CI/CD row next to the Azure row: a keyword went in under its Skills
+# Inventory name although the table already showed it in short form.
+def already_shown(plan: Plan, term: str, skip: tuple[int, int] | None = None) -> bool:
+    """The skills table already shows `term`, and each name in it ("Kubernetes (AKS)":
+    Kubernetes and AKS), as the ATS check finds them, so leaving it out never lowers the score
+    nor loses a skill. `skip`: (row, item) not to count."""
+    from jobengine.apply import cover
+
+    rows = plan.skills_main + plan.skills_also
+    texts: list[str] = []
+    for r, row in enumerate(rows):
+        items = [item for i, item in enumerate(row.items) if (r, i) != skip]
+        texts.append(f"{row.label}: {', '.join(items)}")
+    text = "\n".join(texts)
+    return cover._named(term, text) or all(cover._named(w, text)
+                                           for w in cover.main_words(term))
 
 
 def force_skills(
@@ -869,6 +889,14 @@ def _place(plan: Plan, term: str, reference: Reference) -> None:
     "Kubernetes (AKS)"), else the row with an item or a label sharing a word with it, else
     the row named like its Skills Inventory category, else the last row."""
     rows = plan.skills_main
+    # RESUME-01: "AWS IAM" takes the place of "IAM" in "Cloud (AWS)" rather than repeating it
+    # at the end of the row.
+    words = _words(term)
+    for row in rows:
+        for n, item in enumerate(row.items):
+            if _words(item) and _words(item) < words <= _words(row.label) | _words(item):
+                row.items[n] = term
+                return
     inner = _inner(term)
     if inner:
         for row in rows:
@@ -913,6 +941,15 @@ def tidy_rows(plan: Plan, master: MasterResume) -> None:
                 seen.add(gate.item_key(item))
                 kept.append(item)
         row.items[:] = kept
+    # RESUME-01: an added item the rest of the table already shows goes (the model adds them
+    # too); a Golden Master item, a skill you asked for and a row's last item stay.
+    mine = {gate.item_key(i) for i in master.all_items()} | \
+        {gate.item_key(f) for f in plan.forced_skills}
+    for r, row in enumerate(rows):
+        for item in list(row.items):
+            if len(row.items) > 1 and gate.item_key(item) not in mine \
+                    and already_shown(plan, item, skip=(r, row.items.index(item))):
+                row.items.remove(item)
 
 
 # ---------------------------------------------------------------- salvage
