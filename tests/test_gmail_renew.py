@@ -152,7 +152,10 @@ def test_status_shows_each_token_and_when_it_stops(tmp_path):
     text = gr.status(S, {"gmail.token_days": "0"}, date(2026, 10, 16), tmp_path,
                      check=lambda token: None)
     assert "renewed in Telegram on 15 Oct;" not in text and "works until" not in text
-    assert gr.status(settings("dev"), {}, date(2026, 10, 16), tmp_path) == gr.NOT_LOCAL
+    # F25-06 (3 Dec): on Cloud Run /gmailtoken shows each token and how to replace it.
+    cloud = gr.status(settings("dev"), {}, date(2026, 10, 16), tmp_path)
+    assert cloud.startswith("Gmail tokens (Cloud Run, from Secret Manager):")
+    assert "gcloud secrets versions add gmail-m02-token" in cloud
 
 
 def test_reminder_comes_once_a_day_from_the_day_before(tmp_path):

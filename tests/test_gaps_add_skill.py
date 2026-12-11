@@ -39,6 +39,26 @@ def test_a_skill_you_already_have_gets_no_button():
     assert not any(t.startswith("Kubernetes") for t in texts)
 
 
+def test_a_gap_you_have_now_is_not_ranked_or_planned():
+    """3 Dec (Phase 24): old Gaps cells ranked skills you have (Azure, GitLab) and the
+    learning plan was built on them."""
+    d = desk_with_gaps()
+    page = next(iter(d.repo.rows))
+    d.repo.rows[page]["Gaps"] = "Kubernetes, ArgoCD"
+    text = d.gaps_command()[0].text
+    assert "1. ArgoCD: 1 job" in text
+    assert "Kubernetes: 1 job" not in text
+    assert "Left out, you have them now (Skills Inventory or Term Map): Kubernetes." in text
+
+
+def test_only_gaps_you_have_says_so():
+    d = desk_with_gaps()
+    for values in d.repo.rows.values():
+        values["Gaps"] = "Kubernetes"
+    [reply] = d.gaps_command()
+    assert reply.text.startswith("No gaps left: every gap screening recorded is a skill you")
+
+
 def test_the_writer_posts_one_row_to_skills_inventory_only():
     calls = []
 

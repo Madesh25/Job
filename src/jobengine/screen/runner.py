@@ -15,7 +15,15 @@ from jobengine import http, textblocks
 from jobengine.bot_state import BotState, FakeBotState, bot_state_for
 from jobengine.config_store import ConfigStore
 from jobengine.ind_register import IndRegister, load_register
-from jobengine.llm import FakeLLM, LLMAuthError, LLMClient, LLMError, LLMPausedError, make_llm
+from jobengine.llm import (
+    FakeLLM,
+    LLMAuthError,
+    LLMClient,
+    LLMCreditError,
+    LLMError,
+    LLMPausedError,
+    make_llm,
+)
 from jobengine.notion_repo import (
     FakeJobsRepo,
     JobsRepo,
@@ -41,6 +49,7 @@ from jobengine.screen.models import (
     JobRow,
     ScreenResult,
     ScreenSummary,
+    clean_gaps,
     join_gaps,
 )
 from jobengine.screen.tiering import build_matrix, contract_type, tier
@@ -57,6 +66,11 @@ DESCRIPTION_HEADER = "Description source:"
 SNIPPET_MARK = "(snippet only)"
 SECTION_PREFIX = "Screening ("
 SITE_NOTE = "Company site check"  # sweep/job_links.py: a note, never part of a description
+# F27-01 (7 Dec, Full test 2 B-07): what the bot writes on the page after a description is
+# never part of it. The Apply pack's "Authorized to work in Ireland without sponsorship? No"
+# was read as the job's "without sponsorship" and /add made MongoDB Skip: No sponsorship.
+BOT_BLOCKS = (DESCRIPTION_HEADER, SECTION_PREFIX, SITE_NOTE, "Apply pack (", "Cover letter",
+              "Not applied (", "Also posted at:", "Adzuna link:")
 FULL_MIN_CHARS = 600
 REVIEW_VERDICTS = ("Apply high", "Apply normal", "Apply low", "Needs review")
 SPONSORSHIP_LABELS = {
@@ -82,6 +96,9 @@ class ScreenDeps:
     write: bool = True
     notes: list[str] = field(default_factory=list)
     state: BotState | None = None  # holds the daily screening count
+    # LOG-18: (company, country) -> how many of your LinkedIn connections work there and can
+    # help (not junior, not known to work in another country); None: not known here.
+    connections_at: Callable[[str, str], int] | None = None
 
 
 def fake_deps(s: Settings, base: Path = FIXTURES, write: bool = True) -> ScreenDeps:
@@ -157,7 +174,15 @@ def job_row(page_id: str, values: dict[str, Any]) -> JobRow:
         gaps=values.get("Gaps"),
         swept_date=values.get("Swept date"),
         first_seen=values.get("First seen"),
+        contacts_to_find=_whole(values.get("Contacts to find")),
     )
+
+
+def _whole(value: Any) -> int | None:
+    try:
+        return int(value) if value not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str, str]:
@@ -174,7 +199,7 @@ def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str,
         return "", "none"
     parts = []
     for text in blocks[start + 1:]:
-        if text.startswith((DESCRIPTION_HEADER, SECTION_PREFIX, SITE_NOTE)):
+        if text.startswith(BOT_BLOCKS):
             break
         parts.append(text)
     # Blocks end at a line end since 2 Nov (textblocks.py); older pages were cut every 2000
@@ -226,13 +251,76 @@ def body_section(result: ScreenResult, today: date) -> list[str]:
     return lines
 
 
-def years_update(row: JobRow, jd: str) -> dict[str, Any]:
+def years_update(row: JobRow, jd: str, full: bool = False) -> dict[str, Any]:
     """{"Years required": ...} when the description asks for more years than the cell says
-    (the cell may come from a snippet that showed only the smaller requirement)."""
+    (the cell may come from a snippet that showed only the smaller requirement).
+
+    P25 (F25-31, 5 Dec): from the full job page the posted value replaces the cell whenever
+    it differs, lower too: the Lufthansa snippet said "4+ years", the full page "2-4+ years",
+    and the cell kept "4+ years" because 2 is not above 4. A snippet still only raises it."""
     years = years_required(jd)
-    if years is None or (row.years_required is not None and years <= row.years_required):
+    if years is None or row.years_required == years:
+        return {}
+    if not full and row.years_required is not None and years < row.years_required:
         return {}
     return {"Years required": experience(jd) or f"{years} years"}
+
+
+# LOG-18 (25 Nov, your rules): how many contacts a job gets. Notion Config
+# contacts.find.apply_high / apply_low / with_connections win over these.
+CONTACTS_TO_FIND = {"Apply high": 3, "Apply low": 2}
+WITH_CONNECTIONS = 1
+
+
+def find_numbers(config: Any, s: Settings) -> dict[str, int] | None:
+    """The "Contacts to find" numbers in force ({"apply_high", "apply_low",
+    "with_connections"}), or None when Config contacts.find.on is off (contacts.per_job
+    then). /rules shows them too (3 Dec)."""
+    base = (s.contacts or {}).get("find") or {}
+    switch = config.get("contacts.find.on") if config is not None else None
+    # YAML reads the key `on:` as the boolean True (3 Dec), so `on: false` in base.yaml was
+    # never seen; both spellings count.
+    default = base.get("on", base.get(True, True))
+    if str(switch if switch not in (None, "") else default).strip().lower() in (
+            "false", "off", "no", "0"):
+        return None
+
+    def number(key: str, default: int) -> int:
+        value = config.get(f"contacts.find.{key}") if config is not None else None
+        try:
+            return max(1, int(value if value not in (None, "") else base.get(key, default)))
+        except (TypeError, ValueError):
+            return default
+
+    return {"apply_high": number("apply_high", CONTACTS_TO_FIND["Apply high"]),
+            "apply_low": number("apply_low", CONTACTS_TO_FIND["Apply low"]),
+            "with_connections": number("with_connections", WITH_CONNECTIONS)}
+
+
+def contacts_to_find(config: Any, s: Settings, verdict: str, row: JobRow,
+                     connections_at: Callable[[str, str], int] | None) -> int | None:
+    """The "Contacts to find" number screening writes: 3 for Apply high, 2 for Apply low, 1
+    when your connections work there (referrals do the rest). None: leave the column as it
+    is (a Skip, or a number you set yourself)."""
+    if row.contacts_to_find is not None or verdict not in CONTACTS_TO_FIND:
+        return None
+    numbers = find_numbers(config, s)
+    if numbers is None:
+        return None  # off: every job uses Config contacts.per_job, as before
+
+    if connections_at is not None:
+        try:
+            known = connections_at(row.company, row.country or "")
+        except Exception:  # the number by verdict then
+            log.info("connections not read for %s", row.company, exc_info=True)
+            known = 0
+        if known:
+            return numbers["with_connections"]
+    return numbers["apply_high" if verdict == "Apply high" else "apply_low"]
+
+
+SCREEN_FLAGS = frozenset({visa.ON_IND, visa.NOT_ON_IND, visa.SALARY_LOW, visa.IE_LOWER_BAND,
+                          visa.SPONSORSHIP_STATED})
 
 
 def plan_props(
@@ -256,14 +344,20 @@ def plan_props(
         props["Salary"] = str(ext.salary_text.value)
     if row.years_required is None and ext.years is not None:
         props["Years required"] = f"{ext.years}+ years"  # the minimum the LLM read
-    merged = list(row.visa_flags) + [f for f in result.visa_flags if f not in row.visa_flags]
+    # SCREEN-03 (9 Dec, Air Apps): a re-screen kept "Sponsorship stated" from the old screen
+    # (Sponsorship "Not mentioned" now). The flags screening decides are replaced at each
+    # screen; the others (an agency flag from /fetch, one you set) are kept.
+    kept = [f for f in row.visa_flags if f not in SCREEN_FLAGS]
+    merged = kept + [f for f in result.visa_flags if f not in kept]
     if merged != list(row.visa_flags):
         props["Visa flags"] = merged
     terms = tool_terms(ext)
     if terms:
         props["Tech stack"] = terms
     if result.gaps:
-        props["Gaps"] = join_gaps(result.gaps)
+        props["Gaps"] = join_gaps(clean_gaps(result.gaps) or result.gaps)  # P9: skills, short
+    elif row.gaps:  # SCREEN-02 (9 Dec, Dot Collective): a gate Skip kept the old Gaps
+        props["Gaps"] = ""
     return props
 
 
@@ -315,7 +409,8 @@ class _Run:
         if isinstance(prepared, ScreenResult):
             return prepared
         ext, dropped = extract(self.llm, title=row.role, company=row.company,
-                               country=row.country or "", jd=prepared.jd, key=row.page_id)
+                               country=row.country or "", jd=prepared.jd, key=row.page_id,
+                               full=prepared.kind == "full")
         return self.finish(row, prepared, ext, dropped, status_from)
 
     def prepare(self, row: JobRow, status_from: tuple[str, ...]) -> ScreenResult | Prepared:
@@ -331,18 +426,33 @@ class _Run:
             early = pre_gate_no_jd(row, limit, remote_ok)
             if early is None:
                 return ScreenResult(page_id=row.page_id, verdict="Unscreened",
-                                    description_kind=kind)
+                                    description_kind=kind, llm_used=False)
             years_fix: dict[str, Any] = {}
-        else:
+        elif kind == "snippet" and snippet_waits(self.config):
+            # P6 / F25-29 (4 Dec, your choice Y-4 a): a job with only a snippet (Adzuna's
+            # 300 characters) was screened on it and mostly landed in Needs review. It now
+            # waits for /jd like a job with no description; the free checks still skip it.
             years_fix = years_update(row, jd)
+            early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
+            if early is None:
+                # F27-02 (7 Dec, Full test 2 C-03): no AI is asked for a job that waits for
+                # /jd; it counted against the daily limit at every /screen (54 of 50).
+                return ScreenResult(page_id=row.page_id, verdict="Unscreened",
+                                    description_kind=kind, llm_used=False)
+        else:
+            years_fix = years_update(row, jd, full=kind == "full")
             early = pre_gate(row, years_required(jd), limit, jd, remote_ok)
         if early:  # skipped for free, no tokens spent
             result = ScreenResult(page_id=row.page_id, verdict="Skip", skip_reason=early.reason,
                                   description_kind=kind, llm_used=False,
                                   notes=[f"gate {early.gate}: {early.detail} (no AI used)"])
             if self.deps.write:
+                # SCREEN-04 (9 Dec retest): "Visa flags" too, so a free skip clears the flags
+                # an older screen decided (Air Apps kept "Sponsorship stated" after SCREEN-03).
                 props = {key: value for key, value in plan_props(result, row, status_from).items()
-                         if key in ("Screen verdict", "Status", "Skip reason")} | years_fix
+                         if key in ("Screen verdict", "Status", "Skip reason", "Gaps",
+                                    "Visa flags")} \
+                    | years_fix
                 repo.update(row.page_id, props)
                 repo.append_body(row.page_id, body_section(result, self.today))
                 day_ledger.count(f"screened.{result.verdict}")
@@ -388,7 +498,11 @@ class _Run:
             result.notes.extend(checks.notes)
             result.notes.extend(tiering.notes)
         if self.deps.write:
-            repo.update(row.page_id, plan_props(result, row, status_from) | prepared.years_fix)
+            found = contacts_to_find(self.config, self.s, result.verdict, row,
+                                     self.deps.connections_at)
+            extra = {"Contacts to find": found} if found else {}
+            repo.update(row.page_id,
+                        plan_props(result, row, status_from) | prepared.years_fix | extra)
             repo.append_body(row.page_id, body_section(result, self.today))
             day_ledger.count(f"screened.{result.verdict}")
         return result
@@ -462,7 +576,7 @@ def unscreened_rows(deps: ScreenDeps, today: date | None = None,
     waiting = _batch_rows(deps)
     rows = [job_row(pid, v) for pid, v in
             deps.repo.query_rows(select_filter("Screen verdict", "Unscreened"))
-            if pid not in waiting]
+            if pid not in waiting and v.get("Status") != "Expired"]  # S5: too old
     rows = [r for r in rows if in_scope(r, scope, today)]
     ranked = best.scores(deps.state, today) if today else {}
     rows.sort(key=lambda r: r.posted_date or date.min, reverse=True)
@@ -484,7 +598,7 @@ def screen_pending(
     `limit` (the CLI --limit) caps this run instead of what is left of today's limit.
     `scope` (SCOPES): only the jobs found today or in the last 7 days; /screen's default
     is today."""
-    summary = ScreenSummary()
+    summary = ScreenSummary(waiting_scope=WAITING_SCOPE.get(scope, ""))
     if deps.repo is None:
         summary.errors.append("DRY RUN: no Job Opportunities target here, nothing screened")
         return summary
@@ -492,8 +606,14 @@ def screen_pending(
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
     every = unscreened_rows(deps, today)
     rows = [r for r in every if in_scope(r, scope, today)]
-    if len(every) > len(rows):
-        summary.errors.append(_outside_note(scope, len(every) - len(rows)))
+    # FETCH-01 (9 Dec): "24 older jobs: /screen week", then /screen week and /screen all
+    # screened 0: the older rows were waiting for a description. Only rows a run can screen
+    # are offered.
+    noted = set(waiting.noted(deps.state))
+    taken = {r.page_id for r in rows}
+    outside = sum(1 for r in every if r.page_id not in taken and r.page_id not in noted)
+    if outside:
+        summary.errors.append(_outside_note(scope, outside))
     in_batch = len(_batch_rows(deps))
     if in_batch:
         summary.errors.append(f"{in_batch} jobs wait in a half-price batch: /screen collect "
@@ -505,7 +625,8 @@ def screen_pending(
     run = _start(s, deps, today)
     sent = 0  # rows that went to the LLM
     done = 0
-    stopped = False
+    stopped = no_credit = False
+    screened = 0  # rows with a result
     workers = max(1, int(s.screening.get("workers", 4)))
 
     def one(row: JobRow) -> tuple[ScreenResult | None, Exception | None]:
@@ -526,23 +647,32 @@ def screen_pending(
                 done += 1
                 if progress and done % 10 == 0:
                     progress(f"Screening: {done} of {min(len(rows), room)} jobs checked")
-                # Every other job would fail the same way (a refused key, the month's cap).
-                if isinstance(exc, (LLMAuthError, LLMPausedError)):
-                    if not stopped:
+                # Every other job would fail the same way (a refused key, the month's cap,
+                # no credit: P21, one line instead of one error per job).
+                if isinstance(exc, LLMCreditError):
+                    no_credit = True
+                if isinstance(exc, (LLMAuthError, LLMPausedError, LLMCreditError)):
+                    if not stopped and not isinstance(exc, LLMCreditError):
                         summary.errors.append(f"Screening stopped: {exc}")
                     stopped = True
                     continue
                 if exc is not None or result is None:
                     summary.errors.append(f"Could not screen {_label(row)}: {exc}")
                     continue
-                if result.description_kind != "none" and result.llm_used:
+                if result.llm_used:  # only rows the AI was asked about count (F27-02)
                     sent += 1
                 if result.verdict == "Unscreened":
                     summary.waiting_for_jd += 1
                 summary.add(result)
+                screened += 1
     finally:
         if deps.write and sent:
             daily.record(deps.state, today, used + sent)
+    if no_credit:
+        left = len(rows) - screened
+        summary.errors.insert(0, f"AI screening stopped: no Anthropic credit, {left} jobs left "
+                                 "Unscreened. Add credit in Plans and Billing "
+                                 "(console.anthropic.com), then /screen again.")
     if done < len(rows) and not stopped:
         summary.errors.append(_limit_note(s, used + sent, len(rows) - done, limit))
     summary.usage_line = _usage_line(run)
@@ -583,7 +713,7 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
         # (Phase 12 P12-01, 28 Oct: an Adzuna link matched only with its utm part).
         from urllib.parse import urlsplit
 
-        from jobengine.mail.fill import job_link
+        from jobengine.mail.fill import job_link, same_job_key
 
         wanted = job_link(ref)
         parts = urlsplit(wanted)
@@ -591,9 +721,32 @@ def find_row(repo: JobsRepo, ref: str) -> JobRow | None:
         if wanted and base:
             near = {"property": "URL", "url": {"contains": base}}
             for pid, values in repo.query_rows(near):
-                if job_link(str(values.get("URL") or "")) == wanted:
+                # P8: a trailing slash or a referral code does not make another job either
+                if same_job_key(str(values.get("URL") or "")) == same_job_key(ref):
                     return job_row(pid, values)
+        # F26-05 (7 Dec, Full test 1 B-06): /fetch replaced the row's Adzuna link with the
+        # NoFluffJobs one (a better link), so the Adzuna link no longer found the job. The
+        # row keeps the posting ID of every board it came from.
+        for posting in link_posting_refs(ref):
+            found = find_row(repo, posting)
+            if found is not None:
+                return found
     return None
+
+
+ADZUNA_AD = re.compile(r"adzuna\.[a-z.]+/(?:details|land/ad)/(\d+)", re.I)
+GREENHOUSE_JOB = re.compile(r"(?:[?&]gh_jid=|greenhouse\.io/[^/?#]+/jobs/)(\d+)", re.I)
+
+
+def link_posting_refs(url: str) -> list[str]:
+    """The posting IDs a job link names ("adzuna:5914998945", "linkedin:4012345678",
+    "ats:8349259" for a Greenhouse job), as the sweep saves them in Posting IDs."""
+    from jobengine.screen.jd_capture import linkedin_posting_id
+
+    refs = [f"adzuna:{m.group(1)}" for m in [ADZUNA_AD.search(url)] if m]
+    refs += [f"ats:{m.group(1)}" for m in [GREENHOUSE_JOB.search(url)] if m]
+    linkedin = linkedin_posting_id(url)
+    return [*refs, *([linkedin] if linkedin else [])]
 
 
 def _outside_note(scope: str, outside: int) -> str:
@@ -612,7 +765,7 @@ def _limit_note(s: Settings, used: int, left: int, limit: int | None) -> str:
 def screen_one(s: Settings, deps: ScreenDeps, today: date, ref: str) -> ScreenSummary:
     """Re-screen one row whatever its verdict. Status becomes Screened only from New or
     Screened, so a row past Screened never moves backwards."""
-    summary = ScreenSummary()
+    summary = ScreenSummary(waiting_scope="")
     if deps.repo is None:
         summary.errors.append("DRY RUN: no Job Opportunities target here, nothing screened")
         return summary
@@ -623,11 +776,16 @@ def screen_one(s: Settings, deps: ScreenDeps, today: date, ref: str) -> ScreenSu
     run = _start(s, deps, today)
     try:
         result = run.screen(row, ("New", "Screened"))
+    except LLMCreditError:  # F26-13 (C-02): one line, not the API's raw text
+        summary.errors.append(f"Could not screen {_label(row)}: no Anthropic credit. Add "
+                              "credit in Plans and Billing (console.anthropic.com), then "
+                              "send it again.")
+        return summary
     except (LLMError, http.HttpError) as exc:
         summary.errors.append(f"Could not screen {_label(row)}: {exc}")
         return summary
     # Your ask: counted, never blocked.
-    if deps.write and result.description_kind != "none" and result.llm_used:
+    if deps.write and result.llm_used:
         daily.record(deps.state, today, daily.used_today(deps.state, today) + 1)
     if result.verdict == "Unscreened":
         summary.waiting_for_jd += 1
@@ -644,11 +802,63 @@ def _usage_line(run: _Run) -> str | None:
     return usage.line() if usage is not None else None
 
 
+def snippet_waits(config: Any) -> bool:
+    """Notion Config screening.snippet_waits (default on): snippet-only jobs wait for /jd
+    instead of being screened on the snippet (P6, your choice of 4 Dec)."""
+    value = config.get("screening.snippet_waits") if config is not None else None
+    return str(value or "true").strip().lower() not in ("false", "off", "no", "0")
+
+
+def snippet_only_url(url: str | None) -> bool:
+    """The job's link is still Adzuna's: its description is Adzuna's snippet (the direct-link
+    step replaces the link when it finds the company's own page)."""
+    from urllib.parse import urlsplit
+
+    return "adzuna." in (urlsplit(url or "").hostname or "").lower()
+
+
 def pending_rows(repo: JobsRepo) -> list[JobRow]:
     """Rows waiting for your decision: Status Screened and an Apply or Needs review verdict."""
     rows = repo.query_rows({"and": [select_filter("Status", "Screened"),
                                     select_filter("Screen verdict", *REVIEW_VERDICTS)]})
     return [job_row(pid, v) for pid, v in rows]
+
+
+@dataclass(frozen=True)
+class WorkCounts:
+    """F26-02 (7 Dec, Full test 1): /next said "312 waiting" to screen and /stats "Unscreened
+    328" while /status had New 70, and the jobs waiting for a description were 6, 7, 16 or 17
+    depending on the command. One count each, used by every command, with the same words."""
+
+    to_screen: int  # what /screen all screens: Unscreened, not Expired, with a description
+    waiting_jd: int  # waiting_for_jd: no description the bot can read, all days
+    ready: int  # pending_rows: screened, waiting for your Approve or Skip
+
+    def line(self) -> str:
+        return (f"To do: {self.to_screen} to screen (/screen all), {self.waiting_jd} waiting "
+                f"for a description (/jd, all days), {self.ready} ready in /pending")
+
+
+def work_counts(repo: JobsRepo, state: Any = None) -> WorkCounts:
+    waiting = {r.page_id for r in waiting_for_jd(repo, state)}
+    # FETCH-01 (9 Dec): /status said "4 to screen" and /screen all screened 0: rows a
+    # screening run found without a description (noted, any Status) are not "to screen".
+    skip = waiting | set(waiting_noted(state))
+    to_screen = sum(1 for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
+                    if v.get("Status") != "Expired" and pid not in skip)
+    return WorkCounts(to_screen, len(waiting), len(pending_rows(repo)))
+
+
+WAITING_SCOPE = {"today": "found today", "week": "found this week", "all": "all days"}
+# Expired, Declined ... no longer wait for /jd. F27-08 (7 Dec, Full test 2 retest): /add on a
+# job with only a snippet sets Status Approved while it stays Unscreened; /screen offered
+# those 4 jobs at every run ("4 (over the limit)", then "0 screened") because /jd counted only
+# New rows. An Approved or Screened row without a description waits for /jd too.
+WAITING_STATUSES = (None, "", "New", "Approved", "Screened")
+
+
+def waiting_noted(state: Any) -> dict[str, str]:
+    return waiting.noted(state) if state is not None else {}
 
 
 def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
@@ -661,9 +871,11 @@ def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
         return [job_row(pid, v) for pid, v in rows]
     known = set(waiting.noted(state))
     # 5 Nov: a LinkedIn row whose own link on the company's site was found (sweep/job_links)
-    # has its description: it no longer waits for /jd.
+    # has its description: it no longer waits for /jd. LOG-03 (24 Nov): only a New row waits;
+    # the 202 jobs set Expired that morning (S5) were still counted (266 against /jd's 50).
     rows = [job_row(pid, v)
             for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
-            if (v.get("Board") == "LinkedIn" and "linkedin." in str(v.get("URL") or ""))
-            or pid in known]
+            if v.get("Status") in WAITING_STATUSES
+            and ((v.get("Board") == "LinkedIn" and "linkedin." in str(v.get("URL") or ""))
+                 or pid in known or snippet_only_url(v.get("URL")))]  # P6: Adzuna snippets
     return sorted(rows, key=lambda r: (r.board != "LinkedIn", r.board or ""))

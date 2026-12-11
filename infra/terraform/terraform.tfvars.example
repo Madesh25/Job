@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars and change what differs; every value has a default in variables.tf.
+# No secret goes here.
+project_id = "job-search-engine-509510"
+region     = "europe-west1"
+
+# Optional secrets that already have a value (secrets.tf optional_secret_readers), listed so
+# a Terraform apply keeps the runtime accounts' access to them. gmail-mm-token (the second
+# alerts mailbox) since 7 Dec (F27-06); deepseek-api-key and vertex-api-key (dev and prod,
+# AI-MIX-01) and healthcheck-url (prod only, the uptime ping) since 8 Dec.
+optional_secrets = ["jooble-api-key", "github-token", "gmail-mm-token", "deepseek-api-key",
+                    "vertex-api-key", "healthcheck-url"]
+
+# Optional (P17): your address for the crash and uptime alerts (monitoring.tf). Empty: none.
+# alert_email = "you@example.com"
+
+# false until go-live: every Cloud Scheduler job stays paused.
+scheduler_enabled = false

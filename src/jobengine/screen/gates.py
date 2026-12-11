@@ -74,6 +74,10 @@ def pre_gate(row: JobRow, jd_years: int | None, limit: int = MAX_YEARS,
         gate = (3 if label == fit.B2B_ONLY else 7 if label == fit.NO_SPONSORSHIP
                 else 8 if label == fit.FULLY_REMOTE else 2)
         return GateHit(gate, fit.skip_reason(label), label)
+    abroad = fit.onsite_abroad(jd, row.country, row.city)
+    if abroad:  # SCREEN-02: the description places the on-site job in another country
+        return GateHit(2, fit.skip_reason(fit.LOCATION),
+                       f"on site in {abroad}, not {row.city or row.country}")
     return None
 
 
@@ -138,8 +142,13 @@ def gate_b2b_only(row: JobRow, ext: Extraction) -> GateHit | None:
 
 
 def unbacked_tools(ext: Extraction, ref: Reference) -> list[str]:
-    """Terms of mandatory tool requirements where no term is backed by the reference data.
-    General phrases ("build tooling", "CI/CD pipelines") name no tool and never count."""
+    """Terms of mandatory tool requirements the screening table marks Gap (tiering.matrix_item:
+    the reference data, your best skill of a kind, the certification and Kubernetes Operator
+    rules). General phrases ("build tooling", "CI/CD pipelines") name no tool and never count.
+    AI-MIX-08 (8 Dec): only ref.lookup was asked here, so the table said "Strong | major
+    public cloud providers | AWS" while Gaps listed "public cloud providers"."""
+    from jobengine.screen.tiering import matrix_item
+
     missing: list[str] = []
     for req in ext.mandatory_requirements:
         if req.kind != "tool":
@@ -147,7 +156,7 @@ def unbacked_tools(ext: Extraction, ref: Reference) -> list[str]:
         terms = [t for t in (req.terms or [req.text]) if not is_general(t)]
         if not terms:
             continue
-        if not any(ref.lookup(term) for term in terms):
+        if matrix_item(req, ref, True).strength == "Gap":
             missing.extend(t for t in terms if t not in missing)
     return missing
 

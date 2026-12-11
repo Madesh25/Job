@@ -19,8 +19,13 @@ permissions:
   contents: read
   id-token: write
 
+# P29 (F25-35, 5 Dec): GitHub keeps one waiting run per group, and the CI runs of the
+# develop-into-main pull request start this workflow too (they are skipped). With the branch
+# alone in the group, such a skipped run replaced the waiting push deploy of 5ea8c98, so P23
+# never went out (the same on 4 Dec). The event is in the group now: only push runs queue
+# behind each other, and the newest push still wins.
 concurrency:
-  group: deploy-${{ github.event.workflow_run.head_branch }}
+  group: deploy-${{ github.event.workflow_run.event }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
@@ -79,9 +84,9 @@ jobs:
           # ENV_VAR=secret-name pairs mounted only when the secret exists in Secret Manager,
           # so a key you have not created yet never breaks the deploy (docs/deploy.md, B2).
           if [ "$APP_ENV" = "prod" ]; then
-            OPTIONAL="JOOBLE_API_KEY=jooble-api-key GITHUB_TOKEN=github-token PROSPEO_API_KEY=prospeo-api-key TOMBA_API_KEY=tomba-api-key TOMBA_API_SECRET=tomba-api-secret LUSHA_API_KEY=lusha-api-key APOLLO_API_KEY_2=apollo-api-key-2 HUNTER_API_KEY_2=hunter-api-key-2 SNOV_CLIENT_ID_2=snov-client-id-2 SNOV_CLIENT_SECRET_2=snov-client-secret-2 PROSPEO_API_KEY_2=prospeo-api-key-2 TOMBA_API_KEY_2=tomba-api-key-2 TOMBA_API_SECRET_2=tomba-api-secret-2 GMAIL_ALERTS_TOKEN_JSON_mm=gmail-mm-token GEMINI_API_KEY=gemini-api-key DEEPSEEK_API_KEY=deepseek-api-key HEALTHCHECK_URL=healthcheck-url"
+            OPTIONAL="JOOBLE_API_KEY=jooble-api-key GITHUB_TOKEN=github-token PROSPEO_API_KEY=prospeo-api-key TOMBA_API_KEY=tomba-api-key TOMBA_API_SECRET=tomba-api-secret LUSHA_API_KEY=lusha-api-key APOLLO_API_KEY_2=apollo-api-key-2 HUNTER_API_KEY_2=hunter-api-key-2 SNOV_CLIENT_ID_2=snov-client-id-2 SNOV_CLIENT_SECRET_2=snov-client-secret-2 PROSPEO_API_KEY_2=prospeo-api-key-2 TOMBA_API_KEY_2=tomba-api-key-2 TOMBA_API_SECRET_2=tomba-api-secret-2 GMAIL_ALERTS_TOKEN_JSON_mm=gmail-mm-token GEMINI_API_KEY=gemini-api-key DEEPSEEK_API_KEY=deepseek-api-key VERTEX_API_KEY=vertex-api-key HEALTHCHECK_URL=healthcheck-url"
           else
-            OPTIONAL="JOOBLE_API_KEY=jooble-api-key GITHUB_TOKEN=github-token GMAIL_ALERTS_TOKEN_JSON_mm=gmail-mm-token"
+            OPTIONAL="JOOBLE_API_KEY=jooble-api-key GITHUB_TOKEN=github-token GMAIL_ALERTS_TOKEN_JSON_mm=gmail-mm-token DEEPSEEK_API_KEY=deepseek-api-key VERTEX_API_KEY=vertex-api-key"
           fi
           for pair in $OPTIONAL; do
             name="${pair#*=}"
@@ -130,5 +135,7 @@ jobs:
         run: |
           URL="$(gcloud run services describe "${SERVICE}" --project "${PROJECT}" \
             --region "${REGION}" --format='value(status.url)')"
-          test "$(curl -fsS "${URL}/healthz")" = "ok"
+          # /health, not /healthz: Cloud Run reserves paths ending in z and answers them
+          # with its own 404 page before the request reaches the app.
+          test "$(curl -fsS "${URL}/health")" = "ok"
           echo "Deployed ${SERVICE} ${SHA} at ${URL}"

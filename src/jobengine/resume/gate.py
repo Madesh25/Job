@@ -163,7 +163,7 @@ def skill_errors(master: MasterResume, plan: Plan, reference: Reference) -> list
                 errors.append(f"skills: {item!r} is a known gap in Term Map ((none))")
             elif reference.skill_level(item) == "Learning" and not reference.lookup(item):
                 errors.append(f"skills: {item!r} is only a Learning skill")
-            elif not reference.lookup(item):
+            elif not (reference.lookup(item) or reference.category_backing(item)):
                 errors.append(f"skills: {item!r} is not backed by Skills Inventory "
                               "(Production or Hands-on) or an Active Term Map row")
     return errors

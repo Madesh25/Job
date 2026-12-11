@@ -25,7 +25,8 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -40,6 +41,7 @@ from jobengine.screen.desk import Desk, Reply, fake_desk, real_desk
 from jobengine.settings import ROOT_DIR, Settings, get_settings, use_local_time
 from jobengine.sweep import fakes
 from jobengine.sweep.runner import fake_deps, real_deps, run_sweep
+from jobengine.track import reports
 
 log = logging.getLogger("jobengine.telegram_bot")
 
@@ -65,8 +67,8 @@ HELP_TEXT = (
     "/fetchreport - where the last /fetch's postings went and why jobs were dropped\n"
     "/alertcheck - the job alert mails the next /fetch reads, and their jobs\n"
     "\n🟢 Review and apply\n"
-    "/pending - pick a country, then its jobs found today (week: 3 days, all); /pending poland, "
-    "netherlands or ireland\n"
+    "/pending - pick a country, then today's jobs (/pending week, all, /pending poland)\n"
+    "/applytoday - the 3 to 5 best fresh jobs to apply to now\n"
     "/applypack <url or id> - ready answers for a job's form (visa, notice, salary)\n"
     "/autofill - the bookmark that fills forms from the Apply pack code\n"
     "/answer <question> = <answer> - save a form answer for every form\n"
@@ -74,32 +76,32 @@ HELP_TEXT = (
     "/dryrun <url or id> - fill the job's form in a browser, never submit\n"
     "/autoapply - fill forms of jobs with a resume; submit when it is on (50 a day)\n"
     "/gaps - skills jobs ask for that you lack, and which certificate covers most\n"
-    "/keywords - the tools your best jobs name most, and which to add to your LinkedIn profile\n"
+    "/keywords - the tools your best jobs name most, to add to LinkedIn\n"
     "\n🟠 Contacts and mails\n"
-    "/fetchcontacts - contacts and Gmail drafts (resume attached) for today's applied jobs\n"
+    "/fetchcontacts - contacts and Gmail drafts for today's applied jobs\n"
     "/contacts <url or id> - contacts for a job, and your LinkedIn connections there\n"
     "/drafts <url or id> - write Gmail drafts for a job's contacts again\n"
     "/connections - your LinkedIn connections; send the export zip to update\n"
     "/credits - contact credits left, asked from each provider\n"
     "/outreach - this week's budget: which approved jobs get contacts and cold mails\n"
-    "/mailmode - draft (only write Gmail drafts) or send (check every mail, then send it)\n"
+    "/mailmode - draft (write Gmail drafts only) or send (check each mail, then send)\n"
     "/mailqueue - mails waiting for the recipient's morning (Mon to Fri, 8 to 11)\n"
     "/agencies - recruitment agencies by country; /agencies <name> gives the intro mail\n"
     "\n🔴 Replies and interviews\n"
     "/today - run the daily check now (sent mails, replies, bounces, follow-ups)\n"
     "/followups - follow-up drafts waiting to be sent, and follow-ups due soon\n"
-    "/prep <url or id> - interview prep: likely questions, your gaps, questions to ask them\n"
+    "/prep <url or id> - interview prep: likely questions, gaps, what to ask\n"
     "/thanks <url or id> <name> - the thank-you mail after an interview\n"
-    "/stats - applied, replies, interviews and reply rates (30 days and all time)\n"
+    "/stats - applied, replies, reply rates; /stats works: what works by source\n"
     "/digest - the weekly digest now\n"
     "/spotcheck - 2 of the week's resumes to look at (/spotcheck notes)\n"
-    "/report - today's daily report now (it also comes every evening, and by email)\n"
+    "/screencheck - 10 of the week's verdicts to tick in Notion\n"
+    "/report - today's daily report now (also every evening, by email)\n"
     "\n🟡 Strategy, health and control\n"
     "/update - monthly strategy research (opens /fetch); /update new again\n"
     "/rules - V16 rules, thresholds, adopted tips and the /fetch gate\n"
     "/audit - the weekly self-audit now (it also comes every Sunday)\n"
-    "/autopilot - fetch, screen, approve the best (10 a day), resumes, contacts, Gmail "
-    "drafts\n"
+    "/autopilot - fetch, screen, approve the best 10, resumes, contacts, drafts\n"
     "/autopilot when - its schedule (07:00 and 19:30) and the next run\n"
     "/timetable - when everything runs, your time and theirs\n"
     "/next - your day in order: what is done and what to do now\n"
@@ -107,6 +109,7 @@ HELP_TEXT = (
     "/resume - end holiday mode now\n"
     "/gmailtoken - your Gmail tokens; /gmailtoken m02 or mm renews one\n"
     "/health - Notion, Gmail tokens, Anthropic key, last runs\n"
+    "/bug <what> - report a problem\n"
     "/status - environment, safety settings, job and contact counts\n"
     "/sources - sweep sources, their secrets and the last counts\n"
     "/start - check that the bot is alive\n"
@@ -117,6 +120,7 @@ HELP_TEXT = (
 
 
 MESSAGE_LIMIT = 4000  # Telegram allows 4096 characters per message
+ENV_LABEL = re.compile(r"^(\[(?:DEV|LOCAL)\]) ")  # safety.telegram_text's label
 
 
 def split_text(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
@@ -143,8 +147,53 @@ def split_text(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
 MENU_FIRST = ("start", "next", "status", "fetch", "autopilot")  # the / menu starts with these
 
 
+# 23 Nov, your ask (FEAT-02): the / menu suggests only command names, never the words after
+# a space ("/screen we" showed nothing). Each fixed sub-option is its own menu entry, listed
+# right after its command: typing "/screen" shows /screen_week, /screen_all and the rest, and
+# the bot reads "/screen_week" as "/screen week". Sub-options that need your own text (a job
+# link, a company name, /pause 5d) cannot be menu entries. /mailmode send is left out on
+# purpose: switching to real sending is never one tap from the menu.
+SHORTCUTS: dict[str, tuple[str, str]] = {
+    "screen_week": ("screen week", "screen the jobs of the last 7 days"),
+    "screen_all": ("screen all", "screen every Unscreened job"),
+    "screen_batch": ("screen batch", "send the jobs at half price, answers later"),
+    "screen_collect": ("screen collect", "save the answers of the half-price batch"),
+    "pending_poland": ("pending poland", "Poland's jobs to review"),
+    "pending_netherlands": ("pending netherlands", "the Netherlands' jobs to review"),
+    "pending_ireland": ("pending ireland", "Ireland's jobs to review"),
+    "fetchreport_sources": ("fetchreport sources", "each source over all time: found, "
+                            "approved, applied, answered"),
+    "answers_start": ("answers start", "the common form questions to answer"),
+    "autoapply_status": ("autoapply status", "the form queue and each site's dry runs"),
+    "autopilot_when": ("autopilot when", "its schedule and the next run"),
+    "stats_works": ("stats works", "what works: found to answered by source, country, verdict"),
+    "spotcheck_notes": ("spotcheck notes", "your notes on the spot-checked resumes"),
+    "update_new": ("update new", "monthly strategy research again"),
+    "gmailtoken_m02": ("gmailtoken m02", "renew the madeshwaranm02 Gmail token"),
+    "gmailtoken_mm": ("gmailtoken mm", "renew the madeshwaran.manikam Gmail token"),
+}
+
+
+def expand_shortcut(text: str) -> str:
+    """"/screen_week" (a menu entry) as "/screen week"; any other text as it is."""
+    name = parse_command(text)
+    if name not in SHORTCUTS:
+        return text
+    rest = text.split(maxsplit=1)[1:]
+    return "/" + SHORTCUTS[name][0] + (" " + rest[0] if rest else "")
+
+
+def _expanded(update: dict[str, Any]) -> dict[str, Any]:
+    message = update.get("message")
+    text = (message or {}).get("text")
+    if not isinstance(text, str) or expand_shortcut(text) == text:
+        return update
+    return {**update, "message": {**message, "text": expand_shortcut(text)}}
+
+
 def bot_commands() -> list[dict[str, str]]:
-    """The / menu Telegram shows while typing: one entry per command in HELP_TEXT."""
+    """The / menu Telegram shows while typing: one entry per command in HELP_TEXT, each
+    followed by its fixed sub-options (SHORTCUTS)."""
     out: dict[str, str] = {name: "" for name in MENU_FIRST}
     for line in HELP_TEXT.splitlines():
         if not line.startswith("/"):  # the first line, group headings, blank lines
@@ -153,7 +202,13 @@ def bot_commands() -> list[dict[str, str]]:
         name = head.split()[0].lstrip("/")
         if not out.get(name):
             out[name] = description[:256]
-    return [{"command": name, "description": text} for name, text in out.items()]
+    menu: dict[str, str] = {}
+    for name, text in out.items():
+        menu[name] = text
+        for short, (full, what) in SHORTCUTS.items():
+            if full.split()[0] == name:
+                menu[short] = f"/{full}: {what}"[:256]
+    return [{"command": name, "description": text} for name, text in menu.items()]
 
 
 # Shown at once on a button tap (Telegram's small popup) while the work runs.
@@ -188,8 +243,9 @@ DESK_COMMANDS = ("next", "pending", "add", "newcompanies", "report", "jd", "done
                  "outreach", "drafts", "answer", "answers", "autofill", "dryrun", "autoapply",
                  "fetchcontacts",
                  "alertcheck", "fetchreport", "linkedin", "today", "followups", "stats",
-                 "sources", "health", "digest", "spotcheck", "update", "rules", "pause",
-                 "resume", "audit")
+                 "sources", "health", "digest", "spotcheck", "screencheck", "applytoday",
+                 "update", "rules",
+                 "pause", "resume", "audit", "bug")
 
 # (method, payload, http_timeout) -> decoded JSON response
 Transport = Callable[[str, dict[str, Any], float], dict[str, Any]]
@@ -261,9 +317,10 @@ def _download(token: str, file_path: str, timeout: float) -> dict[str, Any]:
 
 
 def keyboard(buttons: list[tuple[str, str]], column: bool = False) -> dict[str, Any]:
-    """Inline buttons: one row, or one button per row (a list to pick from)."""
+    """Inline buttons: one row, or one button per row (a list to pick from). No buttons: no
+    row, which removes the buttons of an edited message (F26-12)."""
     keys = [{"text": label, "callback_data": data} for label, data in buttons]
-    return {"inline_keyboard": [[k] for k in keys] if column else [keys]}
+    return {"inline_keyboard": [[k] for k in keys] if column else ([keys] if keys else [])}
 
 
 def register_menu(client: TelegramClient, s: Settings) -> None:
@@ -411,7 +468,9 @@ class TelegramClient:
         except TelegramNetworkError as exc:
             if method == "getUpdates":  # the polling loop already waits and asks again
                 raise
-            log.warning("%s, retrying in %ss", exc, SEND_RETRY_SECONDS)
+            # 19 Nov: a retry that then works is no problem (the Error Log pinged for it); a
+            # second failure is raised to the caller.
+            log.info("%s, retrying in %ss", exc, SEND_RETRY_SECONDS)
             self._sleep(SEND_RETRY_SECONDS)
             data = self._transport(method, payload, timeout)
         if not data.get("ok"):
@@ -428,16 +487,23 @@ class TelegramClient:
 
     def send_message(
         self, chat_id: str, text: str, buttons: list[tuple[str, str]] | None = None,
-        column: bool = False,
+        column: bool = False, silent: bool = False,
     ) -> int | None:
         """Send a message and return its message_id (None if Telegram did not say).
         `buttons` are (label, callback data) pairs shown in one row under the message. A text
         longer than Telegram allows goes as several messages (the buttons under the last);
         before 1 Oct long answers such as /alertcheck were cut off."""
-        parts = split_text(text)
+        # F25-06 (3 Dec): only the first part of a long text started with [DEV]; each part
+        # now carries the label safety.telegram_text put on the text.
+        label = ENV_LABEL.match(text)
+        tag = f"{label.group(1)} " if label else ""
+        parts = split_text(text, MESSAGE_LIMIT - len(tag))
+        parts = [parts[0], *(p if p.startswith(tag) else tag + p for p in parts[1:])]
         result: Any = None
         for i, part in enumerate(parts):
             payload: dict[str, Any] = {"chat_id": chat_id, "text": part}
+            if silent:  # FEAT-05: the pinned To do now list arrives without a sound
+                payload["disable_notification"] = True
             if buttons and i == len(parts) - 1:
                 payload["reply_markup"] = keyboard(buttons, column)
             result = self._call("sendMessage", payload)
@@ -471,6 +537,14 @@ class TelegramClient:
         if text:
             payload["text"] = text
         self._call("answerCallbackQuery", payload)
+
+    def pin_message(self, chat_id: str, message_id: int) -> None:
+        """Pin a message without a notification (FEAT-05, the To do now list)."""
+        self._call("pinChatMessage", {"chat_id": chat_id, "message_id": message_id,
+                                      "disable_notification": True})
+
+    def unpin_message(self, chat_id: str, message_id: int) -> None:
+        self._call("unpinChatMessage", {"chat_id": chat_id, "message_id": message_id})
 
     def delete_message(self, chat_id: str, message_id: int) -> None:
         """Delete a message (a bot may delete incoming messages in a private chat)."""
@@ -555,6 +629,10 @@ class ProgressMessage:
         else:
             self._edit(f"\u274C {self.name} stopped after {self.elapsed()}: {self.status}")
 
+    def stopped(self) -> None:
+        """Stopped by /end on purpose: no ❌, the message below says the rest."""
+        self._edit(f"\u23f9 {self.name} stopped by /end.")
+
 
 def parse_command(text: str) -> str | None:
     """Return the command name for "/status" or "/status@MadeshDevBot args", else None."""
@@ -564,7 +642,8 @@ def parse_command(text: str) -> str | None:
 
 
 def status_text(s: Settings) -> str:
-    model = s.force_model or "from Notion Config"
+    model = s.force_model or ("DEV mix (config/dev.yaml)" if s.stage_models
+                              else "from Notion Config")
     return f"{banner(s)}\nmodel={model}"
 
 
@@ -587,11 +666,29 @@ def reply_for(text: str, s: Settings, fetch: Fetcher | None = None) -> str:
         return HELP_TEXT
     if command == "end":
         return end_text()
-    if command == "restart":
+    if command == "restart":  # F26-13 (G-06): no word about the --fake bot
         return ("/restart restarts the bot running on your PC. On Cloud Run each deploy starts "
-                "the bot again; the --fake bot has nothing to restart.")
+                "the bot again.")
+    if command == "bug":  # S2: needs the Error Log (Notion), which this bot does not have
+        return "Not saved: a report needs Notion (the Error Log), and this bot has none."
     if command is None:
-        return "I only understand commands for now. Send /help to see them."
+        return PLAIN_TEXT
+    return unknown_text(command)
+
+
+PLAIN_TEXT = ("I only understand commands for now. Send /help to see them, or /next for what "
+              "to do now.")
+
+
+def unknown_text(command: str) -> str:
+    """F26-13 (7 Dec, Full test 1 G-07): /fetchh got only "Send /help"; the closest command
+    is named when one is close."""
+    import difflib
+
+    names = [c["command"] for c in bot_commands()]
+    close = difflib.get_close_matches(command.casefold(), names, n=1, cutoff=0.75)
+    if close:
+        return f"Unknown command /{command}. Did you mean /{close[0]}? Send /help for all."
     return f"Unknown command /{command}. Send /help to see the commands."
 
 
@@ -602,7 +699,7 @@ def handle_update(
 
     Messages from any chat other than TELEGRAM_CHAT_ID are ignored.
     """
-    message = update.get("message") or {}
+    message = _expanded(update).get("message") or {}
     chat_id = str((message.get("chat") or {}).get("id", ""))
     text = message.get("text")
     if not chat_id or text is None:
@@ -621,21 +718,101 @@ STALE_COMMANDS = ("fetch", "screen", "update", "autopilot", "restart")
 
 def _stale_command(update: dict[str, Any], started: float | None) -> str | None:
     message = update.get("message") or {}
-    command = parse_command(message.get("text") or "")
+    command = parse_command(expand_shortcut(message.get("text") or ""))
     if started is None or command not in STALE_COMMANDS:
         return None
     sent = message.get("date")  # Telegram always sets it; the terminal harness does not
     return command if sent is not None and int(sent) < int(started) else None
 
 
-def end_now(client: TelegramClient, s: Settings, update: dict[str, Any]) -> bool:
+def answer_tap_now(client: TelegramClient, s: Settings, update: dict[str, Any]) -> None:
+    """A button press is answered the moment it arrives, before it waits its turn (LOG-05,
+    24 Nov: an Approve tapped while another job ran was answered minutes later and Telegram
+    said "query is too old"). The toast says when it waits for a running /fetch."""
+    query = update.get("callback_query")
+    if not isinstance(query, dict) or query.get("_answered"):
+        return
+    if str((query.get("from") or {}).get("id", "")) != str(s.telegram_chat_id):
+        return  # handle_callback logs and ignores it
+    text = TAP_TOASTS.get(str(query.get("data") or "").partition(":")[0], TAP_DEFAULT)
+    if CONTROL.running:
+        text = f"{text} (after the running {CONTROL.running})"
+    query["_answered"] = True
+    try:
+        client.answer_callback(str(query.get("id", "")), text)
+    except TelegramError as exc:
+        log.warning("answerCallbackQuery failed: %s", exc)
+
+
+def end_reply(desk: Desk | None = None) -> str:
+    """/end: stop the running command, and close an open /jd paste (F27-04)."""
+    text = end_text()
+    closed = None
+    if desk is not None:
+        try:
+            closed = desk.close_paste()
+        except Exception as exc:  # /end always answers
+            log.warning("could not close the /jd paste: %s", exc)
+    if closed is None:
+        return text
+    return closed if text == "Nothing is running." else f"{text}\n{closed}"
+
+
+def end_now(client: TelegramClient, s: Settings, update: dict[str, Any],
+            desk: Desk | None = None) -> bool:
     """The webhook answers /end at once, before the worker queue (where it would wait behind
     the very run it should stop). True when the update was /end from the configured chat."""
     message = update.get("message") or {}
     chat = str((message.get("chat") or {}).get("id", ""))
     if chat != str(s.telegram_chat_id) or parse_command(message.get("text") or "") != "end":
         return False
-    client.send_message(chat, telegram_text(end_text(), s))
+    client.send_message(chat, telegram_text(end_reply(desk), s))
+    return True
+
+
+class FetchGate:
+    """P30 (F25-36, 5 Dec): the bot answers one update at a time, so a second /fetch waited
+    in the queue and ran a whole second sweep after the first had ended; P22's "already
+    running" check inside run_fetch came too late. A /fetch is now claimed when its update
+    arrives (webhook and polling), and a second one is answered at once and dropped. The
+    claim ends when run_fetch ends; one left by a crash counts for STALE seconds at most."""
+
+    STALE = 3 * 3600
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._since: tuple[float, str] | None = None  # (clock, "18:47")
+
+    def claim(self) -> str | None:
+        """None when this /fetch may run (claimed now), else when the running one started."""
+        with self._lock:
+            now = self._clock()
+            if self._since is not None and now - self._since[0] < self.STALE:
+                return self._since[1]
+            self._since = (now, home_time())
+            return None
+
+    def release(self) -> None:
+        with self._lock:
+            self._since = None
+
+
+FETCH_GATE = FetchGate()
+
+
+def fetch_busy_now(client: TelegramClient, s: Settings, update: dict[str, Any],
+                   fetch: Fetcher | None) -> bool:
+    """True when the update is a /fetch while another /fetch is running or waiting: it is
+    answered here, before the queue, and not run. Without a fetcher nothing is claimed."""
+    if fetch is None or not _is_fetch(update, s):
+        return False
+    started = FETCH_GATE.claim()
+    if started is None:
+        return False
+    client.send_message(str(s.telegram_chat_id), telegram_text(
+        f"/fetch is already running (started {started}). Its result comes here when it "
+        "ends.", s))
     return True
 
 
@@ -672,7 +849,7 @@ def poll_once(
                 raise Restart(offset)
             continue  # a /restart from before this start: already done
         if now == "end" and dispatch is not None:
-            client.send_message(chat, telegram_text(end_text(), s))
+            client.send_message(chat, telegram_text(end_reply(desk), s))
             continue
         if command and mine:
             log.info("not running /%s sent before the bot started", command)
@@ -681,6 +858,9 @@ def poll_once(
                 f"stopped). Send /{command} again to run it.", s))
             continue
         if dispatch is not None:
+            if fetch_busy_now(client, s, update, fetch):  # P30: not queued behind
+                continue
+            answer_tap_now(client, s, update)  # LOG-05: before it waits its turn
             dispatch(update)
         else:
             handle_one(client, s, update, fetch, desk)
@@ -738,14 +918,26 @@ def handle_one(
     desk: Desk | None = None,
 ) -> None:
     """Answer one update. Long polling and the webhook (jobengine.web) both call this, so the
-    chat ID lock and every command behave the same in both modes."""
+    chat ID lock and every command behave the same in both modes. The Error Log gets what the
+    command logged when it ends (20 Nov: only scheduled steps wrote it, and the problems of
+    a /fetch were lost when the bot was stopped)."""
+    from jobengine.track import run_log
+
+    try:
+        _handle_one(client, s, _expanded(update), fetch, desk)
+    finally:
+        run_log.flush_errors()
+
+
+def _handle_one(client: TelegramClient, s: Settings, update: dict[str, Any],
+                fetch: Fetcher | None, desk: Desk | None) -> None:
     _bind_notify(client, s, desk)
     if "callback_query" in update:
         handle_callback(client, s, update["callback_query"], desk)
         return
     if fetch is not None and _is_fetch(update, s):
         with Typing(client, str(s.telegram_chat_id)):  # "typing..." until the summary
-            run_fetch(client, s, str(s.telegram_chat_id), fetch)
+            run_fetch(client, s, str(s.telegram_chat_id), fetch, desk=desk)
         return
     chat = str(s.telegram_chat_id)
     message = update.get("message") or {}
@@ -764,6 +956,9 @@ def handle_one(
     if parse_command(text) == "gmailtoken" or gmail_renew.looks_like_answer(text):
         gmail_token_message(client, s, message, desk)
         return
+    if desk is not None and parse_command(text) == "end":  # F27-04: closes a /jd paste too
+        client.send_message(chat, telegram_text(end_reply(desk), s))
+        return
     if desk is not None and parse_command(text) == "autopilot":
         if text.split()[1:2] in (["when"], ["schedule"]):
             send_replies(client, s, chat, _guarded("/autopilot when", desk.autopilot_when))
@@ -780,13 +975,13 @@ def handle_one(
         with Typing(client, chat):
             run_screen(client, s, chat, desk, scope=scope)
         return
-    with Typing(client, chat):
+    with Typing(client, chat), Working(client, s, chat) as working:
         replies = desk_replies(update, s, desk)
         out = None if replies is not None else handle_update(update, s, fetch)
     if replies is not None:
-        send_replies(client, s, chat, with_next_step(text, replies))
+        working.deliver(with_next_step(text, replies))  # F26-03: into the working line
     elif out is not None:
-        client.send_message(*out)
+        working.deliver_text(*out)  # already labelled by handle_update
 
 
 EXPORT_TYPES = (".zip", ".csv")
@@ -874,8 +1069,11 @@ def send_replies(client: TelegramClient, s: Settings, chat_id: str, replies: lis
 
 def _bind_notify(client: TelegramClient, s: Settings, desk: Desk | None) -> None:
     if desk is not None:
+        from jobengine.track import error_log
+
         chat = str(s.telegram_chat_id)
         desk.notify = lambda reply: send_replies(client, s, chat, [reply])
+        error_log.set_notify(lambda text: send_replies(client, s, chat, [Reply(text)]))
 
 
 def _guarded(name: str, action: Callable[[], list[Reply]]) -> list[Reply]:
@@ -884,6 +1082,31 @@ def _guarded(name: str, action: Callable[[], list[Reply]]) -> list[Reply]:
     except Exception as exc:  # report the failure instead of stopping the bot
         log.exception("%s failed", name)
         return [Reply(f"{name} failed: {exc}")]
+
+
+def _reported(name: str, action: Callable[[], list[Reply]], desk: Desk) -> list[Reply]:
+    """A command with a long report (/health, /today, /report, /digest, /dryrun): it gets its
+    Run Log row, whose page holds the full report while Telegram gets the short one (S10,
+    23 Nov). A failure is answered as by _guarded and recorded as Failed."""
+    with _command_run(name, desk) as run:
+        try:
+            replies = action()
+        except Stopped:  # /end (LOG-01: /dryrun)
+            run.fail("stopped by /end")
+            log.info("%s stopped by /end", name)
+            return [Reply(f"{name} stopped by /end. Nothing was sent.")]
+        except Exception as exc:  # report the failure instead of stopping the bot
+            run.fail(exc)
+            log.exception("%s failed", name)
+            return [Reply(f"{name} failed: {exc}")]
+        run.note([r for r in replies if not getattr(r, "document", None)])
+        return replies
+
+
+def _dry_run_command(desk: Desk, args: str) -> list[Reply]:
+    """/dryrun by hand: /end stops it at its next step (LOG-01, 24 Nov)."""
+    with CONTROL.job("/dryrun"):
+        return desk.dryrun_command(args, stop=CONTROL.check)
 
 
 # A short outage of Notion or the network (26 Oct: "HTTP 500 Unexpected error occurred" on
@@ -895,22 +1118,29 @@ _passing: dict[str, int] = {}
 
 
 def _scheduled(name: str, action: Callable[[], list[Reply]], desk: Desk) -> list[Reply]:
-    """A scheduled step: a failure is told in Telegram and mailed to you (H3, 25 Oct)."""
-    try:
-        replies = action()
-    except Exception as exc:  # report the failure instead of stopping the bot
-        if PASSING_ERROR.search(str(exc)):
-            _passing[name] = _passing.get(name, 0) + 1
-            if _passing[name] < PASSING_TRIES:
-                log.warning("%s failed (try %d, again at the next tick): %s", name,
-                            _passing[name], exc)
-                return []
-            _passing[name] = 0  # told now; the next one waits for PASSING_TRIES again
-        log.exception("%s failed", name)
-        desk.alert_failure(name, exc)
-        return [Reply(f"{name} failed: {exc}")]
-    _passing.pop(name, None)
-    return replies
+    """A scheduled step: a failure is told in Telegram and mailed to you (H3, 25 Oct). A step
+    that did something gets its Run Log row (18 Nov, track/run_log.py)."""
+    from jobengine.track import run_log
+
+    with run_log.recorded(name, getattr(desk, "run_log_table", None),
+                          desk.tracking_now) as run:
+        try:
+            replies = action()
+        except Exception as exc:  # report the failure instead of stopping the bot
+            run.fail(exc)
+            if PASSING_ERROR.search(str(exc)):
+                _passing[name] = _passing.get(name, 0) + 1
+                if _passing[name] < PASSING_TRIES:
+                    log.warning("%s failed (try %d, again at the next tick): %s", name,
+                                _passing[name], exc)
+                    return []
+                _passing[name] = 0  # told now; the next one waits for PASSING_TRIES again
+            log.exception("%s failed", name)
+            desk.alert_failure(name, exc)
+            return [Reply(f"{name} failed: {exc}")]
+        _passing.pop(name, None)
+        run.note(replies)
+        return replies
 
 
 def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list[Reply] | None:
@@ -928,6 +1158,9 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
     if command in next_steps.PERIODIC:  # /next lists them again a week or a month later
         _guarded("Used", lambda: desk.note_command(command) or [])
     replied = message.get("reply_to_message") or {}
+    said = reports.words(text)
+    if said is not None:  # S2: "wrong: ..." or /bug, saved in the Error Log with the message
+        return _guarded("Report", lambda: [Reply(desk.report_problem(said, replied or None))])
     if command is None and replied:
         ref_text = replied.get("caption") or replied.get("text") or ""
         replies = _guarded("Correction", lambda: desk.correction(ref_text, text) or [])
@@ -983,10 +1216,14 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
         return _guarded("/autofill", desk.autofill_command)
     if command == "spotcheck":
         return _guarded("/spotcheck", lambda: desk.spot_check_command(args))
+    if command == "applytoday":  # S4: the morning card now
+        return _guarded("/applytoday", desk.apply_today)
+    if command == "screencheck":  # S3: the weekly screening check now
+        return _guarded("/screencheck", desk.screen_check)
     if command == "autoapply":
         return _guarded("/autoapply", lambda: desk.autoapply_command(args))
     if command == "dryrun":
-        return _guarded("/dryrun", lambda: desk.dryrun_command(args))
+        return _reported("/dryrun", lambda: _dry_run_command(desk, args), desk)
     if command == "applypack":
         return _guarded("/applypack", lambda: desk.applypack_command(args))
     if command == "prep":
@@ -1001,9 +1238,13 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
         return _guarded("/mailmode", lambda: desk.mailmode_command(args))
     if command == "status" and desk.track is not None:
         return _guarded("/status", lambda: [Reply(f"{status_text(s)}\n{desk.status_lines()}")])
+    if command == "stats" and args.strip().lower() == "works":  # S6: what works
+        return _guarded("/stats works", desk.what_works_command)
     tracking = {"today": desk.today_command, "followups": desk.followups_command,
                 "stats": desk.stats_command, "sources": desk.sources_command,
                 "health": desk.health_command, "digest": desk.digest_command}
+    if command in ("today", "health", "digest"):  # S10: short here, full in the Run Log
+        return _reported(f"/{command}", tracking[command], desk)
     if command in tracking:
         return _guarded(f"/{command}", tracking[command])
     if command == "update":
@@ -1021,7 +1262,7 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
     if command == "newcompanies":
         return _guarded("/newcompanies", lambda: desk.newcompanies_command(args))
     if command == "report":
-        return _guarded("/report", desk.report_command)
+        return _reported("/report", desk.report_command, desk)
     if command == "jd":
         return _guarded("/jd", lambda: desk.jd(args))
     if command == "done":
@@ -1044,23 +1285,36 @@ def handle_callback(
         log.warning("Ignoring button press from unknown user %s", sender)
         return
     data = str(query.get("data") or "")
-    try:
-        # Answer at once so the button stops spinning, with a short note of what is happening.
-        client.answer_callback(str(query.get("id", "")),
-                               TAP_TOASTS.get(data.partition(":")[0], TAP_DEFAULT))
-    except TelegramError as exc:
-        log.warning("answerCallbackQuery failed: %s", exc)
+    if not query.get("_answered"):  # long polling and the webhook answered it on arrival
+        try:
+            # Answer at once so the button stops spinning, with a short note of what happens.
+            client.answer_callback(str(query.get("id", "")),
+                                   TAP_TOASTS.get(data.partition(":")[0], TAP_DEFAULT))
+        except TelegramError as exc:
+            log.warning("answerCallbackQuery failed: %s", exc)
     action, _, arg = data.partition(":")
+    if action == "td" and arg and desk is not None:  # FEAT-05: Done under the To do now list
+        from jobengine.track import todo_now
+
+        todo_now.mark_done(desk.state, arg, desk.tracking_now().date())
+        refresh_todo(client, s, desk, force=True)
+        return
     count, _, scope = arg.partition(":")  # sc:<n>[:<today|week|all>], a /screen choice
     if action == "sc" and count.isdigit() and desk is not None:
         with Typing(client, sender):
             run_screen(client, s, sender, desk, limit=int(count), scope=scope or "all")
         return
-    with Typing(client, sender), SlowWatch(client, sender, data):
+    with Typing(client, sender), SlowWatch(client, sender, data, s=s):
         if desk is None:
             replies = [Reply("Buttons are not available in this bot.")]
         else:
-            replies = _guarded("Button", lambda: desk.tap(data))
+            # P20: Approve resume keeps the id of the PDF in the tapped message.
+            document = (query.get("message") or {}).get("document") or {}
+            desk.tap_file = str(document.get("file_id") or "") or None
+            try:
+                replies = _guarded("Button", lambda: desk.tap(data))
+            finally:
+                desk.tap_file = None
     message_id = (query.get("message") or {}).get("message_id")
     if replies and replies[0].edit and message_id:
         # A picker button changes its own message (FR-1) instead of adding a new one.
@@ -1087,29 +1341,82 @@ def run_fetch(
     chat_id: str,
     fetch: Fetcher,
     clock: Callable[[], float] = time.monotonic,
+    desk: Desk | None = None,
 ) -> None:
-    """/fetch: reply at once, keep one progress message updated, then send the summary."""
-    progress = ProgressMessage(client, chat_id, s, clock=clock)
+    """/fetch: reply at once, keep one progress message updated, then send the summary.
+    P22: a /fetch already running says so; a running one is noted in Bot State, so a restart
+    in the middle is told at the next start-up (desk.interrupted_fetch)."""
+    busy = desk.fetch_started() if desk is not None else None
+    if busy is not None:  # Bot State: a /fetch on another instance (P22)
+        FETCH_GATE.release()  # this one claimed the gate when it arrived (P30)
+        client.send_message(chat_id, telegram_text(busy.text, s))
+        return
     try:
-        with CONTROL.job("/fetch"):
-            summary = fetch(progress.update)
-    except Stopped:
-        _stopped(client, s, chat_id, "/fetch", progress)
-        return
-    except Exception as exc:  # report any sweep failure instead of stopping the bot
-        log.exception("/fetch failed")
-        progress.finish(ok=False)
-        client.send_message(chat_id, telegram_text(f"/fetch failed: {exc}", s))
-        return
+        _run_fetch(client, s, chat_id, fetch, clock, desk)
+    finally:
+        FETCH_GATE.release()  # P30: the next /fetch may come
+        if desk is not None:
+            desk.fetch_ended()
+
+
+def _run_fetch(client: TelegramClient, s: Settings, chat_id: str, fetch: Fetcher,
+               clock: Callable[[], float], desk: Desk | None) -> None:
+    progress = ProgressMessage(client, chat_id, s, clock=clock)
+    with _command_run("/fetch", desk) as run:
+        try:
+            with CONTROL.job("/fetch"):
+                summary = fetch(progress.update)
+        except Stopped:
+            run.fail("stopped by /end")
+            _stopped(client, s, chat_id, "/fetch", progress)
+            return
+        except Exception as exc:  # report any sweep failure instead of stopping the bot
+            run.fail(exc)
+            log.exception("/fetch failed")
+            progress.finish(ok=False)
+            client.send_message(chat_id, telegram_text(f"/fetch failed: {exc}", s))
+            return
+        summary = with_report_line(summary, run, desk)
+        run.note([summary.split(NEXT_STEP)[0]])
     progress.finish(ok=True)
     client.send_message(chat_id, telegram_text(summary, s))
+
+
+def with_report_line(summary: str, run: Any, desk: Desk | None) -> str:
+    """The short /fetch message names the Run Log row that holds the full report."""
+    from jobengine.track import run_log
+
+    if getattr(desk, "run_log_table", None) is None or not run.details:
+        return summary
+    line = run_log.report_line(run)
+    head, sep, tail = summary.partition(NEXT_STEP)
+    return f"{head}\n{line}{sep}{tail}"
+
+
+@contextmanager
+def _command_run(name: str, desk: Desk | None) -> Iterator[Any]:
+    """A long command sent by hand (/fetch, /screen, /autopilot) gets its Run Log row like a
+    scheduled step (20 Nov: your /fetch runs left no row, so a hung or stopped one could not
+    be looked up). Step is the command, so it is told apart from the scheduled runs."""
+    from jobengine.track import run_log
+
+    def now() -> datetime:
+        try:
+            return desk.tracking_now() if desk is not None else datetime.now().astimezone()
+        except Exception:  # a clock that needs Notion must not stop the command
+            return datetime.now().astimezone()
+
+    with run_log.recorded(name, getattr(desk, "run_log_table", None), now) as run:
+        yield run
 
 
 def _stopped(client: TelegramClient, s: Settings, chat_id: str, name: str,
              progress: ProgressMessage) -> None:
     log.info("%s stopped by /end", name)
+    # F26-13 (7 Dec, Full test 1 G-05): the line turned into "❌ ... stopped" (a failure
+    # look) and said the same as the message below it.
     progress.status = "stopped by /end"
-    progress.finish(ok=False)
+    progress.stopped()
     client.send_message(chat_id, telegram_text(
         f"{name} stopped by /end after {progress.elapsed()}. What was done before it stopped "
         "is kept.", s))
@@ -1140,17 +1447,21 @@ def run_screen(
     `scope`: today (the default), week or all (6 Nov)."""
     progress = ProgressMessage(client, chat_id, s, clock=clock, name="Screening",
                                first="Screening new jobs")
-    try:
-        with CONTROL.job("/screen"):
-            replies = desk.screen_replies(scope, progress.update, limit)
-    except Stopped:
-        _stopped(client, s, chat_id, "/screen", progress)
-        return
-    except Exception as exc:  # report the failure instead of stopping the bot
-        log.exception("/screen failed")
-        progress.finish(ok=False)
-        client.send_message(chat_id, telegram_text(f"/screen failed: {exc}", s))
-        return
+    with _command_run("/screen", desk) as run:
+        try:
+            with CONTROL.job("/screen"):
+                replies = desk.screen_replies(scope, progress.update, limit)
+        except Stopped:
+            run.fail("stopped by /end")
+            _stopped(client, s, chat_id, "/screen", progress)
+            return
+        except Exception as exc:  # report the failure instead of stopping the bot
+            run.fail(exc)
+            log.exception("/screen failed")
+            progress.finish(ok=False)
+            client.send_message(chat_id, telegram_text(f"/screen failed: {exc}", s))
+            return
+        run.note(replies)
     progress.finish(ok=True)
     send_replies(client, s, chat_id, with_next_step("/screen", replies))
 
@@ -1191,17 +1502,21 @@ def run_autopilot(
     """/autopilot: one progress message, then the summary and the resumes."""
     progress = ProgressMessage(client, chat_id, s, clock=clock, name="Autopilot",
                                first="Autopilot started")
-    try:
-        with CONTROL.job("/autopilot"):
-            replies = desk.autopilot(autopilot_fetch(fetch), progress.update)
-    except Stopped:
-        _stopped(client, s, chat_id, "/autopilot", progress)
-        return
-    except Exception as exc:  # report the failure instead of stopping the bot
-        log.exception("/autopilot failed")
-        progress.finish(ok=False)
-        client.send_message(chat_id, telegram_text(f"/autopilot failed: {exc}", s))
-        return
+    with _command_run("/autopilot", desk) as run:
+        try:
+            with CONTROL.job("/autopilot"):
+                replies = desk.autopilot(autopilot_fetch(fetch), progress.update)
+        except Stopped:
+            run.fail("stopped by /end")
+            _stopped(client, s, chat_id, "/autopilot", progress)
+            return
+        except Exception as exc:  # report the failure instead of stopping the bot
+            run.fail(exc)
+            log.exception("/autopilot failed")
+            progress.finish(ok=False)
+            client.send_message(chat_id, telegram_text(f"/autopilot failed: {exc}", s))
+            return
+        run.note([r for r in replies if not getattr(r, "document", None)])
     progress.finish(ok=True)
     send_replies(client, s, chat_id, with_next_step("/autopilot", replies))
 
@@ -1222,12 +1537,15 @@ def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,
     replies += _scheduled("Monthly update", desk.auto_update_tick, desk)
     replies += _scheduled("Autopilot",
                          lambda: desk.autopilot_scheduled(autopilot_fetch(fetch)) or [], desk)
+    replies += _scheduled("Apply today", desk.apply_today_tick, desk)
     replies += _scheduled("Afternoon check",
                           lambda: desk.check_scheduled(autopilot_fetch(fetch)) or [], desk)
     replies += _scheduled("Mail queue", desk.mail_queue_tick, desk)
     replies += _scheduled("Reply check", desk.reply_ping_tick, desk)
     replies += _scheduled("Daily check", desk.tracking_tick, desk)
+    replies += _scheduled("Old jobs", desk.jd_backlog_tick, desk)
     replies += _scheduled("Daily report", desk.daily_report_tick, desk)
+    replies += _scheduled("Screening check", desk.screen_check_tick, desk)
     replies += _scheduled("Spot check", desk.spot_check_tick, desk)
     replies += _scheduled("Link check", desk.expired_check_tick, desk)
     replies += _scheduled("Board check", desk.board_check_tick, desk)
@@ -1241,12 +1559,80 @@ def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,
     replies += _guarded("Leftover credits", desk.leftover_tick)
     if replies:
         send_replies(client, s, str(s.telegram_chat_id), replies)
+    refresh_todo(client, s, desk)  # FEAT-05: at most every 10 minutes
+
+
+def refresh_todo(client: TelegramClient, s: Settings, desk: Desk | None,
+                 force: bool = False) -> None:
+    """FEAT-05 (your choice, 8 Dec): an urgent message for each new urgent item, and the one
+    pinned "To do now" list kept up to date (silent; unpinned when empty). Never raises."""
+    from jobengine.track import todo_now
+
+    if desk is None or desk.state is None:
+        return
+    try:
+        now = desk.tracking_now()
+        if not force and not todo_now.due(desk.state, now):
+            return
+        todo_now.check_tokens(desk.state, desk.s, now.date())
+        found = todo_now.items(desk.state, desk.s, desk.deps.config(), now)
+        _show_todo(client, s, desk.state, found, now)
+    except Exception as exc:  # the list must never stop the bot
+        log.warning("could not refresh the To do now list: %s", exc)
+
+
+def _show_todo(client: TelegramClient, s: Settings, state: Any, found: list[Any],
+               now: datetime) -> None:
+    from jobengine.track import todo_now
+
+    chat = str(s.telegram_chat_id)
+    old = state.get(todo_now.KEY) or {}
+    seen = set(old.get("keys") or [])
+    for item in found:
+        if item.urgent and item.key not in seen:
+            client.send_message(chat, telegram_text(todo_now.URGENT.format(text=item.text), s))
+    keys, body = [i.key for i in found], todo_now.body(found)
+    message_id = old.get("message_id")
+    stamp = now.isoformat(timespec="minutes")
+    if not found:
+        if message_id:
+            try:
+                client.unpin_message(chat, int(message_id))
+                client.edit_message(chat, int(message_id), telegram_text(todo_now.EMPTY, s), [])
+            except TelegramError as exc:
+                log.info("To do now list not cleared: %s", exc)
+        state.set(todo_now.KEY, {"at": stamp})
+        return
+    text = telegram_text(todo_now.text(found, now), s)
+    buttons = todo_now.buttons(found)
+    if message_id and old.get("body") == body:
+        state.set(todo_now.KEY, {**old, "keys": keys, "at": stamp})
+        return
+    if message_id:
+        try:
+            client.edit_message(chat, int(message_id), text, buttons)
+            state.set(todo_now.KEY, {"message_id": message_id, "keys": keys, "body": body,
+                                     "at": stamp})
+            return
+        except TelegramError as exc:  # deleted by you, or too old to edit: a new one
+            log.info("To do now list not edited, sending a new one: %s", exc)
+    message_id = client.send_message(chat, text, buttons, silent=True)
+    if message_id:
+        try:
+            client.pin_message(chat, int(message_id))
+        except TelegramError as exc:
+            log.warning("To do now list not pinned: %s", exc)
+    state.set(todo_now.KEY, {"message_id": message_id, "keys": keys, "body": body,
+                             "at": stamp})
 
 
 SLOW_SECONDS = 90.0
 SLOW_TEXT = ("Still working on it (over {seconds} seconds). Where it is now has been written "
              "to the bot window. If nothing comes in 5 more minutes, restart the bot and send "
              "Claude Code the bot window lines.")
+# P15 / F25-26 (4 Dec): on Cloud Run there is no bot window to read or restart.
+SLOW_TEXT_CLOUD = ("Still working on it (over {seconds} seconds). Where it is now is in the "
+                   "logs and the Run Log. If nothing comes in 5 more minutes, send /bug.")
 
 
 class SlowWatch:
@@ -1255,8 +1641,9 @@ class SlowWatch:
     "typing" for minutes with nothing in the log)."""
 
     def __init__(self, client: TelegramClient, chat_id: str, what: str,
-                 seconds: float = SLOW_SECONDS):
+                 seconds: float = SLOW_SECONDS, s: Settings | None = None):
         self.client, self.chat_id, self.what, self.seconds = client, chat_id, what, seconds
+        self.s = s
         self._timer: threading.Timer | None = None
 
     def _fire(self) -> None:
@@ -1267,8 +1654,11 @@ class SlowWatch:
         except (RuntimeError, ValueError, OSError):  # stderr closed or not a real file
             log.exception("could not write the stacks")
         try:
+            cloud = self.s is not None and self.s.app_env != "local"
+            text = (SLOW_TEXT_CLOUD if cloud else SLOW_TEXT).format(seconds=int(self.seconds))
+            # P15: through the labelled path like every reply ([DEV] on DEV)
             self.client.send_message(self.chat_id,
-                                     SLOW_TEXT.format(seconds=int(self.seconds)))
+                                     telegram_text(text, self.s) if self.s else text)
         except TelegramError as exc:
             log.warning("could not send the slow note: %s", exc)
 
@@ -1314,6 +1704,87 @@ class Typing:
             self._thread.join(timeout=1)
 
 
+WORKING_AFTER = 2.5  # seconds before a command still running says so (F26-03)
+WORKING_TEXT = "⏳ Working on it..."
+EDIT_MAX = 4000  # a longer answer is sent as new messages (Telegram's limit is 4096)
+
+
+class Working:
+    """F26-03 (7 Dec, Full test 1): /status, /health, /next, /pending, /prep, /stats,
+    /digest and others answered after 8 to 20 s with nothing shown before ("typing" did not
+    show in Telegram Web). A command still running after WORKING_AFTER seconds sends one
+    "Working on it..." line; the answer is then edited into that line, so the chat keeps one
+    message. A quick command never sends it."""
+
+    def __init__(self, client: TelegramClient, s: Settings, chat_id: str,
+                 after: float | None = None) -> None:
+        self.client, self.s, self.chat_id = client, s, chat_id
+        self.after = WORKING_AFTER if after is None else after
+        self._lock = threading.Lock()
+        self._done = False
+        self._note: int | None = None
+        self._timer: threading.Timer | None = None
+
+    def _fire(self) -> None:
+        with self._lock:
+            if self._done:
+                return
+            try:
+                self._note = self.client.send_message(self.chat_id,
+                                                      telegram_text(WORKING_TEXT, self.s))
+            except TelegramError as exc:
+                log.warning("could not send the working line: %s", exc)
+
+    def __enter__(self) -> Working:
+        self._timer = threading.Timer(self.after, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        with self._lock:
+            self._done = True
+        if self._timer is not None:
+            self._timer.cancel()
+
+    def deliver_text(self, chat_id: str, text: str) -> None:
+        """A text already labelled ([DEV]), e.g. /help: into the working line when sent."""
+        with self._lock:
+            self._done = True
+            note = self._note
+        if note is not None and chat_id == self.chat_id and len(text) <= EDIT_MAX:
+            try:
+                self.client.edit_message(chat_id, note, text)
+                return
+            except TelegramError as exc:
+                log.info("working line not edited: %s", exc)
+        self.client.send_message(chat_id, text)
+
+    def deliver(self, replies: list[Reply]) -> None:
+        """Send the answer: its first text replaces the working line, when one was sent."""
+        with self._lock:
+            self._done = True
+            note = self._note
+        if note is None or not replies:
+            send_replies(self.client, self.s, self.chat_id, replies)
+            return
+        first, *rest = replies
+        text = telegram_text(first.text, self.s)
+        if first.document is None and len(text) <= EDIT_MAX:
+            try:
+                self.client.edit_message(self.chat_id, note, text, first.buttons or None,
+                                         column=first.column)
+                send_replies(self.client, self.s, self.chat_id, rest)
+                return
+            except TelegramError as exc:
+                log.info("working line not edited: %s", exc)
+        try:
+            self.client.delete_message(self.chat_id, note)
+        except TelegramError as exc:
+            log.info("working line not deleted: %s", exc)
+        send_replies(self.client, self.s, self.chat_id, replies)
+
+
 def check_bot_settings(s: Settings, fake: bool = False) -> None:
     check_startup(s)
     if fake:
@@ -1346,11 +1817,14 @@ def run(
     scheduled /autopilot starts when it is due. With `background` (the real bot) updates are
     answered on a background thread so /end can stop a long run; /restart stops the running
     job, then calls `restart`."""
+    from jobengine.track import run_log
+
     register_menu(client, s)
     client.send_message(str(s.telegram_chat_id), telegram_text("Job Engine bot started.", s))
+    for note in desk.interrupted_notes() if desk is not None else []:  # P1 dry run, P22 /fetch
+        client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
     offset: int | None = None
     started = time.time()
-    polls = 0
     next_check = clock()
     chat = str(s.telegram_chat_id)
     bg = None
@@ -1358,12 +1832,33 @@ def run(
         bg = Background(lambda update: handle_one(client, s, update, fetch, desk),
                         lambda update, name: client.send_message(chat, telegram_text(
                             f"Waiting: this runs after {name} (/end stops {name}).", s)))
+    next_flush = clock() + ERROR_FLUSH_SECONDS
+    try:
+        _poll_loop(client, s, offset, started, fetch, desk, clock, sleep, restart, bg,
+                   max_polls, next_check, next_flush)
+    finally:  # stopped (Ctrl+C, docker stop): what was logged still reaches the Error Log
+        run_log.flush_errors()
+
+
+def _poll_loop(client: TelegramClient, s: Settings, offset: int | None, started: float,
+               fetch: Fetcher | None, desk: Desk | None, clock: Callable[[], float],
+               sleep: Callable[[float], None], restart: Callable[[], None] | None,
+               bg: Background | None, max_polls: int | None, next_check: float,
+               next_flush: float) -> None:
+    from jobengine.track import run_log
+
+    polls = 0
+    lost = 0
     while max_polls is None or polls < max_polls:
         polls += 1
+        if clock() >= next_flush:  # a long command (a /fetch) writes its problems on the way
+            next_flush = clock() + ERROR_FLUSH_SECONDS
+            run_log.flush_errors()
         try:
             offset = poll_once(client, s, offset, fetch, desk, started=started,
                                dispatch=bg.submit if bg else None,
                                timeout=WAITING_POLL if bg and bg.waiting else POLL_TIMEOUT)
+            lost = 0
             if bg is not None:
                 bg.pump()
             if desk is not None and clock() >= next_check and (bg is None or bg.idle()):
@@ -1373,6 +1868,14 @@ def run(
             offset = request.offset
             if _restart(client, s, bg, request.offset, restart):
                 return
+        except TelegramNetworkError as exc:
+            # 18 Nov: one lost connection was an Error row; the next poll usually works.
+            lost += 1
+            if lost == POLL_LOST_WARN:
+                log.warning("Telegram not reached %d times in a row: %s", lost, exc)
+            else:
+                log.info("%s, retrying in 5s", exc)
+            sleep(5)
         except TelegramError as exc:
             log.error("%s, retrying in 5s", exc)
             sleep(5)
@@ -1381,6 +1884,8 @@ def run(
         bg.pump()
 
 
+ERROR_FLUSH_SECONDS = 300.0  # the Error Log is written at least this often while a command runs
+POLL_LOST_WARN = 12  # lost polls in a row (5 s apart at least) before it is a problem
 RESTART_WAIT = 60.0  # seconds a running job gets to reach its next step before the restart
 WAITING_POLL = 2  # a short poll while updates wait for the background thread
 
@@ -1442,7 +1947,12 @@ def make_fetcher(s: Settings, fake: bool, desk: Desk | None = None) -> Fetcher:
         else:
             state = desk.state if desk is not None else None
             summary = run_sweep(s, real_deps(s), date.today(), progress=progress, state=state)
-        text = summary.friendly_text()
+        from jobengine.track import run_log
+
+        # 23 Nov, your ask: Telegram gets the short summary; the full report goes to the
+        # page of this /fetch's Run Log row (and /fetchreport still lists the dropped jobs).
+        run_log.details([summary.friendly_text()])
+        text = summary.short_text()
         if summary.blocked or not summary.new:
             return text
         from jobengine.screen import daily
@@ -1460,7 +1970,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    from jobengine import logsetup
+
+    logsetup.setup(logging.INFO)  # P17: JSON with a severity on Cloud Run, plain on the PC
     try:
         s = get_settings()
         if s.bot_mode == "webhook" and not args.fake:

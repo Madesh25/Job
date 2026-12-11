@@ -12,7 +12,7 @@ hand**; nothing in Part B is done from code. Work through it top to bottom.
 
 | Path | Who may call it | Does |
 |---|---|---|
-| `GET /healthz` | anyone | `ok` and nothing else |
+| `GET /health` (and `/healthz` locally) | anyone | `ok` and nothing else. On Cloud Run use `/health`: paths ending in z are reserved there and get Google's own 404 page |
 | `POST /telegram/webhook` | Telegram (secret header `X-Telegram-Bot-Api-Secret-Token`) | dedupes the update, answers 200 at once, handles it in the background worker (same handler as long polling, so the chat ID lock still applies) |
 | `POST /tasks/daily` | Cloud Scheduler (OIDC token) | daily check (Module 07), then the strategy reminder (Module 08) |
 | `POST /tasks/digest` | Cloud Scheduler | weekly digest |
@@ -45,6 +45,11 @@ PROJECT_NUMBER="$(gcloud projects describe $PROJECT --format='value(projectNumbe
 ```
 
 ## B1. Google Cloud setup
+
+Since 25 Nov the steps of B1, B2 (the secret containers and who reads them, never the values)
+and B4 are also in Terraform: `infra/terraform` (its README says how to adopt what you already
+made by hand, then `terraform plan` before any change). The gcloud steps below stay as the
+reference.
 
 - [ ] **1. Region.** Default `europe-west1` (a Tier 1 Cloud Run region). Check the current
       Cloud Run pricing and free tier for the region before choosing; use the same region for
@@ -131,7 +136,9 @@ or `gcloud secrets versions add NAME --data-file=-` for a new value). Names are 
 | `APOLLO_API_KEY_2`, `HUNTER_API_KEY_2`, `SNOV_CLIENT_ID_2`, `SNOV_CLIENT_SECRET_2`, `PROSPEO_API_KEY_2`, `TOMBA_API_KEY_2`, `TOMBA_API_SECRET_2` (optional second accounts) | not mounted | `apollo-api-key-2`, `hunter-api-key-2`, `snov-client-id-2`, `snov-client-secret-2`, `prospeo-api-key-2`, `tomba-api-key-2`, `tomba-api-secret-2` |
 | `LUSHA_API_KEY` (optional) | not mounted | `lusha-api-key` |
 | `GEMINI_API_KEY` (optional, docs/ai-models.md) | not mounted | `gemini-api-key` |
-| `DEEPSEEK_API_KEY` (optional, docs/ai-models.md) | not mounted | `deepseek-api-key` |
+| `DEEPSEEK_API_KEY` (optional, docs/ai-models.md; DEV runs the AI mix since 8 Dec) | `deepseek-api-key` | `deepseek-api-key` |
+| `VERTEX_API_KEY` (optional, Gemini on Vertex AI, docs/ai-models.md) | `vertex-api-key` | `vertex-api-key` |
+| `HEALTHCHECK_URL` (optional, the uptime ping, docs/tracking.md) | not mounted | `healthcheck-url` |
 
 Optional secrets are mounted only when they exist: the deploy checks each name and logs
 "Mounting optional secret ..." or "... not found: skipped". Create one, give the runtime
@@ -142,14 +149,16 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
 - [ ] Webhook secrets: 32+ random letters and digits each, for example
       `python -c "import secrets,string;print(''.join(secrets.choice(string.ascii_letters+string.digits) for _ in range(48)))"`.
 - [ ] `gmail-m02-token` and `gmail-main-token` hold the full authorised-user JSON from
-      `python -m jobengine.gmail_auth` (Module 06, with gmail.modify).
+      `python -m jobengine.gmail_auth` (Module 06, with gmail.modify). `gmail-mm-token`
+      (optional, the second alerts mailbox) holds the same kind of JSON; dev and prod read it.
 - [ ] **Access, dev:** `job-engine-dev-runner` gets `roles/secretmanager.secretAccessor` on
-      the dev secrets, `telegram-chat-id`, `adzuna-app-id`, `adzuna-app-key` and
-      `gmail-m02-token` only:
+      the dev secrets, `telegram-chat-id`, `adzuna-app-id`, `adzuna-app-key`,
+      `gmail-m02-token` and the optional ones it reads (`gmail-mm-token`, `jooble-api-key`,
+      `github-token`, `deepseek-api-key`, `vertex-api-key`) only:
       ```bash
       for s in notion-token-dev telegram-token-dev telegram-chat-id telegram-webhook-secret-dev \
-               anthropic-key-dev gmail-m02-token adzuna-app-id adzuna-app-key \
-               jooble-api-key github-token; do
+               anthropic-key-dev gmail-m02-token gmail-mm-token adzuna-app-id adzuna-app-key \
+               jooble-api-key github-token deepseek-api-key vertex-api-key; do
         gcloud secrets add-iam-policy-binding $s --project $PROJECT \
           --member serviceAccount:job-engine-dev-runner@$PROJECT.iam.gserviceaccount.com \
           --role roles/secretmanager.secretAccessor
@@ -159,9 +168,14 @@ account access (below), and the next deploy picks it up; no change to deploy.yml
       (`notion-token-prod`, `telegram-token-prod`, `telegram-chat-id`,
       `telegram-webhook-secret-prod`, `anthropic-key-prod`, `gmail-m02-token`,
       `gmail-main-token`, `adzuna-*`, `apollo-api-key`, `hunter-api-key`, `snov-client-*`,
-      and the optional ones you created: `jooble-api-key`, `github-token`,
-      `prospeo-api-key`, `tomba-api-*`, `lusha-api-key`). An optional secret the runtime
-      account cannot read makes the deploy fail, so grant access before the next deploy.
+      and the optional ones you created: `gmail-mm-token`, `jooble-api-key`, `github-token`,
+      `prospeo-api-key`, `tomba-api-*`, `lusha-api-key`, `gemini-api-key`,
+      `deepseek-api-key`, `vertex-api-key`, `healthcheck-url`). An optional secret the runtime
+      account cannot read makes the deploy fail, so grant access before the next deploy
+      (7 Dec: `gmail-mm-token` was created and the DEV deploy failed with "Permission
+      denied on secret" until both runtime accounts could read it). List it in
+      `optional_secrets` of `infra/terraform/terraform.tfvars` too, so Terraform keeps the
+      access.
       The dev account must not be able to read any prod secret.
 - [ ] After go-live, delete the old refresh-token-only secrets.
 
@@ -180,6 +194,9 @@ These exist on the DEV copies since Modules 02 to 08 and are now applied to prod
 - [ ] Job Opportunities: add the Skip reason option `No sponsorship` (jobs that offer no
       visa sponsorship are skipped with it; without the option Notion would add it itself).
 - [ ] Config: add `schedule.auto_fetch` = `false`.
+- [ ] Job Opportunities: add the number column `Contacts to find` (LOG-18, 27 Nov; screening
+      writes it, the contact search uses it; until it exists the bot leaves it out of its
+      writes).
 
 ## B4. Cloud Scheduler (time zone Asia/Kolkata)
 

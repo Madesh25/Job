@@ -98,6 +98,12 @@ RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
         (r"\brelocat", "relocation", None),
         (r"\benglish\b", "english", None),
         (r"\bgender\b", "gender", None),
+        # 17 Nov, real Greenhouse form (InterSystems): the US questions after Gender, and
+        # "Job Location" (able to work there, able to relocate, or neither).
+        (r"\b(hispanic|latin[oa]|veteran|disabilit\w*|race|ethnic\w*|sexual orientation)\b",
+         "other_diversity", None),
+        (r"\bjob location\b", "relocation", None),
+        (r"\bdiscipline\b|\bfield of study\b|^(your )?major$", "education", None),
         (r"\b(city|town)\b|\bcurrent location\b|^(your )?location$"
          r"|\bwhere are you (currently )?based\b",
          "city", r"\b(relocat|prefer|willing|office|desired)"),
@@ -117,7 +123,9 @@ STOP = {"the", "and", "you", "your", "are", "for", "with", "have", "what", "how"
 SOURCES = {"profile": "your profile and Apply pack", "saved": "your saved answer",
            "form": "shown on the form already",
            "resume": "the approved resume for this job",
-           "ai": "🤖 AI from your facts: check it"}
+           "ai": "🤖 AI from your facts: check it",
+           "company": "you have not worked for the company you apply to: check it",
+           "notice": "a data protection notice: acknowledged"}
 
 
 def norm(text: Any) -> str:
@@ -165,6 +173,8 @@ class Result:
     # Auto-submit only (apply/form_submit.py): "" not tried, "confirmed", "unclear", or
     # "not submitted: <why>".
     submitted: str = ""
+    # APPLY-01: fields that did not take an answer, read again and filled once more.
+    refilled: int = 0
 
 
 @dataclass
@@ -208,6 +218,36 @@ def saved_for(label: str, saved: Sequence[Mapping[str, str]]) -> str | None:
     return best
 
 
+SALARY_MONTH = re.compile(r"\b(month|monthly|per month|a month|mies\w*|maand\w*)\b")
+SALARY_YEAR = re.compile(r"\b(year|yearly|annual|annually|per annum|a year|gross annual|rok\w*|"
+                         r"jaar\w*)\b")
+SALARY_CURRENCY = re.compile(r"\b(eur|euro|euros|pln|zl|zloty|usd|dollars?|gbp|pounds?)\b")
+CURRENCY_WORDS = {"euro": "EUR", "euros": "EUR", "zl": "PLN", "zloty": "PLN",
+                  "dollar": "USD", "dollars": "USD", "pound": "GBP", "pounds": "GBP"}
+
+
+def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | None, str]:
+    """FEAT-04 (8 Dec): the expected salary as this field asks: per month or per year, only
+    the number in a number field, nothing when it asks in another currency. (value, note)."""
+    text = norm(label)
+    period = ("month" if SALARY_MONTH.search(text) else
+              "year" if SALARY_YEAR.search(text) else None)
+    asked = SALARY_CURRENCY.search(text)
+    ours = values.get("expected_salary_currency")
+    if asked and ours:
+        word = asked.group(1)
+        code = CURRENCY_WORDS.get(word, word.upper())
+        if code != ours:
+            return None, f"no answer yet (it asks in {code}, your figure is in {ours})"
+    if kind == "number":
+        number = values.get(f"expected_salary_{period or 'year'}_number")
+        # no figure: the words, which the number check below names (16 Nov, Teamtailor)
+        return number or values.get("expected_salary"), ""
+    if period and values.get(f"expected_salary_{period}"):
+        return values[f"expected_salary_{period}"], ""
+    return values.get("expected_salary"), ""
+
+
 def rule_for(label: str, values: Mapping[str, str], kind: str) -> str | None:
     # 16 Nov, real Personio form: "Location* (required)" missed the "location" rule.
     text = re.sub(r"( required)+$", "", norm(label))
@@ -220,6 +260,28 @@ def rule_for(label: str, values: Mapping[str, str], kind: str) -> str | None:
             continue
         return values[key]
     return None
+
+
+WORKED = re.compile(r"\b(worked|employed|employee|intern)\b")
+NOT_WORKED_QUESTION = re.compile(r"\b(why|how|what|when|where|which|who)\b")
+LEGAL_FORM = re.compile(r"( (b ?v|n ?v|gmbh|inc|ltd|llc|plc|ag|sa|sp z o ?o|group|ab|as|oy|"
+                        r"srl|spa|limited|corporation|corp))+$")
+
+
+def worked_here(label: str, company: str, kind: str) -> str | None:
+    """17 Nov, real Greenhouse form (InterSystems): "Have you previously worked for
+    InterSystems?" and the box "I have never worked at InterSystems". You apply to a company
+    you have not worked for: No (the box with "never" is ticked). Only a question that names
+    the job's own company; never a why or how question."""
+    name = LEGAL_FORM.sub("", norm(company))
+    text = norm(label)
+    if len(name) < 3 or not re.search(rf"\b{re.escape(name)}\b", text):
+        return None
+    if not WORKED.search(text) or NOT_WORKED_QUESTION.search(text):
+        return None
+    if kind == "checkbox":
+        return "Yes" if re.search(r"\bnever\b", text) else "No"
+    return "No, never"
 
 
 NEEDS_PERMIT = re.compile(r"\b(need|require)\w*\b.*\b(permit|sponsor\w*|visa)\b|^not yet\b")
@@ -239,6 +301,27 @@ def permit_choice(label: str, options: Sequence[str], value: str) -> int | None:
         return None
     hits = [i for i, option in enumerate(options) if NEEDS_PERMIT.search(norm(option))]
     return hits[0] if len(hits) == 1 else None
+
+
+DECLINE = re.compile(r"\b(prefer not|decline|don t wish|do not wish|rather not|do not want|"
+                     r"don t want|not to (say|answer|disclose)|wish not)\b")
+RELOCATE = re.compile(r"\brelocat")
+NEVER = re.compile(r"\bnever\b")
+# P13 / F25-27 (4 Dec, MongoDB on Greenhouse): "How did you learn about this job?" found no
+# option for "Company careers page" ("Company Website" was one). Matched by meaning.
+CAREERS = re.compile(r"\b(?:careers? (?:page|site|website|portal)|company (?:web ?)?site|"
+                     r"company website|corporate (?:web)?site|employer (?:web)?site|website|"
+                     r"careers?)\b")
+
+
+def _careers_pick(texts: Sequence[str]) -> int | None:
+    """The one careers-page option; with several, the one that says careers, then company."""
+    hits = [i for i, text in enumerate(texts) if CAREERS.search(text)]
+    for word in ("career", "company"):
+        if len(hits) > 1:
+            hits = [i for i in hits if word in texts[i]] or hits
+    return hits[0] if len(hits) == 1 else None
+NOT_ABLE = re.compile(r"\b(unable|not able|cannot|can t)\b")
 
 
 def choice(options: Sequence[str], value: str) -> int | None:
@@ -267,7 +350,62 @@ def choice(options: Sequence[str], value: str) -> int | None:
         for i, text in enumerate(texts):
             if words <= set(text.split(" ")):
                 return i
+    # 17 Nov, InterSystems: "Prefer not to say" is "Decline To Self Identify" or "I don't
+    # wish to answer" there; "Open to relocate" is "Able to relocate to job location".
+    for wanted, fits in ((DECLINE, DECLINE), (RELOCATE, RELOCATE), (NEVER, NEVER)):
+        if wanted.search(want):
+            hits = [i for i, text in enumerate(texts)
+                    if fits.search(text) and not NOT_ABLE.search(text)]
+            if len(hits) == 1:
+                return hits[0]
+    if CAREERS.search(want):
+        return _careers_pick(texts)
     return None
+
+
+# A question that only applies after a certain answer to the one before it.
+FOLLOW_UP = re.compile(r"^\s*if (?:you )?(?:answered|selected|chose|picked)\b|"
+                       r"\bplease specify\b|^\s*if (?:yes|other|so)\b", re.I)
+FOLLOW_UP_NOTE = "a follow-up to another question: left empty (answer it if it applies)"
+
+
+# APPLY-02 (9 Dec, InterSystems on Greenhouse): School, Degree and the "Data Protection
+# Information Notice" are fixed lists, and the answers matched no option. Other words for
+# the same answer, tried in order after it.
+DEGREE_FIELD = re.compile(r"\bdegree\b|\bqualification\b|\beducation level\b")
+SCHOOL_FIELD = re.compile(r"\b(school|university|college|institution|institute)\b")
+NOTICE_FIELD = re.compile(r"\b(data protection|privacy (notice|policy|statement)|gdpr|"
+                          r"information notice|data privacy)\b")
+BACHELOR = re.compile(r"\b(bachelor\w*|b ?e|b ?tech|b ?sc|b ?s|b ?eng|b ?ca|undergraduate)\b")
+MASTER = re.compile(r"\b(master\w*|m ?e|m ?tech|m ?sc|m ?s|m ?eng|m ?ca|mba|postgraduate)\b")
+NOTICE_ANSWERS = ("Acknowledge", "I acknowledge", "I have read", "I agree", "Yes")
+
+
+def alternatives(label: str, value: str) -> list[str]:
+    """Other ways to say `value` for a fixed list: a bachelor's degree as "Bachelor's
+    Degree", a school not on the list as "Other", a data notice as "Acknowledge"."""
+    text, want = norm(label), norm(value)
+    out: list[str] = []
+    if NOTICE_FIELD.search(text):
+        out += list(NOTICE_ANSWERS)
+    elif DEGREE_FIELD.search(text) and not SCHOOL_FIELD.search(text):
+        if MASTER.search(want):
+            out += ["Master's Degree", "Master's", "Master"]
+        elif BACHELOR.search(want):
+            out += ["Bachelor's Degree", "Bachelor's", "Bachelor"]
+    elif SCHOOL_FIELD.search(text):
+        out += ["Other"]
+    return [a for a in out if norm(a) != want]
+
+
+def _school_pick(options: Sequence[str], value: str) -> int | None:
+    """The school option closest to your school's name (90% alike), else None."""
+    from rapidfuzz import fuzz
+
+    want = norm(value)
+    scored = [(fuzz.token_set_ratio(want, norm(o)), i) for i, o in enumerate(options)]
+    best = max(scored, default=(0, -1))
+    return best[1] if best[0] >= 90 else None
 
 
 def plan(fields: Sequence[Field], values: Mapping[str, str],
@@ -301,15 +439,30 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
         if f.kind == "checkbox" and CONSENT.search(norm(f.label)):
             out.append(Answer(f, note="a consent box: you tick it yourself"))
             continue
+        if FOLLOW_UP.search(f.label):
+            # P3 / F25-18 (4 Dec, MongoDB): "If you answered MongoDB Employee, MongoDB Event,
+            # or Other, please specify here" got "No, never" while its question was empty.
+            out.append(Answer(f, note=FOLLOW_UP_NOTE))
+            continue
         if f.kind == "combobox" and f.options:
             out.append(Answer(f, value=f.options[0], source="form"))
             continue
         value, source = saved_for(f.label, saved), "saved"
+        if value is None and f.kind in ("select", "radio", "combobox") \
+                and NOTICE_FIELD.search(norm(f.label)):
+            value, source = NOTICE_ANSWERS[0], "notice"  # APPLY-02: you acknowledge it
         if value is None:
             value, source = rule_for(f.label, values, f.kind), "profile"
+        if value is None:
+            value, source = worked_here(f.label, values.get("company") or "", f.kind), "company"
         if value is None and f.hint and not _words(f.label)[1:]:
             # A one-word label ("First", "Last"): the field's own name says what it asks.
             value = rule_for(norm(f.hint), values, f.kind)
+        if value is not None and source == "profile" and value == values.get("expected_salary"):
+            value, why_not = salary_for(f.label, f.kind, values)
+            if value is None:
+                out.append(Answer(f, note=why_not))
+                continue
         if value is None:
             out.append(Answer(f, note="no answer yet"))
             continue
@@ -329,6 +482,12 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             index = choice(options, value)
             if index is None and source == "profile":
                 index = permit_choice(f.label, options, value)
+            if index is None and SCHOOL_FIELD.search(norm(f.label)):
+                index = _school_pick(options, value)
+            for other in alternatives(f.label, value) if index is None else []:
+                index = choice(options, other)
+                if index is not None:
+                    break
             if index is None:
                 out.append(Answer(f, value=value, source=source,
                                   note=f"no option matches \"{value}\""))
@@ -343,8 +502,10 @@ def filled(answers: Sequence[Answer]) -> list[Answer]:
     return [a for a in answers if a.value is not None and not a.note]
 
 
-def report(result: Result, job: str = "") -> str:
-    """The Telegram text: what was filled and from where, what is left for you."""
+def report(result: Result, job: str = "", short: bool = False) -> str:
+    """The Telegram text: what was filled and from where, what is left for you. `short`
+    (S10, 23 Nov): without the list of filled fields (the screenshot shows them, the full
+    report is in the Run Log page)."""
     head = f"🧪 Dry run{f' ({job})' if job else ''}: nothing was sent.\n{result.url}"
     if result.opened:
         head += f"\nOpened its Apply link: {result.opened}"
@@ -354,7 +515,10 @@ def report(result: Result, job: str = "") -> str:
     left = [a for a in result.answers if a not in done]
     lines = [head, f"Filled {len(done)} of {len(result.answers)} field(s). The screenshot "
              "shows the form as it would go."]
-    if done:
+    if result.refilled:  # APPLY-01
+        lines.append(f"↻ The form changed while it was being filled: it was read again and "
+                     f"{result.refilled} field(s) filled once more.")
+    if done and not short:
         lines.append("")
         lines += [f"✅ {_short(a.field.label)}: {_short(a.value or '', 120)} "
                   f"({SOURCES.get(a.source, a.source)})" for a in done]
@@ -424,6 +588,37 @@ READ_JS = r"""
     /search (for )?jobs?|search job|keyword/i.test(el.getAttribute('aria-label') || '') ||
     /search (for )?jobs?|search job|keyword/i.test(el.getAttribute('placeholder') || '');
   const text = n => (n && (n.innerText || n.textContent) || '').replace(/\s+/g, ' ').trim();
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  // 17 Nov, Keylane (Workable): the question of YES / NO buttons sits outside their group,
+  // so "the first label in the box" was the YES option itself. The question of a radio group:
+  // its group's aria-labelledby or legend, else the first line of the nearest box around the
+  // whole group (and no other field) that is not one of its options.
+  const groupQuestion = el => {
+    const mates = el.name ? [...document.querySelectorAll('input[type=radio]')]
+      .filter(r => r.name === el.name) : [el];
+    const options = new Set(mates.map(r => norm(text(r.labels && r.labels[0]) || r.value)));
+    const group = el.closest('fieldset, [role=radiogroup], [role=group]');
+    if (group) {
+      const by = (group.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+        .map(id => text(document.getElementById(id))).filter(Boolean).join(' ');
+      if (by) { return by; }
+      if (group.getAttribute('aria-label')) { return group.getAttribute('aria-label'); }
+      const legend = group.querySelector('legend');
+      if (legend && text(legend)) { return text(legend); }
+    }
+    for (let p = group || el.parentElement, d = 0; p && d < 6; p = p.parentElement, d++) {
+      if (mates.some(r => !p.contains(r))) { continue; }
+      if (p.querySelectorAll('input:not([type=hidden]), textarea, select').length >
+        mates.length) { break; }
+      const line = (p.innerText || '').split('\n').map(s => s.trim()).find(s => {
+        let rest = ' ' + norm(s) + ' ';
+        for (const o of options) { if (o) { rest = rest.split(' ' + o + ' ').join(' '); } }
+        return rest.trim();
+      });
+      if (line) { return line; }
+    }
+    return '';
+  };
   const labelOf = el => {
     const parts = [];
     if (el.labels) { for (const l of el.labels) { parts.push(text(l)); } }
@@ -431,7 +626,10 @@ READ_JS = r"""
     if (by) { for (const id of by.split(/\s+/)) { parts.push(text(document.getElementById(id))); } }
     parts.push(el.getAttribute('aria-label') || '');
     let label = parts.filter(Boolean)[0] || '';
-    if (!label || el.type === 'radio') {
+    const asked = el.type === 'radio' ? groupQuestion(el) : '';
+    if (asked) {
+      label = asked;
+    } else if (!label || el.type === 'radio') {
       // 16 Nov, real Ashby form: "Location" is the label of the field's box, the field itself
       // only has the hint "Start typing...".
       const box = el.closest('fieldset, [role=radiogroup], [role=group], .application-question, ' +
@@ -451,8 +649,20 @@ READ_JS = r"""
     return label || el.name || el.id || '';
   };
   const blockers = [];
-  if (document.querySelector('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
-    'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile')) {
+  /* P2 / F25-09 (4 Dec, Snowflake on Ashby): invisible reCAPTCHA Enterprise loads its badge
+     and both frames with visibility hidden; a person sees nothing and solves nothing, Google
+     only scores the visit. A captcha counts only when its challenge can be seen: not
+     hidden, not display none, not transparent, with a size. The bot still never solves one. */
+  const challenge = n => {
+    if (n.closest('.grecaptcha-badge')) { return false; }
+    const st = getComputedStyle(n);
+    const box = n.getBoundingClientRect();
+    return st.visibility !== 'hidden' && st.display !== 'none' &&
+      parseFloat(st.opacity || '1') > 0 && box.width > 0 && box.height > 0;
+  };
+  if ([...document.querySelectorAll('iframe[src*="recaptcha"], iframe[src*="hcaptcha"], ' +
+    'iframe[src*="challenges.cloudflare"], .g-recaptcha, .h-captcha, .cf-turnstile')]
+    .some(challenge)) {
     blockers.push('captcha');
   }
   if ([...document.querySelectorAll('input[type=password]')].some(shown)) {
@@ -484,7 +694,9 @@ READ_JS = r"""
     if (el.disabled || /^(hidden|submit|button|reset|image|password|search)$/.test(type)) {
       continue;
     }
-    if (type !== 'file' && !shown(el)) { continue; }
+    // 17 Nov: a radio button drawn by its label (the input itself invisible) is a choice.
+    if (type !== 'file' && !shown(el) &&
+      !(type === 'radio' && el.labels && [...el.labels].some(shown))) { continue; }
     if (siteSearch(el)) { continue; }
     const label = labelOf(el);
     const hint = [el.name, el.id, el.getAttribute('autocomplete')].filter(Boolean).join(' ');
@@ -579,21 +791,56 @@ async ({ref, value}) => {
     if (i < 0 && words.length > 1) {
       i = texts.findIndex(t => words.every(w => t.split(' ').includes(w)));
     }
+    if (i < 0 && CAREERS.test(want)) { i = careersPick(texts); }
+    for (const re of [DECLINE, /\brelocat/, /\bnever\b/]) {
+      if (i < 0 && re.test(want)) {
+        const hits = texts.map((t, k) => re.test(t) && !NOT_ABLE.test(t) ? k : -1)
+          .filter(k => k >= 0);
+        if (hits.length === 1) { i = hits[0]; }
+      }
+    }
     return i;
   };
+  // P13 (4 Dec): "Company careers page" picks "Company Website" (MongoDB on Greenhouse).
+  const CAREERS = new RegExp('\\b(careers? (page|site|website|portal)|company (web ?)?site|' +
+    'company website|corporate (web)?site|employer (web)?site|website|careers?)\\b');
+  const careersPick = texts => {
+    let hits = texts.map((t, k) => CAREERS.test(t) ? k : -1).filter(k => k >= 0);
+    for (const word of ['career', 'company']) {
+      if (hits.length > 1) {
+        const some = hits.filter(k => texts[k].includes(word));
+        if (some.length) { hits = some; }
+      }
+    }
+    return hits.length === 1 ? hits[0] : -1;
+  };
+  const DECLINE = new RegExp('\\b(prefer not|decline|don t wish|do not wish|rather not|' +
+    'do not want|don t want|not to (say|answer|disclose)|wish not)\\b');
+  const NOT_ABLE = /\b(unable|not able|cannot|can t)\b/;
   el.focus();
-  setText(value);
-  el.dispatchEvent(new KeyboardEvent('keyup', {key: 'Unidentified', bubbles: true}));
-  for (let n = 0; n < 12; n++) {
-    await sleep(150);
-    const opts = options();
-    if (!opts.length) { continue; }
-    const i = choice(opts.map(o => norm(o.innerText)), value);
-    if (i < 0) { break; }
-    const chosen = opts[i].innerText.trim();
-    opts[i].click();
-    await sleep(200);
-    return chosen;
+  /* 17 Nov, InterSystems: the list shows only options with the typed text, and "Prefer not
+     to say" is "Decline To Self Identify" there: then the whole list is looked at. */
+  /* 17 Nov, InterSystems "Location (City)": its places come from a search site, slower than
+     1.8 s at times: waited for (up to 6 s) while the list says it is loading; "Chennai,
+     India" is also searched as "Chennai". */
+  const loading = () => [...document.querySelectorAll('[class*=menu-notice--loading], ' +
+      '[class*=loading-indicator], [class*=loadingIndicator], [class*=loadingMessage]')]
+    .some(shown);
+  const head = String(value).split(',')[0].trim();
+  for (const typed of [value, ...(head && head !== String(value).trim() ? [head] : []), '']) {
+    setText(typed);
+    el.dispatchEvent(new KeyboardEvent('keyup', {key: 'Unidentified', bubbles: true}));
+    for (let n = 0; n < 40; n++) {
+      await sleep(150);
+      const opts = options();
+      if (!opts.length) { if (n >= 11 && !loading()) { break; } continue; }
+      const i = choice(opts.map(o => norm(o.innerText)), value);
+      if (i < 0) { break; }
+      const chosen = opts[i].innerText.trim();
+      opts[i].click();
+      await sleep(200);
+      return chosen;
+    }
   }
   setText('');
   return null;
@@ -616,17 +863,33 @@ SHOWN_JS = r"""
 """
 
 
+READBACK_MS = 500  # P3: a React form clears a typed value a moment after it is typed
+# P1 / F25-10 (4 Dec, DEV on Cloud Run): a dry run of ABN AMRO's careers page went over the
+# 2 GiB of the instance ("Memory limit of 2048 MiB exceeded"), which restarted with no reply.
+# Chromium now starts lean: /dev/shm is memory on Cloud Run, no GPU, one renderer process.
+LEAN_ARGS = ("--disable-dev-shm-usage", "--disable-gpu", "--renderer-process-limit=1",
+             "--disable-extensions", "--disable-background-networking")
+# What a form never needs: in a dry run these are not loaded (they are not "sent" either,
+# so they are not counted as blocked).
+HEAVY_TYPES = frozenset({"image", "media", "font"})
+
+
 def _launch(playwright: Any) -> Any:
     path = os.environ.get(CHROMIUM_ENV) or None
-    return playwright.chromium.launch(headless=True, executable_path=path)
+    return playwright.chromium.launch(headless=True, executable_path=path,
+                                      args=list(LEAN_ARGS))
 
 
 # Requests that only read the job and build the form, though they are POSTs (16 Nov, real
 # forms: Ashby showed no form while they were blocked). Exactly these, nothing else: they are
 # sent when the page opens, before anything is filled, and carry none of your answers.
+# F25-04 (3 Dec, checked on Snowflake's Ashby form): the Location box asks
+# ApiAutocompleteGeoLocation for places while you type (a GraphQL query with only the typed
+# text, for example "Chennai"); blocked, no place showed and Location stayed empty.
 READ_ONLY_POSTS = frozenset({
     "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiJobPosting",
     "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiOrganizationFromHostedJobsPageName",
+    "https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiAutocompleteGeoLocation",
 })
 
 
@@ -640,6 +903,10 @@ def _guard(s: Settings, blocked: list[str],
         url = request.url
         if url.startswith(("data:", "blob:", "about:")):
             route.continue_()
+            return
+        if (getattr(request, "resource_type", "") in HEAVY_TYPES
+                and not (sending and sending.on)):
+            route.abort()  # P1: images, media and fonts are not needed to fill a form
             return
         if (request.method.upper() not in SAFE_METHODS and url not in READ_ONLY_POSTS
                 and not (sending and sending.on)):
@@ -694,11 +961,36 @@ FORM_PAGES = (
 READ_MORE = 6  # a form built by JavaScript after the page loads (Ashby): wait up to 6 s more
 
 
-def form_page(url: str) -> str | None:
-    """The application form's own address for a job page on a known board, else None."""
+RECRUITEE_JOB = re.compile(r"^(https://[^/]+/o/[^/?#]+)/?(?:[?#].*)?$")
+GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
+GREENHOUSE_BOARD_IN_PAGE = re.compile(
+    r"greenhouse\.io/(?:embed/job_board(?:/js)?\?for=|embed/job_app\?for=)([\w-]+)", re.I)
+GREENHOUSE_EMBED = "https://job-boards.greenhouse.io/embed/job_app?for={board}&token={job}"
+HOST_NOISE = ("www", "careers", "career", "jobs", "job", "apply", "work", "join")
+
+
+def form_page(url: str, html: str = "") -> str | None:
+    """The application form's own address for a job page on a known board, else None.
+    APPLY-02 (9 Dec): a Recruitee board on the company's own domain
+    (jobs.onlinepaymentplatform.com/o/<job>, the page names Recruitee) has its form at
+    <job>/c/new; a company page of a Greenhouse job (?gh_jid=) has Greenhouse's embedded form
+    (the board from the page's Greenhouse script, else the site's name)."""
     for pattern, form in FORM_PAGES:
         if pattern.match(url):
             return pattern.sub(form, url)
+    lower = html.lower()
+    if RECRUITEE_JOB.match(url) and "recruitee" in lower:
+        return RECRUITEE_JOB.sub(r"\1/c/new", url)
+    job = GH_JID.search(url)
+    if job:
+        found = GREENHOUSE_BOARD_IN_PAGE.search(html)
+        board = found.group(1).lower() if found else ""
+        if not board:
+            parts = [p for p in (urlsplit(url).hostname or "").lower().split(".")
+                     if p not in HOST_NOISE]
+            board = parts[-2] if len(parts) >= 2 else ""
+        if board:
+            return GREENHOUSE_EMBED.format(board=board, job=job.group(1))
     return None
 
 
@@ -762,6 +1054,82 @@ def _tick(box: Any) -> None:
         raise RuntimeError("the box stayed unticked")
 
 
+# Every field's value as the form holds it now (P3): a React form may clear what was typed.
+READBACK_JS = r"""
+(refs) => refs.map(ref => {
+  const el = document.querySelector('[data-je-field="' + ref + '"]');
+  if (!el) { return null; }
+  if (el.tagName === 'SELECT') { return String(el.selectedIndex); }
+  return el.value == null ? '' : String(el.value);
+})
+"""
+TYPED = frozenset({"file", "radio", "checkbox", "combobox"})  # read back another way or not
+
+
+CLEARED_NOTE = "empty after filling (the form cleared it): fill it yourself"
+
+
+def _refill_cleared(page: Any, answers: Sequence[Answer]) -> None:
+    """P31 / F25-37 (5 Dec, MongoDB on Greenhouse): First Name was "empty after filling" while
+    the fields after it kept their values: filling a later field re-rendered the form and
+    reset it. A field the form cleared is filled again once every other field is filled,
+    then read back once more (still empty: it stays listed for you). The same fill as the
+    first time: no click, no key, never a button (tests/test_repo_rules.py)."""
+    again = [a for a in answers
+             if a.note == CLEARED_NOTE and a.field.kind not in TYPED | {"select"}]
+    if not again:
+        return
+    for a in again:
+        locator = page.frames[a.field.frame].locator(f'[data-je-field="{a.field.ref}"]')
+        try:
+            locator.fill(a.value or "", timeout=3_000)
+        except Exception as exc:  # it stays listed for you
+            log.info("dry run: %s not filled again: %s", a.field.label, exc)
+            continue
+        a.note = ""
+    page.wait_for_timeout(READBACK_MS)
+    _read_back(page, again)
+
+
+def _read_back(page: Any, answers: Sequence[Answer]) -> None:
+    """P3 / F25-18 (4 Dec, MongoDB on Greenhouse): "Filled 13 of 18" while the screenshot
+    showed First Name empty. Each typed or chosen field is read back after filling; one that
+    holds nothing (or another option) is not counted as filled and is listed for you."""
+    by_frame: dict[int, list[Answer]] = {}
+    for a in filled(answers):
+        if a.field.kind not in TYPED:
+            by_frame.setdefault(a.field.frame, []).append(a)
+    for frame, group in by_frame.items():
+        try:
+            now = page.frames[frame].evaluate(READBACK_JS, [a.field.ref for a in group])
+        except Exception as exc:  # the page changed: the count stays as it was
+            log.info("dry run: fields not read back: %s", exc)
+            continue
+        for a, value in zip(group, now, strict=False):
+            if value is None:
+                continue
+            if a.field.kind == "select":
+                if a.option is not None and value != str(a.option):
+                    a.note = "the form did not keep the choice: choose it yourself"
+            elif not str(value).strip() and (a.value or "").strip():
+                a.note = CLEARED_NOTE
+
+
+def show_form(page: Any, answers: Sequence[Answer]) -> None:
+    """P26 / F25-32 E (5 Dec): on Cloud Run the screenshot is the visible part only (P1, to
+    keep memory low), and on a long page that was the job text above the form. The first
+    filled field is scrolled into view first. Never raises."""
+    for a in filled(answers):
+        f = a.field
+        ref = f"{f.ref}-{a.option}" if f.kind == "radio" else f.ref
+        try:
+            page.frames[f.frame].locator(f'[data-je-field="{ref}"]').first \
+                .scroll_into_view_if_needed(timeout=2_000)
+            return
+        except Exception as exc:  # hidden or gone: the next field
+            log.info("dry run: %s not scrolled into view: %s", f.label, exc)
+
+
 def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> None:
     """Type, choose and attach; never a button, never Enter, never submit."""
     for a in filled(answers):
@@ -786,6 +1154,10 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                 if a.source == "form":
                     continue  # it shows an answer already: left as it is
                 chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": a.value or ""})
+                for other in alternatives(f.label, a.value or "") if not chosen else []:
+                    chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": other})
+                    if chosen:  # APPLY-02: "Bachelor's Degree", "Other", "Acknowledge"
+                        break
                 if chosen:
                     a.value = str(chosen)
                 else:  # 16 Nov: typed text alone is lost; it is not an answer
@@ -805,6 +1177,49 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                 a.value, a.source, a.note = str(shown), "form", ""
 
 
+# APPLY-01 (8 Dec, /dryrun MongoDB on Greenhouse): one run filled 0 of 18, every text field
+# "the form did not take the answer" and every dropdown "no option matches", and the run
+# right after filled 13 of 18: the form was replaced between reading and filling, so the
+# marks the fill looks for were gone. When most fields fail, the form is read again and
+# those fields are filled once more (the same fill: no click, no key).
+FILL_FAILED = "the form did not take the answer"
+REFILL_MIN = 3
+
+
+def _fill_failed(a: Answer) -> bool:
+    return a.note == FILL_FAILED or a.note.startswith("no option matches")
+
+
+def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer],
+                   resume: Path | None = None) -> int:
+    """Read the form again and fill once more the fields that failed, when at least half of
+    the `tried` ones (and REFILL_MIN) failed. Returns how many were filled again."""
+    failed = [a for a in tried if _fill_failed(a)]
+    if len(failed) < REFILL_MIN or 2 * len(failed) < len(tried):
+        return 0
+    log.info("dry run: %d of %d fields did not take an answer, reading the form again",
+             len(failed), len(tried))
+    fields, _blockers, _title = _read_settled(page)
+    free = list(fields)
+    again: list[Answer] = []
+    for a in failed:
+        match = next((f for f in free if f.kind == a.field.kind
+                      and norm(f.label) == norm(a.field.label)), None)
+        if match is None:
+            continue
+        free.remove(match)
+        if a.option is not None and match.options != a.field.options:
+            a.option = choice(match.options, a.value or "")
+        a.field, a.note = match, ""
+        if a.option is None and match.kind in ("select", "radio"):
+            a.note = f'no option matches "{a.value}"'
+            continue
+        again.append(a)
+    if again:
+        _fill(page, again, resume)
+    return sum(1 for a in again if not a.note)
+
+
 def dry_run(s: Settings, url: str, values: Mapping[str, str],
             saved: Sequence[Mapping[str, str]], *, name: str = "form",
             folder: Path = OUT_DIR, prepare: Callable[[Any], None] | None = None,
@@ -812,10 +1227,12 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
             ai: Callable[[list[Answer]], int] | None = None,
             resume: tuple[str, bytes] | None = None,
             finish: Callable[[Any, Result, Sending], None] | None = None,
-            now: Callable[[], datetime] = datetime.now) -> Result:
+            now: Callable[[], datetime] = datetime.now,
+            stop: Callable[[], None] | None = None) -> Result:
     """Open the form, fill it, take a screenshot. `ai` answers the questions left open
     (apply/form_ai.py, step 2). `prepare` gets the browser context before the page opens and
-    `check` the filled page (tests serve and read their own form)."""
+    `check` the filled page (tests serve and read their own form). `stop` is called between
+    the steps and raises to stop the run (/end, LOG-01); each step is logged with its time."""
     result = Result(url=url)
     try:
         safety.assert_page_fetch_allowed(url, s)
@@ -835,9 +1252,14 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
         resume_path = upload / (Path(resume[0]).name or "resume.pdf")
         resume_path.write_bytes(resume[1])
     try:
-        return _run(s, url, values, saved, result, folder=folder, prepare=prepare, check=check,
+        done = _run(s, url, values, saved, result, folder=folder, prepare=prepare, check=check,
                     ai=ai, resume_path=resume_path, name=name, now=now,
-                    sync_playwright=sync_playwright, finish=finish)
+                    sync_playwright=sync_playwright, finish=finish, stop=stop)
+        if not done.stopped:  # a form filled (dry run or auto-apply): the daily scorecard
+            from jobengine.track import day_ledger
+
+            day_ledger.count("forms")
+        return done
     finally:
         if resume_path is not None:
             resume_path.unlink(missing_ok=True)
@@ -849,8 +1271,18 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
          check: Callable[[Any], None] | None, ai: Callable[[list[Answer]], int] | None,
          resume_path: Path | None, name: str, now: Callable[[], datetime],
          sync_playwright: Any,
-         finish: Callable[[Any, Result, Sending], None] | None = None) -> Result:
+         finish: Callable[[Any, Result, Sending], None] | None = None,
+         stop: Callable[[], None] | None = None) -> Result:
     sending = Sending()
+    began = time.monotonic()
+
+    def step(what: str) -> None:
+        """LOG-01 (24 Nov): a /dryrun gave no answer for minutes; each step is logged with
+        its time, and /end stops the run here."""
+        log.info("dry run %s: %s (%.0f s)", name, what, time.monotonic() - began)
+        if stop is not None:
+            stop()
+
     with sync_playwright() as p:
         browser = _launch(p)
         try:
@@ -859,20 +1291,30 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             if prepare is not None:
                 prepare(context)
             page = context.new_page()
+            step("opening the page")
             page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
             page.wait_for_timeout(SETTLE_MS)
+            step("page opened")
             links: list[str] = []
             fields, blockers, result.title = _read_settled(page, links)
             landed = page.url
-            known = form_page(page.url)
+            try:
+                html = page.content()
+            except Exception:  # a page that went away: the address alone
+                html = ""
+            known = form_page(page.url, html)
             if known and known not in links:
-                links.append(known)  # 16 Nov: its own form page, when no Apply link leads there
+                if GH_JID.search(page.url):  # APPLY-02: the embedded form is the form
+                    links.insert(0, known)
+                else:
+                    links.append(known)  # 16 Nov: its own form page, when no Apply link leads
             if not blockers and not application_form(fields) and links:
                 # The job's description page (Phase 19, 3 Nov): open its Apply link (a plain
                 # GET, nothing pressed) and read the form there.
                 target = links[0]
                 try:
                     safety.assert_page_fetch_allowed(target, s)
+                    step("opening its Apply link")
                     page.goto(target, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
                     page.wait_for_timeout(SETTLE_MS)
                     result.opened = target
@@ -897,9 +1339,19 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             else:
                 result.answers = plan(fields, values, saved,
                                       resume_path.name if resume_path else None)
+                step(f"{len(fields)} field(s) read")
                 if ai is not None:
                     ai(result.answers)
+                    step("the AI answered the open questions")
+                tried = filled(result.answers)
                 _fill(page, result.answers, resume_path)
+                result.refilled = _refill_failed(page, result.answers, tried, resume_path)
+                if result.refilled:
+                    step(f"form read again, {result.refilled} field(s) filled once more")
+                page.wait_for_timeout(READBACK_MS)  # let the form's own scripts run first
+                _read_back(page, result.answers)
+                _refill_cleared(page, result.answers)  # P31: a field a later one reset
+                step("form filled")
                 if check is not None:
                     check(page)
                 if finish is not None:  # auto-submit (apply/form_submit.py); never a dry run
@@ -907,7 +1359,11 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             folder.mkdir(parents=True, exist_ok=True)
             safe = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60] or "form"
             path = folder / f"{now():%Y%m%d-%H%M%S}-{safe}.png"
-            page.screenshot(path=str(path), full_page=True)
+            # P1: on Cloud Run the disk is memory and a full-page shot of a long page is
+            # heavy: the visible part only there; the whole page on your PC.
+            if s.app_env != "local":
+                show_form(page, result.answers)  # P26: the form, not the job text above it
+            page.screenshot(path=str(path), full_page=s.app_env == "local")
             result.screenshot = path
         except Exception as exc:
             log.warning("dry run of %s failed: %s", url, exc)

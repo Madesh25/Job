@@ -35,6 +35,9 @@ def check_startup(s: Settings) -> None:
             raise SafetyError(f"prod: gmail sender must be {s.prod_sender}, got {s.gmail_sender}")
         if s.force_model is not None:
             raise SafetyError(f"prod: force_model must be unset, got {s.force_model}")
+        if s.stage_models:  # AI-MIX-01: prod always reads the Notion Config model rows
+            raise SafetyError(f"prod: llm.stage_models must be empty, got "
+                              f"{', '.join(sorted(s.stage_models))}")
 
 
 def route_recipients(

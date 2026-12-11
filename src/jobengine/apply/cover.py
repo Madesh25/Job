@@ -39,6 +39,11 @@ Rules (never break them):
 - No greeting placeholders like [Name], no address block, no subject line. Start with
   "Dear Hiring Team," and end with "Kind regards," and the candidate's name from RESUME.
 - No em dashes or en dashes.
+- Sound like a person, not a template: short sentences, plain words. The first two lines
+  tell one concrete thing from RESUME (a migration, a pipeline, a platform you ran) and what
+  it changed. Never write "express my interest", "aligns with", "I am drawn to",
+  "Additionally", "proficient in", "enterprise-grade", "leverage", "passionate",
+  "dynamic", "thrilled", "I am confident that", "valuable asset".
 """ + facts_mod.RULES + """
 Answer with JSON only: {"letter": "<the letter>"}"""
 
@@ -63,15 +68,48 @@ def pdf_text(pdf: bytes | None) -> str:
         return ""
 
 
-def _names(term: str, text: str) -> bool:
-    """The resume names the term, as words: "ci cd pipelines" is shown by "CI/CD pipelines"
-    (Phase 23 4-03, 8 Nov: it stayed in "not on it" after it was added)."""
+def _named(term: str, text: str) -> bool:
     if re.search(rf"(?<![\w]){re.escape(term)}(?![\w])", text, re.I):
         return True
+    from jobengine.reference import canon_term
     from jobengine.sweep.normalize import canon
 
     wanted = canon(term)
-    return bool(wanted) and f" {wanted} " in f" {canon(text)} "
+    if bool(wanted) and f" {wanted} " in f" {canon(text)} ":
+        return True
+    # ATS-01 (Europe): a British spelling in the job ("containerisation", "optimisation")
+    # and the American one in the resume are the same keyword.
+    spelled = canon_term(term)
+    return bool(spelled) and f" {spelled} " in f" {canon_term(text)} "
+
+
+def main_words(term: str) -> list[str]:
+    """P7 / F25-20 (4 Dec, ABN AMRO): "Azure (VNet, Azure Monitor)", "Kubernetes (AKS)" and
+    "CI/CD pipelines" stayed "not on it" while the bullets said Azure, AKS and CI/CD. The
+    words a term is known by: the name before the brackets, each name in them, and the name
+    without its trailing general words ("CI/CD pipelines" -> "CI/CD")."""
+    from jobengine.reference import GENERAL_WORDS
+
+    head, _, inner = term.partition("(")
+    head = head.strip()
+    parts = [p.strip(" )") for p in inner.split(",")]
+    out = [w for w in [head, *parts] if w]
+    words = head.split()
+    while len(words) > 1 and words[-1].casefold() in GENERAL_WORDS:
+        words.pop()
+    short = " ".join(words)
+    # Only a short form that is still a tool name ("CI/CD", "SRE"); "Azure DevOps" never
+    # becomes "Azure".
+    if words and short != head and ("/" in short or short.isupper()):
+        out.append(short)
+    return list(dict.fromkeys(out))
+
+
+def _names(term: str, text: str) -> bool:
+    """The resume names the term, as words: "ci cd pipelines" is shown by "CI/CD pipelines"
+    (Phase 23 4-03, 8 Nov: it stayed in "not on it" after it was added), or by one of its
+    main words (P7)."""
+    return _named(term, text) or any(_named(w, text) for w in main_words(term))
 
 
 def cover(terms: list[str], resume_text: str) -> tuple[list[str], list[str]]:
@@ -80,19 +118,92 @@ def cover(terms: list[str], resume_text: str) -> tuple[list[str], list[str]]:
     return shown, [t for t in terms if t not in shown]
 
 
-def cover_line(terms: list[str], resume_text: str, limit: int = 6) -> str | None:
+def cover_line(terms: list[str], resume_text: str, limit: int = 6,
+               button: bool = True) -> str | None:
+    """`button`: an Add keywords button is under the message (the resume preview); /spotcheck
+    has none (F27-05, Full test 2 D-09: "tap Add keywords" with no button there)."""
+    from jobengine.reference import tool_names
+
     if not terms or not resume_text:
         return None
     shown, left = cover(terms, resume_text)
     line = f"Resume match: shows {len(shown)} of {len(terms)} job keywords you have"
     if left:
         more = f" and {len(left) - limit} more" if len(left) > limit else ""
-        line += f" (not on it: {', '.join(left[:limit])}{more}; tap Add keywords)"
+        how = "tap Add keywords" if button else "Rebuild the resume to add them"
+        names = ", ".join(dict.fromkeys(tool_names(left[:limit])))  # F27-05: "go, golang"
+        line += f" (not on it: {names}{more}; {how})"
     return line + "."
+
+
+# S8 (23 Nov): below this share of the job's key skills, a warning. ATS-01 (9 Dec, your
+# target): 80%.
+ATS_MIN = 80
+
+
+def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
+             yours: list[str] | None = None) -> str | None:
+    """S8 (23 Nov): how many of the job's key skills (the tools it names, yours or not) the
+    resume names, as screening software counts them; a warning below `minimum` percent.
+    LOG-06 (24 Nov: the card said "Skill match 83% (15 of 18)", the preview "ATS 8 of 18,
+    44%"): it says what it counts, and how many more of them are skills you have (`yours`),
+    which Add keywords puts in."""
+    terms = list(dict.fromkeys(t for t in job_terms if t))
+    if not terms or not resume_text:
+        return None
+    named = [t for t in terms if _names(t, resume_text)]
+    share = round(100 * len(named) / len(terms))
+    line = (f"ATS check: the resume names {len(named)} of the {len(terms)} tools the job names "
+            f"({share}%)")
+    more = [t for t in dict.fromkeys(yours or []) if t and not _names(t, resume_text)]
+    if share < minimum:
+        line = f"⚠️ {line}, below {minimum}%: screening software may filter it out"
+        owned = {_key(t) for t in yours or []}
+        lacking = [t for t in terms if t not in named and _key(t) not in owned]
+        if lacking and not more:  # ATS-01: why the target cannot be reached honestly
+            from jobengine.reference import tool_names
+
+            shown = ", ".join(dict.fromkeys(tool_names(lacking[:5])))
+            line += (f"; the rest are tools you do not have ({shown}"
+                     f"{' and more' if len(lacking) > 5 else ''}), never added")
+    if more:
+        line += (f"; {len(more)} more are skills you have (the card's Skill match): Add "
+                 "keywords puts them in")
+    return line + "."
+
+
+def _key(term: str) -> str:
+    from jobengine.reference import canon_term
+
+    return canon_term(term)
+
+
+# P10 / F25-22 (4 Dec, EY): the letter read as AI-written ("I am writing to express my
+# interest in", "aligns with my professional focus", "I am drawn to", "Additionally").
+# What still slips past the prompt is said plainly.
+STOCK_PHRASES = (
+    (r"\bI am writing to express my (?:strong )?interest in\b", "I am applying for"),
+    (r"\bI would like to express my (?:strong )?interest in\b", "I am applying for"),
+    (r"\b(?:aligns|align) (?:closely |well )?with\b", "fits"),
+    (r"\bI am (?:particularly )?drawn to\b", "I want"),
+    (r"(?m)(?:^|(?<=[.!?] ))Additionally,\s*", ""),
+    (r"\bproficient in\b", "experienced with"),
+    (r"\benterprise-grade\b", "large"),
+    (r"\bleverag(?:e|ing)\b", "use"),
+    (r"\bI am confident that\b", "I think"),
+)
+
+
+def plain_words(text: str) -> str:
+    for pattern, plain in STOCK_PHRASES:
+        text = re.sub(pattern, plain, text, flags=re.I)
+    # A sentence that now starts in lowercase (after "Additionally, " went) gets its capital.
+    return re.sub(r"(^|[.!?]\s+)([a-z])", lambda m: m.group(1) + m.group(2).upper(), text)
 
 
 def _clean(text: str) -> str:
     text = text.replace(chr(0x2014), ", ").replace(chr(0x2013), "-")  # em, en dash
+    text = plain_words(text)
     return "\n\n".join(" ".join(p.split()) for p in text.split("\n\n") if p.strip())
 
 

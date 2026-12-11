@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from jobengine.apply import facts as facts_mod
+from jobengine.apply.phrase import as_phrase
+from jobengine.reference import TOOL_NAMES, canon_term
 
 log = logging.getLogger("jobengine.apply")
 
@@ -133,15 +135,19 @@ def their_words(detail: str) -> str:
         detail = re.sub(rf"\b{word}\b", new, detail)
     # Phase 23 3-04 (8 Nov): "hearing about Secure the cloud-native platforms": a detail
     # starts mid-sentence, so its first word is lowercase (not an acronym like "AWS").
-    if len(detail) > 1 and detail[0].isupper() and detail[1].islower():
+    first = detail.split(" ", 1)[0].strip(",.;:")
+    # F26-09 (F-04): "kubernetes Operators": a tool's name keeps its capital letter.
+    if (len(detail) > 1 and detail[0].isupper() and detail[1].islower()
+            and canon_term(first) not in TOOL_NAMES):
         detail = detail[0].lower() + detail[1:]
     return detail.rstrip(".")
 
 
 def thanks_text(template: str, *, first: str | None, company: str, role: str,
                 detail: str | None, name: str) -> str:
-    detail_line = (f"I especially enjoyed hearing about {their_words(detail)}. "
-                   if detail else "")
+    phrase = as_phrase(detail)  # F25-02: "hearing about simplify your ..." read wrong
+    detail_line = (f"I especially enjoyed hearing about {their_words(phrase)}. "
+                   if phrase else "")
     body = template.replace("\\n", "\n").format(
         greeting=f"Hi {first}," if first else "Hello,", company=company, role=role or "open",
         detail=detail_line, name=name)

@@ -111,6 +111,9 @@ class ScreenSummary:
     by_verdict: dict[str, int] = field(default_factory=dict)
     # None: this run did not look at rows without a description (/screen collect).
     waiting_for_jd: int | None = 0
+    # LOG-03 (24 Nov): which jobs the waiting count covers ("found today"): /screen,
+    # /screen week, /jd and /pending each counted their own set without saying so.
+    waiting_scope: str = ""
     errors: list[str] = field(default_factory=list)
     results: list[ScreenResult] = field(default_factory=list)
     usage_line: str | None = None  # "AI used: ... about $0.01" (llm.Usage.line)
@@ -129,7 +132,8 @@ class ScreenSummary:
             f"{v.get('Apply normal', 0)} normal, {v.get('Apply low', 0)} low, "
             f"{v.get('Needs review', 0)} needs review, {v.get('Skip', 0)} skipped)"
         )
-        line += "." if self.waiting_for_jd is None else f", {self.waiting_for_jd} waiting for JD."
+        line += ("." if self.waiting_for_jd is None
+                 else f", {self.waiting_for_jd} waiting for JD{self._scope()}.")
         free = sum(1 for r in self.results if not r.llm_used and r.verdict == "Skip")
         if free:
             # Phase 19 (3 Nov): "72 screened" read as over the limit of 50; the limit counts
@@ -139,6 +143,34 @@ class ScreenSummary:
                      f"limit); {ai} screened by the AI.")
         extra = [self.usage_line] if self.usage_line else []
         return "\n".join([line, *extra, *self.errors])
+
+    def _scope(self) -> str:
+        return f" ({self.waiting_scope})" if self.waiting_scope else ""
+
+    def short_text(self) -> str:
+        """The /screen message for Telegram (23 Nov, your ask: short and easy to read; the
+        full text with tokens and model goes to the Run Log row's page)."""
+        lines = [f"Screening done: {self.screened} screened"]
+        shown = [f"{self.by_verdict[v]} {v}" for v in VERDICT_ORDER if self.by_verdict.get(v)]
+        if shown:
+            lines.append("\u2705 " + " \u00b7 ".join(shown))
+        if self.waiting_for_jd:
+            lines.append(f"\u23F3 {self.waiting_for_jd} waiting for JD{self._scope()}: /jd")
+        cost = re.search(r"about \$([\d.]+)", self.usage_line or "")
+        if cost:
+            lines.append(f"\U0001F4B0 AI about ${cost.group(1)}")
+        for error in self.errors:
+            older = _OLDER.match(error)
+            lines.append(f"\u2139\uFE0F {older.group(1)} older jobs not screened: "
+                         f"/screen {older.group(2)}" if older else f"\u26A0\uFE0F {error}")
+        return "\n".join(lines)
+
+
+VERDICT_ORDER = ("Apply high", "Apply normal", "Apply low", "Needs review", "Skip")
+# runner._outside_note: "Only the jobs found today: 290 older Unscreened jobs not taken
+# (/screen week or /screen all for those)."
+_OLDER = re.compile(r"Only the jobs .*?: (\d+) older Unscreened jobs? not taken "
+                    r"\(/screen (\w+)")
 
 
 # ---------------------------------------------------------------- Job Opportunities row
@@ -170,6 +202,7 @@ class JobRow:
     gaps: str | None = None
     swept_date: date | None = None
     first_seen: date | None = None  # the day a /fetch first found it (Swept: the last time)
+    contacts_to_find: int | None = None  # LOG-18: set by screening, yours to change
 
 
 # ---------------------------------------------------------------- the Gaps column
@@ -181,8 +214,228 @@ def split_gaps(text: str | None) -> list[str]:
     """The gaps in a Gaps cell. Since 5 Oct they are separated by ";" because one gap can hold
     commas ("monitoring, logging, and observability"); older cells use ",". Each gap once."""
     raw = str(text or "")
-    parts = raw.split(";") if ";" in raw else raw.split(",")
+    parts = _outside_brackets(raw, ";" if ";" in raw else ",")
     return join_list([p.strip() for p in parts if p.strip()])
+
+
+def _outside_brackets(text: str, sep: str) -> list[str]:
+    """F26-10: `text` split at `sep`, not inside brackets: "MongoDB (document database; not in
+    the resume)" is one gap, the AI's comment kept whole so it can go."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(text):
+        depth += (ch == "(") - (ch == ")" and depth > 0)
+        if ch == sep and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    return [*parts, text[start:]]
+
+
+# F25-03 (3 Dec, DEV bot): screening sometimes writes a requirement as the job phrased it:
+# "Strong experience with Azure Cloud", "At least 4 years of experience in CI/CD", "Deep dive
+# into Salesforce DX", or a field ("Engineering"). /gaps ranked those as skills.
+_GAP_LEAD_IN = re.compile(
+    r"^(?:deep\s+dive\s+into\s+|"
+    r"(?:(?:strong|solid|deep|good|proven|extensive|excellent|hands-on|demonstrated)\s+)?"
+    r"(?:(?:at\s+least|minimum(?:\s+of)?|min\.?|over)\s+)?"
+    r"(?:\d+(?:\s*-\s*\d+)?\s*\+?\s*(?:years?|yrs?)\s+(?:of\s+)?)?"
+    r"(?:(?:professional|working|hands-on|commercial|practical)\s+)?"
+    r"(?:experience|knowledge|expertise|familiarity|proficiency|understanding)\s+"
+    r"(?:with|in|of|on|using|across)\s+)", re.I)
+FIELD_WORDS = frozenset({
+    "engineering", "information technology", "computer science", "computer engineering",
+    "it", "technology", "science", "mathematics", "a related field", "related field",
+    "bachelor's degree", "master's degree", "degree",
+    "devops", "platform engineering",  # P9: the field of every job you look at, not a gap
+})
+MAX_GAP_WORDS = 5  # longer, after the lead-in is gone: a sentence, not a skill
+# P9 / F25-13, F25-25 (4 Dec): more ways a requirement is phrased around its skill.
+_MORE_LEAD_INS = re.compile(
+    r"^(?:(?:strong|solid|good|deep|basic|working)\s+)?(?:command|knowledge|understanding|"
+    r"grasp)\s+of\s+|^experience\s+(?:supporting|managing|building|designing|running|"
+    r"working\s+with|coordinating)\s+|^(?:hands-on\s+)?(?:production\s+)?experience\s+"
+    r"(?:with|in|of)\s+|^certifications?\s+(?:such\s+as|like|in)\s+|^ability\s+to\s+"
+    r"|^expected(?:\s+skills)?\s*:?\s+",  # F27-05 (D-07): "Expected Linux Kubernetes CI/CD"
+    re.I)
+_TAILS = re.compile(r"(?:,\s*(?:including|such as|e\.g\.?|for example)\b.*$|"
+                    r"\s+(?:implementation\s+)?experience$|\s+skills?$)", re.I)
+_COMMENT = re.compile(r"\s*\(([^()]*)\)")
+SOFT_SKILLS = re.compile(
+    r"\b(?:communication|interpersonal|analytical|critical thinking|problem[- ]solving|"
+    r"stakeholder|teamwork|team player|leadership|ownership|attitude|mindset|attention to "
+    r"detail|presentation|organi[sz]ational|time management|self-motivated|proactive)\b", re.I)
+
+
+# P24 / F25-25 leftovers (5 Dec): pieces that are not a skill, and words around one.
+_FILLERS = frozenset({"similar", "others", "other", "etc", "and more", "the like",
+                      "equivalent", "alike", "similar tools", "or similar"})
+_QUALIFIER = re.compile(r"^(?:particularly|especially|ideally|preferably|mainly|primarily|"
+                        r"notably|specifically|e\.g\.?|i\.e\.?)\s+", re.I)
+_DUTY = re.compile(r"^(?:responsible|accountable|responsibility)\s+for\b|^(?:ensure|"
+                   r"ensuring)\b", re.I)
+_FIELD_END = frozenset({"tools", "solutions", "technologies", "practices", "concepts",
+                        "principles", "processes", "systems", "platforms", "frameworks"})
+# F26-10 (7 Dec, Full test 1 B-08, F-03): what every engineering job asks for, naming no tool:
+# /prep's Gaps listed "systems in production", "command line" and "modern programming language".
+_GENERIC = re.compile(
+    r"^(?:(?:a|an|any|another|other|one|at least one|modern|general[- ]purpose|high[- ]level|"
+    r"object[- ]oriented)\s+)*(?:programming|scripting|coding|software)\s+languages?$"
+    r"|^(?:the\s+)?command[- ]line(?:\s+tools?|\s+interfaces?)?$"
+    r"|^(?:working\s+with\s+)?(?:systems|services|software|applications)\s+in\s+production$"
+    r"|^production\s+(?:systems|environments?|workloads|services)$", re.I)
+_ACRONYM_HEAD = re.compile(r"^(.+?\([A-Z][A-Za-z0-9&/-]{1,9}\))\s+(.+)$")
+
+
+def _skill_piece(piece: str) -> str:
+    """One piece of a requirement, its qualifiers and plural mark gone, and a named acronym
+    kept without what follows it ("Privileged Access Management (PAM) environment" ->
+    "Privileged Access Management (PAM)"; "... (AKS) and Kubernetes" keeps its tail)."""
+    piece = _QUALIFIER.sub("", piece.strip(" .;:-"))
+    piece = re.sub(r"^(?:a|an|the)\s+", "", piece, flags=re.I).replace("(s)", "")
+    head = _ACRONYM_HEAD.match(piece)
+    if head and not re.search(r"[A-Z0-9]", head.group(2)):
+        piece = head.group(1)  # only lower-case general words follow the acronym
+    return piece.strip(" .;:-")
+
+
+def _not_a_skill(piece: str) -> bool:
+    """A filler ("similar"), a duty ("responsible for monitoring"), a line every job asks for
+    ("command line", F26-10) or a field in plain words ("cloud compliance/auditing/monitoring
+    tools")."""
+    if piece.casefold() in _FILLERS or _DUTY.match(piece) or _GENERIC.match(piece):
+        return True
+    words = piece.split()
+    return (len(words) > 1 and not re.search(r"[A-Z0-9]", piece)
+            and words[-1].casefold() in _FIELD_END)
+
+
+def _no_comment(text: str) -> str:
+    """Brackets that hold a comment go ("Golang (modern programming language requirement;
+    candidate has Python)"); short ones that name the tool stay ("Kubernetes (AKS)")."""
+    def keep(m: re.Match[str]) -> str:
+        inner = m.group(1)
+        return m.group(0) if len(inner.split()) <= 3 and ";" not in inner else ""
+    return _COMMENT.sub(keep, text)
+
+
+_ACRONYM = re.compile(r"[A-Z0-9][A-Z0-9/+.#-]+")
+
+
+def _named(text: str) -> bool:
+    """A tool's name: a known one, or written with a capital, a digit or a slash after its
+    first letter ("CI/CD", "SQL/Oracle", "Apache Kafka"); "audit" is a field word."""
+    from jobengine.reference import TOOL_NAMES
+
+    text = text.strip(" .;:-")
+    return bool(text) and (text.casefold() in TOOL_NAMES
+                           or bool(re.search(r"[A-Z0-9/]", text[1:])))
+
+
+def _named_pair(piece: str) -> list[str]:
+    """F27-09 (7 Dec, Full test 2): /gaps showed "Kubernetes and CI/CD" and "Apache Kafka and
+    SQL/Oracle" as one skill each. Two tool names joined by "and" are two skills; "compliance
+    and audit" stays one."""
+    left, sep, right = piece.partition(" and ")
+    if sep and " and " not in right and _named(left) and _named(right):
+        return [left.strip(), right.strip()]
+    return [piece]
+
+
+def _tool_run(piece: str) -> list[str]:
+    """Three or more tool names in a row with nothing between them ("Linux Kubernetes CI/CD"),
+    each a known tool (reference.TOOL_NAMES) or an acronym; [] otherwise ("Azure DevOps")."""
+    from jobengine.reference import TOOL_NAMES
+
+    words = piece.split()
+    if len(words) < 3 or piece.casefold() in TOOL_NAMES:
+        return []
+    if all(w.casefold() in TOOL_NAMES or _ACRONYM.fullmatch(w) for w in words):
+        return words
+    return []
+
+
+def requirement_skills(text: str | None, pairs: bool = False) -> list[str]:
+    """P9: the skills a requirement names, short ("Istio or Linkerd" -> Istio, Linkerd;
+    "Certifications such as AZ-400, AZ-104" -> AZ-400, AZ-104), or [] when it names none
+    (a field, a soft skill, a sentence)."""
+    raw = " ".join(str(text or "").split()).strip(" .;:-")
+    raw = _no_comment(raw)
+    if SOFT_SKILLS.search(raw):
+        return []
+    example = re.search(r"\b(?:such as|like|e\.g\.?|for example)\s+(.+)$", raw, re.I)
+    if example and not raw.lower().startswith(("including", "such as")):
+        raw = example.group(1)  # "Azure security solutions such as Sentinel, Defender" -> them
+    raw = _GAP_LEAD_IN.sub("", raw).strip(" .;:-")
+    raw = _MORE_LEAD_INS.sub("", raw).strip(" .;:-")
+    raw = _TAILS.sub("", raw).strip(" .;:-")
+    if not raw:
+        return []
+    pieces = [p for p in re.split(r"\s*,\s*|\s+(?:and/or|or)\s+", raw) if p.strip()]
+    if len(pieces) > 1 and any(len(p.split()) > 3 for p in pieces):
+        pieces = [raw]  # a sentence with a comma in it, not a list of skills
+    if pairs:  # F27-09: gap lists only; a card's Why line keeps "X and Y"
+        pieces = [part for piece in pieces for part in _named_pair(piece)]
+    out: list[str] = []
+    for piece in pieces:
+        piece = re.sub(r"^(?:and|or|&)\s+", "", piece.strip(" .;:-"), flags=re.I)
+        piece = re.sub(r"^(?:strong|solid|good|basic|deep|advanced|proven)\s+", "", piece,
+                       flags=re.I)
+        piece = _skill_piece(piece)
+        if _not_a_skill(piece):
+            continue
+        tools = _tool_run(piece)
+        if tools:  # F27-05 (D-07): "Linux Kubernetes CI/CD" is three skills
+            out.extend(t for t in tools if t.casefold() not in (o.casefold() for o in out))
+            continue
+        if (not piece or piece.casefold() in FIELD_WORDS or piece.casefold() in ("none", "n/a")
+                or len(piece.split()) > MAX_GAP_WORDS):
+            continue
+        if len(piece.split()) > 1 and re.match(r"^[a-z]+ing\b", piece):
+            continue  # "maintaining CI/CD pipelines at scale": an activity, not a skill
+        if piece.casefold() not in (o.casefold() for o in out):
+            out.append(piece)
+    return out
+
+
+def short_requirement(text: str | None) -> str:
+    """The requirement for a card line: its skills, else the text without its lead-in
+    ("Strong knowledge of Azure Kubernetes Service (AKS) and Kubernetes" -> "Azure
+    Kubernetes Service (AKS) and Kubernetes")."""
+    skills = requirement_skills(text)
+    if skills:
+        return ", ".join(skills)
+    raw = _no_comment(" ".join(str(text or "").split()).strip(" .;:-"))
+    raw = _MORE_LEAD_INS.sub("", _GAP_LEAD_IN.sub("", raw).strip(" .;:-")).strip(" .;:-")
+    return _TAILS.sub("", raw).strip(" .;:-") or str(text or "")
+
+
+def clean_gap(gap: str | None) -> str | None:
+    """The skill a Gaps item names, or None when it names none (a field, a sentence). With
+    several ("Istio or Linkerd"), the first; clean_gaps gives them all."""
+    found = requirement_skills(gap)
+    return found[0] if found else None
+
+
+def plain_role(role: str | None, company: str | None = None) -> str:
+    """P9 / F25-13: "Integration Systems Engineer (Security & Compliance) @ Lufthansa Systems
+    Poland" -> without the " @ company" the card already shows."""
+    text = str(role or "")
+    head, at, tail = text.rpartition(" @ ")
+    name, there = str(company or "").strip().casefold(), tail.strip().casefold()
+    # F26-13 (B-05): "DevOps Engineer with Data @ Acaisoft Poland Sp. z o.o." for Acaisoft
+    if at and head and (not company or there == name or len(tail.split()) <= 4
+                        or (name and (there.startswith(name) or name.startswith(there)))):
+        return head.strip()
+    return text
+
+
+def clean_gaps(gaps: list[str]) -> list[str]:
+    """Every skill the Gaps items name, each once (P9)."""
+    out: list[str] = []
+    for gap in gaps:
+        for skill in requirement_skills(gap, pairs=True):
+            if skill.casefold() not in (o.casefold() for o in out):
+                out.append(skill)
+    return out
 
 
 # Phase 9 P9-12, P9-15: a list such as "SLOs, SLIs, and Error Budgets" split at its commas

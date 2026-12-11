@@ -403,6 +403,12 @@ def read(job: Job, get_page: PageGetter) -> Job | None:
         job.source == "gmail" and final_url != job.url)  # the alert's tracking link
     text = extract(page)
     host = (urlsplit(final_url).hostname or "").lower()
+    if "nofluffjobs." in host:  # FETCH-01: the posting is in the page data, not the page
+        from jobengine.sweep.sources import nofluffjobs
+
+        posting = nofluffjobs.posting_text(page)
+        if posting and len(posting) > len(text or ""):
+            text = posting
     if not text or len(text) <= len(job.description or ""):
         # Before 7 Oct this was silent: Pracuj.pl pages opened but gave nothing, and the log
         # had no line at all. The page title shows a block or consent page at once.

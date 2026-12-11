@@ -168,6 +168,9 @@ def test_rules_view():
     assert "- posted in the last 3 days (jobs without a date are kept)" in text
     assert "- screening: at most 50 jobs a day by the AI" in text
     assert "- autopilot approvals: at most 10 a day" in text
+    # 3 Dec (Phase 24): the never-list says so; the fixture Config has contacts.find.on false
+    assert "\nNon-negotiables (never do these):\n- Add a term" in text
+    assert "- contacts per job: 2 peer, 1 hiring, 1 recruiter" in text
     assert "remote EU" not in text
 
 
@@ -183,3 +186,18 @@ def test_reject_the_rest_closes_the_review_and_moves_the_date():
     assert d.state.get("last_strategy_update") == {"date": "2026-10-01"}
     assert runner.open_count(d) == ("", 0)
     assert runner.reject_rest(d, run_id) == ["That review is no longer open. Send /update."]
+
+
+def test_rules_view_shows_contacts_to_find_when_it_is_on():
+    """3 Dec (Phase 24): with Contacts to find in force (#420; your Config does not set
+    contacts.find.on), /rules still showed only the contacts.mix."""
+    from jobengine.config_store import ConfigStore
+
+    d = deps()
+    values = d.config().all()
+    values.pop("contacts.find.on")
+    text = rules_text(ConfigStore.from_values(values), d.v16_blocks(), d.repo.all_rows(),
+                      TODAY, d.state, d.s)
+    assert ("- contacts per job (Contacts to find): 3 for Apply high, 2 for Apply low, 1 when "
+            "your LinkedIn connections work there; a number you set on the job wins") in text
+    assert " peer, " not in text

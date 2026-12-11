@@ -97,12 +97,35 @@ def record(state: Any, *, job: str, job_id: str, url: str, shot: Path | None,
     """Keep a finished dry run for the buttons; returns its id."""
     run_id = secrets.token_hex(4)
     items = [{"q": a.field.label, "a": a.value, "source": a.source} for a in filled(answers)]
+    # FEAT-05: the required questions it had no answer for (the form waits for you).
+    open_ = [a.field.label for a in answers
+             if a.field.required and (a.value is None or a.note)][:MAX_OPEN]
     with _lock:
         _save(state, [*_runs(state), {
             "id": run_id, "at": now.isoformat(timespec="seconds"), "job": job,
             "job_id": job_id, "url": url, "form": form_type(url),
-            "shot": str(shot) if shot else "", "answers": items, "status": "new"}])
+            "shot": str(shot) if shot else "", "answers": items, "open": open_,
+            "status": "new"}])
     return run_id
+
+
+MAX_OPEN = 5
+
+
+def waiting_for_you(state: Any, since: datetime) -> list[dict[str, Any]]:
+    """Dry runs not reviewed yet that stopped on a required question without an answer
+    (FEAT-05), newest first."""
+    out = []
+    for run in reversed(_runs(state)):
+        if run.get("status") != "new" or not run.get("open"):
+            continue
+        try:
+            at = datetime.fromisoformat(str(run.get("at")))
+        except ValueError:
+            continue
+        if at.replace(tzinfo=None) >= since.replace(tzinfo=None):
+            out.append(run)
+    return out
 
 
 def get(state: Any, run_id: str) -> dict[str, Any] | None:

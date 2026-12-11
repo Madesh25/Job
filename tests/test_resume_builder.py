@@ -169,10 +169,12 @@ def test_gate_failure_retries_then_leaves_out_the_broken_parts(deps, tmp_path):
     out = build_resume(deps, JOB)
     assert len(llm.calls) == 3
     assert "gate_errors_to_fix" in llm.calls[1]["user"]
-    # The unbacked skill (Istio) is left out: the master's skills tables are used as they are.
+    # The unbacked skill (Istio) is left out; P7 (4 Dec): the rest of the skills changes stay,
+    # and the note names the rule.
     assert out.status == "built"
     assert "Istio" not in str(out.plan.skills_main + out.plan.skills_also)
-    assert any(line.startswith("Left out (broke a rule): skills changes") for line in out.changes)
+    left = next(line for line in out.changes if line.startswith("Left out (broke a rule): "))
+    assert "skills items that broke a rule ('Istio' is not backed by Skills Inventory" in left
     assert deps.jobs.rows[JOB]["Status"] == "Resume built"
 
 
@@ -242,7 +244,8 @@ def test_role_in_filename_when_company_already_has_an_approved_resume(deps):
 
 
 def test_i_applied_only_from_resume_built(deps):
-    assert mark_applied(deps, JOB).startswith("Already handled (Status is Approved)")
+    assert mark_applied(deps, JOB) == ("No approved resume for this job yet: tap Approve "
+                                       "resume under it first.")
     build_resume(deps, JOB)
     text = mark_applied(deps, JOB)
     assert text.startswith("Marked as applied on ")
@@ -441,3 +444,49 @@ def test_added_skills_go_to_their_row_and_master_skills_stay_home():
     assert rows["Cloud"] == ["AWS", "GCP", "Azure"]  # Azure back home
     assert "Azure" not in rows["GitOps & Registry"]
     assert "CI/CD pipelines" not in rows["CI/CD Pipelines"]  # the row itself shows it
+
+
+def test_i_applied_on_an_approved_row_that_has_an_approved_resume(deps):
+    """F26-01 (7 Dec, Full test 1 D-12): /add on a row with a resume set it back to Approved,
+    and I applied answered "Already handled (Status is Approved)"."""
+    out = build_resume(deps, JOB)
+    finalise(deps, out.log_id)
+    deps.jobs.update(JOB, {"Status": "Approved"})  # what /add did
+    assert mark_applied(deps, JOB).startswith("Marked as applied on ")
+    assert deps.jobs.rows[JOB]["Status"] == "Applied"
+
+
+def test_approve_resume_sets_resume_built_on_an_approved_row(deps):
+    out = build_resume(deps, JOB)
+    deps.jobs.update(JOB, {"Status": "Approved"})
+    assert finalise(deps, out.log_id).status == "approved"
+    assert deps.jobs.rows[JOB]["Status"] == "Resume built"
+
+
+def test_the_first_build_puts_in_the_jobs_keywords_you_have():
+    """ATS-01 (9 Dec, final test: ATS 45% on EY and 64% on OPP, "Add keywords" offered
+    after the build): the job's keywords you have go in on the first build, never one
+    nothing backs, and none is marked as forced (they are yours)."""
+    from jobengine.reference import Reference, Skill
+    from jobengine.resume.builder import place_keywords
+    from jobengine.resume.models import Plan, PlanRow
+
+    ref = Reference(skills=[Skill("1", "Python", "Production", category="Scripting"),
+                            Skill("2", "Helm", "Hands-on", category="Containers"),
+                            Skill("3", "Bash", "Production", category="Scripting")])
+    plan = Plan(skills_main=[PlanRow(label="Kubernetes", items=["Docker"]),
+                             PlanRow(label="Scripting", items=["Bash"])], skills_also=[])
+    added = place_keywords(plan, ref, ["Python", "Helm", "Zscaler", "Bash", "Python"])
+    assert added == ["Python", "Helm"]  # Zscaler is not yours; Bash is already there
+    items = [i for row in plan.skills_main for i in row.items]
+    assert "Python" in items and "Helm" in items and "Zscaler" not in items
+    assert plan.forced_skills == []
+
+
+def test_build_resume_never_adds_a_keyword_nothing_backs(deps):
+    out = build_resume(deps, JOB, keywords=["Zscaler", "Crowdstrike"])
+    assert out.status == "built"
+    plan = json.loads(deps.resume_log.read_body(out.log_id)[1])
+    items = [i for row in plan["skills_main"] + plan["skills_also"] for i in row["items"]]
+    assert "Zscaler" not in items and "Crowdstrike" not in items
+    assert plan.get("forced_skills", []) == []

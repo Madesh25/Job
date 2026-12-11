@@ -17,7 +17,8 @@ def test_pending_asks_for_a_country_first():
     assert menu.text == CHOOSE_COUNTRY
     assert menu.buttons == [("PL 7", "pc:Poland"), ("NL 3", "pc:Netherlands"),
                             ("IE 1", "pc:Ireland"), ("All (11)", "pc:all"),
-                            ("Last 3 days (1)", "ps:week"), ("No description (1)", "jd:menu")]
+                            ("Last 3 days (1)", "ps:week"),
+                            ("No description, last 3 days (1)", "jd:menu")]
 
 
 def test_a_country_button_shows_only_that_country():
@@ -83,7 +84,8 @@ def test_bare_pending_in_telegram_shows_the_countries_then_today():
     first = d.all_ranked()[0]
     _found(d, {first.page_id})
     [menu] = d.pending_command("", "today")
-    assert menu.text.startswith("Jobs found today. ") and d.chosen_scope() == "today"
+    assert menu.text.startswith("Jobs found today, screened and ready to review. ")
+    assert d.chosen_scope() == "today"
     labels = dict((data, label) for label, data in menu.buttons)
     country = first.country
     short = {"Poland": "PL", "Netherlands": "NL", "Ireland": "IE"}[country]
@@ -112,7 +114,7 @@ def test_no_job_found_today_offers_the_older_ones():
     labels = [data for _, data in reply.buttons]
     assert "ps:all" in labels and "pc:menu" in labels
     week = d.pending_command("week")
-    assert d.chosen_scope() == "week" and week
+    assert d.chosen_scope() == "days7" and week  # F26-08: typed "week" is 7 days
 
 
 def test_pending_all_and_a_country_show_every_day():

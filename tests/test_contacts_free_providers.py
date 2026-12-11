@@ -4,7 +4,7 @@ from datetime import date
 
 from jobengine import http
 from jobengine.config_store import ConfigRow, ConfigStore
-from jobengine.contacts.credits import CreditBook
+from jobengine.contacts.credits import SIMULATED, CreditBook
 from jobengine.contacts.finder import fake_deps, find_contacts
 from jobengine.contacts.providers import prospeo, tomba
 from jobengine.contacts.providers.base import FixtureHttp, ProviderDeps
@@ -177,7 +177,7 @@ def test_free_plans_run_after_the_others_run_out():
         (c.name, c.type, c.source) for c in result.contacts]
     assert found_line(result) == (
         "4 of 4 found. Credits: Apollo 75/75, Hunter 25/25, Snov 50/50, Prospeo 3/75, "
-        "Tomba 0/25")
+        "Tomba 0/25" + SIMULATED)
 
 
 def test_tomba_when_prospeo_is_used_up_too():
@@ -187,7 +187,7 @@ def test_tomba_when_prospeo_is_used_up_too():
     assert ("Marta Example", "Peer engineer", "Tomba") in [
         (c.name, c.type, c.source) for c in result.contacts]
     assert result.missing == {"Hiring": 1}  # Tomba had no hiring manager
-    assert found_line(result).endswith("Prospeo 75/75, Tomba 1/25")
+    assert found_line(result).endswith("Prospeo 75/75, Tomba 1/25" + SIMULATED)
 
 
 def test_without_a_counter_the_free_plan_is_skipped_and_not_listed():

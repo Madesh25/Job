@@ -286,6 +286,10 @@ def test_deploy_workflow_uses_wif_and_never_turns_dry_run_off():
     assert trigger["workflow_run"]["workflows"] == ["CI"]
     condition = flow["jobs"]["deploy"]["if"]
     assert "vars.GCP_WIF_PROVIDER != ''" in condition and "'success'" in condition
+    # P29 (F25-35): a skipped pull-request run must never replace a waiting push deploy.
+    assert flow["concurrency"]["group"] == ("deploy-${{ github.event.workflow_run.event }}-"
+                                            "${{ github.event.workflow_run.head_branch }}")
+    assert flow["concurrency"]["cancel-in-progress"] is False
     # Every action is pinned to a full commit SHA.
     uses = re.findall(r"uses:\s*([^\s#]+)", text)
     assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), uses
@@ -313,9 +317,26 @@ def test_optional_secrets_are_mounted_only_when_they_exist():
     assert "JOOBLE_API_KEY=jooble-api-key" in dev
     for prod_only in ("prospeo", "tomba", "lusha"):
         assert prod_only not in dev, prod_only
+    # Gemini on Vertex AI (3 Dec): without the key Cloud Run has no Gemini at all.
+    assert "VERTEX_API_KEY=vertex-api-key" in prod and "VERTEX_API_KEY=vertex-api-key" in dev
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("JOOBLE_API_KEY=", "GITHUB_TOKEN=", "LUSHA_API_KEY=", "PROSPEO_API_KEY="):
         assert key in example, key
+
+
+def test_every_optional_secret_is_in_terraform_and_the_docs():
+    """8 Dec: healthcheck-url was mounted by the prod deploy but missing from secrets.tf and
+    docs/deploy.md, so a Terraform apply or a new setup would not keep its access (as
+    gmail-mm-token before F27-06)."""
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    names = {pair.split("=", 1)[1] for line in deploy.splitlines() if "OPTIONAL=" in line
+             for pair in line.split('"')[1].split()}
+    secrets_tf = (ROOT / "infra" / "terraform" / "secrets.tf").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    assert "healthcheck-url" in names and "deepseek-api-key" in names
+    for name in sorted(names):
+        assert f'"{name}"' in secrets_tf, name
+        assert f"`{name}`" in docs, name
 
 
 def test_only_the_checked_sender_sends_drafts():
@@ -355,8 +376,10 @@ def test_only_the_form_bot_drives_a_browser():
 
 
 def test_the_page_reader_only_reads():
-    # self._thread.submit( hands a page to the browser thread; it is not a form submit.
-    text = (ROOT / PAGE_READER).read_text(encoding="utf-8").replace("self._thread.submit(", "")
+    # self._threads[n].submit( and thread.submit( hand a page to a browser thread (17 Nov,
+    # FEAT-01: one thread per browser); they are not a form submit.
+    text = (ROOT / PAGE_READER).read_text(encoding="utf-8")
+    text = text.replace("self._threads[n].submit(", "").replace("thread.submit(", "")
     assert FORM_BOT_FORBIDDEN.findall(text) == []
     assert re.findall(r"\.(?:fill|check|select_option|set_input_files)\(", text) == []
     assert 'page.route("**/*", form_bot._guard(self.s, refused))' in text  # no Sending

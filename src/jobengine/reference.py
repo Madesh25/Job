@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.sweep.normalize import canon, canon_company
@@ -24,16 +25,63 @@ OWNED_LEVELS = ("Production", "Hands-on")
 NONE_EQUIVALENT = "(none)"
 
 
+# Spellings postings use for the same word (20 Nov: NoFluffJobs' Motorola tag "Continous
+# integration/Continous delivery").
+SPELLINGS = {"continous": "continuous", "continious": "continuous", "virtualisation":
+             "virtualization", "containerisation": "containerization",
+             # ATS-01 (9 Dec): European postings use British spelling; the same keyword.
+             "optimisation": "optimization", "organisation": "organization",
+             "modernisation": "modernization",
+             "automatisation": "automation", "authorisation": "authorization",
+             "centre": "center", "licence": "license", "analyse": "analyze",
+             "behaviour": "behavior", "standardisation": "standardization",
+             "monitorisation": "monitoring", "programme": "program"}
+
+
 def canon_term(term: str | None) -> str:
     """Canonical requirement term: "Terraform 1.5" -> "terraform", "CI/CD" -> "ci cd"."""
-    tokens = canon(term).split()
+    tokens = [SPELLINGS.get(t, t) for t in canon(term).split()]
     return " ".join(t for t in tokens if not re.fullmatch(r"v?\d+", t))
+
+
+# A requirement that names only a kind of skill (20 Nov audit: Motorola's "Scripting
+# language" and "Continous integration/Continous delivery" were gaps although the Skills
+# Inventory has Bash, Python and GitLab CI) is backed by your best owned skill of that
+# Skills Inventory Category. Kinds with no clear skill (virtualization) are not here.
+CATEGORY_TERMS = {
+    "Scripting": ("scripting", "scripting language", "scripting languages", "shell scripting",
+                  "scripting skills",
+                  # ATS-03 (10 Dec, StepStone): a kind of skill your Bash and Python are
+                  "scripting and automation", "automation scripting"),
+    "CI/CD": ("ci cd", "ci cd tools", "ci cd pipeline", "ci cd pipelines",
+              "continuous integration", "continuous delivery", "continuous deployment",
+              "continuous integration continuous delivery",
+              "continuous integration continuous deployment",
+              "continuous integration and continuous delivery",
+              "continuous integration and delivery"),
+    "IaC": ("iac", "infrastructure as code",
+            # ATS-03 (10 Dec, Booking.com): what your Ansible is
+            "configuration management", "configuration management tools"),
+    "Monitoring": ("monitoring", "observability", "monitoring tools",
+                   "monitoring and alerting"),
+    "Containers": ("containers", "containerization", "container orchestration"),
+    "Version control": ("version control", "version control systems"),
+    # AI-MIX-05 (8 Dec): DeepSeek wrote MongoDB's "major public cloud providers (AWS, Google
+    # Cloud, Azure)" as one term, a gap although AWS is yours.
+    "Cloud": ("public cloud", "public clouds", "public cloud provider",
+              "public cloud providers", "major public cloud providers", "cloud provider",
+              "cloud providers", "major cloud providers", "cloud platform", "cloud platforms",
+              "public cloud platforms", "cloud computing", "hyperscalers", "hyperscaler"),
+}
+CATEGORY_OF = {term: category for category, terms in CATEGORY_TERMS.items() for term in terms}
 
 
 # Words a posting puts around a tool name that do not change the tool: "MS Azure", "Linux
 # OS", "Apache Kafka", "HashiCorp Vault". Only dropped when a word is left.
 FILLER_WORDS = frozenset({"ms", "microsoft", "os", "operating", "system", "systems", "apache",
-                          "hashicorp", "amazon"})
+                          "hashicorp", "amazon",
+                          # AI-MIX-06 (8 Dec): MongoDB's "Linux distributions" was a gap.
+                          "distribution", "distributions", "distro", "distros"})
 # Other names of the same thing, in canonical form.
 SYNONYMS = {
     "amazon web services": "aws",
@@ -42,6 +90,63 @@ SYNONYMS = {
     "k8s": "kubernetes",
     "golang": "go",
 }
+# F26-09 (7 Dec, Full test 1 D-10, F-03, F-04): tools came out in lower case ("gcp",
+# "python", "aws", "kubernetes Operators"): the canonical keys were shown as they are. The
+# spelling to show for a canonical key; Go and Golang are one.
+TOOL_NAMES = {
+    "aws": "AWS", "gcp": "GCP", "azure": "Azure", "python": "Python", "bash": "Bash",
+    "linux": "Linux", "kubernetes": "Kubernetes", "docker": "Docker", "helm": "Helm",
+    "terraform": "Terraform", "ansible": "Ansible", "go": "Go", "golang": "Go",
+    "argo cd": "Argo CD", "argocd": "Argo CD", "prometheus": "Prometheus",
+    "grafana": "Grafana", "gitlab ci": "GitLab CI", "gitlab": "GitLab",
+    "github actions": "GitHub Actions", "github": "GitHub", "jenkins": "Jenkins",
+    "azure devops": "Azure DevOps", "powershell": "PowerShell",
+    "cloudformation": "CloudFormation", "java": "Java", "kafka": "Kafka",
+    "mongodb": "MongoDB", "postgresql": "PostgreSQL", "mysql": "MySQL", "redis": "Redis",
+    "elasticsearch": "Elasticsearch", "datadog": "Datadog", "splunk": "Splunk",
+    "dynatrace": "Dynatrace", "new relic": "New Relic", "istio": "Istio",
+    "openshift": "OpenShift", "vmware": "VMware", "javascript": "JavaScript",
+    "typescript": "TypeScript", "node js": "Node.js", "nodejs": "Node.js", "c#": "C#",
+    "dotnet": ".NET", "net core": ".NET Core", "sql server": "SQL Server", "sql": "SQL",
+    "snowflake": "Snowflake", "databricks": "Databricks", "spark": "Spark",
+    "airflow": "Airflow", "rust": "Rust", "perl": "Perl", "pulumi": "Pulumi",
+    "nomad": "Nomad", "consul": "Consul", "vault": "Vault", "bicep": "Bicep",
+    "arm templates": "ARM templates", "azure cli": "Azure CLI", "servicenow": "ServiceNow",
+    "selinux": "SELinux", "sap": "SAP", "salesforce": "Salesforce", "oracle": "Oracle",
+    "power bi": "Power BI", "ruby": "Ruby", "php": "PHP", "react": "React",
+    "angular": "Angular", "django": "Django", "flask": "Flask", "fastapi": "FastAPI",
+    "spring boot": "Spring Boot", "maven": "Maven", "gradle": "Gradle", "scala": "Scala",
+    "kotlin": "Kotlin", "c++": "C++", "rabbitmq": "RabbitMQ", "puppet": "Puppet",
+    "chef": "Chef", "saltstack": "SaltStack", "teamcity": "TeamCity",
+    "openstack": "OpenStack", "cassandra": "Cassandra", "hadoop": "Hadoop",
+    "active directory": "Active Directory", "windows server": "Windows Server",
+    "macos": "macOS", "hyper v": "Hyper-V", "vsphere": "vSphere", "eks": "EKS",
+    "aks": "AKS", "gke": "GKE", "ec2": "EC2", "s3": "S3", "iam": "IAM", "ci cd": "CI/CD",
+    "multi cloud": "Multi-cloud", "multi-cloud": "Multi-cloud", "multicloud": "Multi-cloud",
+    "gitops": "GitOps",  # F27-05 (Full test 2 D-08, F-03)
+    "sre": "SRE", "jira": "Jira", "confluence": "Confluence", "git": "Git", "yaml": "YAML",
+    "operators": "Operators",
+}
+
+
+def tool_name(term: str, ref: Any = None) -> str:
+    """The name to show for a tool: the spelling above, else your Skills Inventory's own
+    spelling of the same term, else the term as it came."""
+    key = canon_term(term)
+    if key in TOOL_NAMES:
+        return TOOL_NAMES[key]
+    backing = ref.lookup(term) if ref is not None else None
+    if backing is not None and backing.kind == "skill" and backing.name and (
+            canon_term(backing.name) in term_keys(term)):
+        return backing.name
+    return term
+
+
+def tool_names(terms: Iterable[str], ref: Any = None) -> list[str]:
+    """tool_name() of each, each name once ("go" and "golang" are one Go)."""
+    return list(dict.fromkeys(tool_name(t, ref) for t in terms))
+
+
 # A requirement made only of these words names no tool ("build tooling", "artifact
 # repositories", "DevOps tooling", "CI/CD pipelines") and never fails the tech check.
 GENERAL_WORDS = frozenset("""
@@ -64,6 +169,14 @@ def _keys_of(term: str) -> list[str]:
         keys.append(" ".join(words))
     keys.extend(SYNONYMS[k] for k in list(keys) if k in SYNONYMS)
     return keys
+
+
+def kind_word(term: str) -> str:
+    """"container orchestration" -> "Container orchestration", "ci cd pipelines" -> "CI/CD
+    pipelines", "iac" -> "IaC": the canonical key as a resume writes it."""
+    text = re.sub(r"\bci cd\b", "CI/CD", term.strip())
+    text = re.sub(r"\biac\b", "IaC", text)
+    return text[:1].upper() + text[1:]
 
 
 def term_keys(term: str | None) -> list[str]:
@@ -133,6 +246,9 @@ class Skill:
     notes: str = ""
 
 
+USE_JOB_WORDS = "Use the job's word"  # the Term Map checkbox (ATS-02)
+
+
 @dataclass(frozen=True)
 class TermRow:
     row_id: str
@@ -142,6 +258,10 @@ class TermRow:
     category: str | None = None
     notes: str = ""
     evidence: tuple[str, ...] = ()  # Evidence Library page IDs ("Backed by evidence")
+    # ATS-02 (9 Dec, your choice a): you ticked "Use the job's word": the job's own words for
+    # this row ("high availability, disaster recovery") are yours in the ATS check and the
+    # resume. Unticked rows (a tool you lack, like Go or Flux) stay out.
+    use_job_words: bool = False
 
     @property
     def is_gap(self) -> bool:
@@ -232,9 +352,11 @@ class Reference:
                     truthful_equivalent=v.get("Truthful equivalent") or "",
                     status=v.get("Status"), category=v.get("Category"),
                     notes=v.get("Notes") or "",
-                    evidence=tuple(v.get("Backed by evidence") or ()))
+                    evidence=tuple(v.get("Backed by evidence") or ()),
+                    use_job_words=bool(v.get(USE_JOB_WORDS)))
             for pid, v in rows("term_map", ("JD term", "Truthful equivalent", "Status",
-                                            "Category", "Notes", "Backed by evidence"))
+                                            "Category", "Notes", "Backed by evidence",
+                                            USE_JOB_WORDS))
             if v.get("JD term")
         ]
         companies = [
@@ -266,7 +388,8 @@ class Reference:
                     truthful_equivalent=r.get("Truthful equivalent") or "",
                     status=r.get("Status"), category=r.get("Category"),
                     notes=r.get("Notes") or "",
-                    evidence=tuple(r.get("Backed by evidence") or ()))
+                    evidence=tuple(r.get("Backed by evidence") or ()),
+                    use_job_words=bool(r.get(USE_JOB_WORDS)))
             for r in load("term_map.json")
         ]
         companies = [
@@ -307,6 +430,63 @@ class Reference:
                 return Backing(kind="term_map", level=None, row_id=row.row_id,
                                name=row.truthful_equivalent)
         return None
+
+    def owns_word(self, term: str) -> bool:
+        """ATS-02: the word may go into a resume as written: a Skills Inventory skill you own,
+        or a Term Map word you ticked "Use the job's word" for. A Term Map row that only
+        backs an equivalent ("Go" -> "scripting and automation") does not count."""
+        backing = self.lookup(term)
+        if backing is not None and backing.kind == "skill":
+            return True
+        if self.category_backing(term) is not None:
+            return True  # ATS-03: "Container orchestration", a kind your Kubernetes is
+        if backing is None:
+            return False
+        row = next((r for r in self.term_map if r.row_id == backing.row_id), None)
+        return bool(row and row.use_job_words)
+
+    def job_word_terms(self, text: str) -> list[str]:
+        """ATS-02: the Term Map words you ticked "Use the job's word" for, as the job writes
+        them, that the job text names ("High availability", "Disaster recovery")."""
+        flat = f" {canon(text)} "
+        out: list[str] = []
+        for row in self.term_map:
+            if not (row.backs and row.use_job_words):
+                continue
+            for term in row.jd_terms:
+                key = canon(term)
+                if key and f" {key} " in flat and term.strip() not in out:
+                    out.append(term.strip())
+        return out
+
+    def category_backing(self, term: str) -> Backing | None:
+        """Your best owned skill of the kind a general requirement names ("Scripting
+        language": Bash), or None."""
+        for key in term_keys(term):
+            category = CATEGORY_OF.get(key)
+            if category is None:
+                continue
+            owned = [s for s in self.skills if s.category == category
+                     and s.level in OWNED_LEVELS]
+            if owned:
+                best = min(owned, key=lambda s: OWNED_LEVELS.index(s.level or "Hands-on"))
+                return Backing(kind="skill", level=best.level, row_id=best.row_id,
+                               name=best.name)
+        return None
+
+    def kind_words(self, terms: Iterable[str]) -> list[str]:
+        """ATS-03 (10 Dec, a resume per country): the job's words for a kind of skill that a
+        skill of yours is ("container orchestration": Kubernetes; "configuration management":
+        Ansible), as a resume shows them. Screening already counted them as yours; the resume
+        never named them and the ATS check called them tools you do not have."""
+        out: list[str] = []
+        for term in terms:
+            if self.category_backing(term) is None:
+                continue
+            word = kind_word(term)
+            if word not in out:
+                out.append(word)
+        return out
 
     def is_known_gap(self, term: str) -> bool:
         row = self._terms.get(canon_term(term))

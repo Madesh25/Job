@@ -218,3 +218,26 @@ def test_rebuild_with_claude_button(desk):  # noqa: F811
     assert "(version 2)" in fake.sent[1][1]
     assert used[-1].overrides == {"resume": DEFAULT_MODEL}
     assert not any("cl:pl-clean" in row for row in fake.buttons)  # Claude wrote this one
+
+
+def test_a_redirect_link_the_model_wrote_becomes_the_real_address(web):
+    """AI-MIX-04 (8 Dec): a tip whose own source is Google's redirect link was dropped as
+    "without a search source"."""
+    seen, queue = web
+    tips = {"tips": [{"tip": "Ask the recruiter whether they are a recognised sponsor.",
+                      "why": "Only recognised sponsors can hire on the permit.",
+                      "sources": [REDIRECT]}]}
+    queue.append(httpx.Response(200, json={
+        "candidates": [{"content": {"parts": [{"text": json.dumps(tips)}]},
+                        "finishReason": "STOP",
+                        "groundingMetadata": {
+                            "webSearchQueries": ["recognised sponsor"],
+                            "groundingChunks": [{"web": {"uri": REDIRECT, "title": "ind.nl"}}],
+                            "groundingSupports": []}}],
+        "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5}}))
+    queue.append(httpx.Response(302, headers={"location": REAL}))
+    raw, urls = GeminiLLM(settings(), Usage()).complete_json_with_search(
+        "strategy", "rules", "research", model="gemini-3.5-flash-lite")
+    assert urls == [REAL]
+    assert raw["tips"][0]["sources"] == [REAL]
+    assert len(seen) == 2  # the same redirect is not opened twice

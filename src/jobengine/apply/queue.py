@@ -101,6 +101,12 @@ def waiting(state: Any, now: datetime) -> list[str]:
     return out
 
 
+def parallel_for(s: Any) -> int:
+    """How many browsers at once: PARALLEL on your PC, 1 on Cloud Run (P1, 4 Dec: one
+    browser already went over the instance's 2 GiB)."""
+    return PARALLEL if getattr(s, "app_env", "local") == "local" else 1
+
+
 def take(state: Any, by: str, now: datetime, n: int = PARALLEL) -> list[str]:
     """Claim up to n jobs for this worker ("laptop" or "cloud")."""
     free = waiting(state, now)[:n]
@@ -112,6 +118,27 @@ def take(state: Any, by: str, now: datetime, n: int = PARALLEL) -> list[str]:
                       for i in value.get("items") or []]
     _set(state, value)
     return free
+
+
+def prune(state: Any, keep: Sequence[str]) -> list[str]:
+    """APPLY-04 (9 Dec retest): drop the waiting jobs not in `keep` (the jobs whose resume
+    you approved, desk._apply_ready). APPLY-03 checked only what is added, so the 15 jobs
+    queued before it stayed and would be filled without their CV. Returns the dropped jobs;
+    Bot State is written only when one is dropped."""
+    wanted = {_norm(job) for job in keep}
+    value = _get(state)
+    items = list(value.get("items") or [])
+    dropped = [i["job"] for i in items
+               if i.get("state") == WAITING and _norm(i["job"]) not in wanted]
+    if dropped:
+        value["items"] = [i for i in items
+                          if not (i.get("state") == WAITING and i["job"] in dropped)]
+        _set(state, value)
+    return dropped
+
+
+def _norm(job: str) -> str:
+    return str(job).replace("-", "").lower()
 
 
 def finish(state: Any, job: str, gate_open: bool = False) -> None:

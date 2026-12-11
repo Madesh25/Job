@@ -17,6 +17,15 @@ every Irish card). Then the file you downloaded in your browser is read instead:
 yearly "Permits issued to companies" file as out/ie_permits.xlsx (or .xls, .pdf, .csv). The
 page needs no login; the bot reads only the copy you saved. /health says where the list came
 from, or what to do when neither works.
+
+LOG-16 (24 Nov): gov.ie refused every day (an Error Log row a day). When a saved copy exists
+it is read first and gov.ie is not asked; a copy more than 30 days old is said once a month
+(screen/desk.py `_saved_permits`).
+
+Cloud Run (Phase 24, 3 Dec): there is no out/ folder there and gov.ie refuses Google's
+address too, so a copy is kept in the repo as config/ie_permits.xlsx (public data, in the
+image). Order: out/ (your newer copy on the PC), then config/, then gov.ie. A new year's
+file: replace config/ie_permits.xlsx in a small PR.
 """
 
 from __future__ import annotations
@@ -43,7 +52,8 @@ LINE = re.compile(r"^(?P<name>.*?[A-Za-z].*?)\s+(?P<count>\d[\d,]*)\s*$")
 LOCAL_NAME = "ie_permits"  # out/ie_permits.xlsx (or one of FILE_TYPES)
 DOWNLOAD_HINT = ("download the \"Permits issued to companies\" file from the gov.ie "
                  "employment permit statistics page in your browser and save it as "
-                 "out/ie_permits.xlsx (or .pdf)")
+                 "out/ie_permits.xlsx (or .pdf); on Cloud Run, replace "
+                 "config/ie_permits.xlsx in the repo")
 
 # url -> (final url, content type, body bytes)
 Getter = Callable[[str], tuple[str, str, bytes]]

@@ -9,6 +9,9 @@ CATEGORIES = ("ATS", "Application", "Interview", "Outreach", "Resume", "Other")
 COUNTRIES = ("Poland", "Netherlands", "Ireland", "All")
 
 
+TIP_FIELDS = ("tip", "text", "advice", "recommendation")
+
+
 @dataclass
 class Tip:
     tip: str
@@ -24,7 +27,9 @@ class Tip:
         """None when the item is not a usable tip (no tip text)."""
         if not isinstance(raw, dict):
             return None
-        text = " ".join(str(raw.get("tip") or "").split())
+        # AI-MIX-04 (8 Dec): Gemini with Google Search (no JSON mode) may name the field
+        # otherwise; an item without any of these is not a tip.
+        text = " ".join(str(next((raw.get(k) for k in TIP_FIELDS if raw.get(k)), "")).split())
         if not text:
             return None
         category = str(raw.get("category") or "Other").strip()

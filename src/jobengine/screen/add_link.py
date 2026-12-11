@@ -99,6 +99,29 @@ def greenhouse_api(url: str) -> str | None:
     return GREENHOUSE_JOB_API.format(token=match.group(1), job=match.group(2))
 
 
+GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
+GREENHOUSE_BOARD = re.compile(r"greenhouse\.io/([\w-]+)", re.I)
+HOST_NOISE = ("www", "careers", "career", "jobs", "job", "apply", "work", "join")
+
+
+def gh_jid_apis(url: str, careers_urls: list[tuple[str, str]]) -> list[str]:
+    """F26-07 (7 Dec, Full test 1 B-08): a company's own page for a Greenhouse job
+    (mongodb.com/careers/job/?gh_jid=8349259) names the job but not the Greenhouse board.
+    The API addresses to try, best first: the board of a Target Company (name, Careers URL)
+    named like the link's site, then the site's own name ("mongodb"). [] without gh_jid."""
+    match = GH_JID.search(url)
+    if not match:
+        return []
+    parts = [p for p in (urlsplit(url).hostname or "").lower().split(".")
+             if p not in HOST_NOISE]
+    label = parts[-2] if len(parts) >= 2 else (parts[0] if parts else "")
+    tokens = [board.group(1).lower() for name, careers in careers_urls
+              if label and re.sub(r"[^a-z0-9]", "", name.lower()).startswith(label)
+              for board in [GREENHOUSE_BOARD.search(careers or "")] if board]
+    tokens = list(dict.fromkeys([*tokens, label] if label else tokens))
+    return [GREENHOUSE_JOB_API.format(token=token, job=match.group(1)) for token in tokens]
+
+
 def closed_board_page(final_url: str) -> bool:
     """True when a job link ended on a Greenhouse board page with error=true: Greenhouse
     sends a closed job's link there (6-01, 11 Nov)."""
@@ -204,13 +227,19 @@ def company_from_host(url: str) -> str:
     name = labels[-1] if labels else ""
     if not name or name in HOST_WORDS or name.isdigit():
         return ""
+    if len(name) <= 2:  # P8 / F25-21 (4 Dec): careers.ey.com gave "Ey": a two-letter name is EY
+        return name.upper()
     return name[:1].upper() + name[1:]
 
 
 # Legal forms the page's company name may carry (PwC: "PwC Advisory spółka z ograniczoną
 # odpowiedzialnością sp.k."); the Company cell keeps the name people use.
+# P27 / F25-33 (5 Dec): also the Polish forms "prosta spółka akcyjna" (ASTRAL FOREST PROSTA
+# SPÓŁKA AKCYJNA), "spółka jawna", "spółka partnerska" and their short forms.
 LEGAL_FORMS = re.compile(
     r"[\s,]+(?:sp\.?\s*z\s*o\.?\s*o\.?|spółka z ograniczoną odpowiedzialnością|"
+    r"prosta spółka akcyjna|spółka komandytowo-akcyjna|spółka jawna|spółka partnerska|"
+    r"p\.\s*s\.\s*a\.?|s\.\s*k\.\s*a\.?|"
     r"spółka komandytowa|spółka akcyjna|sp\.?\s*k\.?|sp\.?\s*j\.?|s\.\s*a\.?|"
     r"b\.\s*v\.?|n\.\s*v\.?|ltd\.?|limited|gmbh|inc\.?|plc|llc|dac|uc)\s*$", re.I)
 
