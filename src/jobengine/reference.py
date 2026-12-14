@@ -126,7 +126,14 @@ TOOL_NAMES = {
     "gitops": "GitOps",  # F27-05 (Full test 2 D-08, F-03)
     "sre": "SRE", "jira": "Jira", "confluence": "Confluence", "git": "Git", "yaml": "YAML",
     "operators": "Operators",
+    # ATS-06 (14 Dec): "dns" in the ATS line; the tools of the Term Map rows.
+    "dns": "DNS", "flux": "Flux", "spinnaker": "Spinnaker", "db2": "DB2", "sybase": "Sybase",
+    "circleci": "CircleCI", "rancher": "Rancher", "terragrunt": "Terragrunt", "elk": "ELK",
+    "loki": "Loki", "kibana": "Kibana", "opentelemetry": "OpenTelemetry",
 }
+# Names above that are a way of working, not a product.
+PRACTICES = frozenset({"ci cd", "multi cloud", "multi-cloud", "multicloud", "gitops", "sre",
+                       "iam", "dns", "operators"})
 
 
 def tool_name(term: str, ref: Any = None) -> str:
@@ -457,6 +464,24 @@ class Reference:
                 key = canon(term)
                 if key and f" {key} " in flat and term.strip() not in out:
                     out.append(term.strip())
+        return out
+
+    def unticked_words(self, terms: Iterable[str]) -> list[str]:
+        """ATS-06 (14 Dec, Just Eat Takeaway): the job's words for your own work ("DNS", "root
+        cause analysis") whose Term Map row only waits for your "Use the job's word" tick. A
+        row with a product you do not have (Go, Datadog, Chef), or whose Notes say "never
+        claim", is not one: a tick would put that name in your resume."""
+        out: list[str] = []
+        for term in terms:
+            backing = self.lookup(term)
+            if backing is None or backing.kind != "term_map" or self.owns_word(term):
+                continue
+            row = next((r for r in self.term_map if r.row_id == backing.row_id), None)
+            if row is None or "never claim" in row.notes.casefold():
+                continue
+            keys = {canon_term(t) for t in row.jd_terms}
+            if not any(k in TOOL_NAMES and k not in PRACTICES for k in keys):
+                out.append(term)
         return out
 
     def category_backing(self, term: str) -> Backing | None:

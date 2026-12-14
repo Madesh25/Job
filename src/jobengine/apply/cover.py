@@ -159,12 +159,14 @@ ATS_MIN = 80
 
 
 def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
-             yours: list[str] | None = None) -> str | None:
+             yours: list[str] | None = None,
+             unticked: list[str] | None = None) -> str | None:
     """S8 (23 Nov): how many of the job's key skills (the tools it names, yours or not) the
     resume names, as screening software counts them; a warning below `minimum` percent.
     LOG-06 (24 Nov: the card said "Skill match 83% (15 of 18)", the preview "ATS 8 of 18,
     44%"): it says what it counts, and how many more of them are skills you have (`yours`),
-    which Add keywords puts in."""
+    which Add keywords puts in. `unticked` (ATS-06): the job's words for your own work that
+    wait for your tick in the Term Map; they are named apart, never as tools you lack."""
     terms = list(dict.fromkeys(t for t in job_terms if t))
     if not terms or not resume_text:
         return None
@@ -177,12 +179,22 @@ def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
         line = f"⚠️ {line}, below {minimum}%: screening software may filter it out"
         owned = {_key(t) for t in yours or []}
         lacking = [t for t in terms if t not in named and _key(t) not in owned]
+        waiting = {_key(t) for t in unticked or []}
+        own = [t for t in lacking if _key(t) in waiting]
+        lacking = [t for t in lacking if t not in own]
         if lacking and not more:  # ATS-01: why the target cannot be reached honestly
             from jobengine.reference import tool_names
 
             shown = ", ".join(dict.fromkeys(tool_names(lacking[:5])))
             line += (f"; the rest are tools you do not have ({shown}"
                      f"{' and more' if len(lacking) > 5 else ''}), never added")
+        if own:
+            from jobengine.reference import tool_names
+
+            words = list(dict.fromkeys(tool_names(own)))
+            line += (f"; {len(words)} {'is a word' if len(words) == 1 else 'are words'} for work "
+                     f"you do ({', '.join(words[:5])}{' and more' if len(words) > 5 else ''}): "
+                     'if true, tick "Use the job\'s word" in the Term Map, then Rebuild')
     if more:
         line += (f"; {len(more)} more are skills you have (the card's Skill match): Add "
                  "keywords puts them in")
