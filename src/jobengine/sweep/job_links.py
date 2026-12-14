@@ -1243,6 +1243,11 @@ def _sites(state: Any, today: date) -> dict[str, dict[str, str]]:
     return out
 
 
+# FETCH-03 (10 Dec, Withthegrid): a row skipped here had a Skip and no reason in Notion. The page's
+# note says why; the column's options are added by hand, never from code, so it is "Other".
+SKIPPED = {"Screen verdict": "Skip", "Skip reason": "Other"}
+
+
 def no_company_note(deps: Deps, page_id: str, values: dict[str, Any]) -> None:
     """A row whose alert showed no company ("Hybrid", "1", a job site's name): its company's
     site cannot be checked. Noted once; an Unscreened row is skipped (2 Nov: the same 7 rows
@@ -1251,7 +1256,7 @@ def no_company_note(deps: Deps, page_id: str, values: dict[str, Any]) -> None:
     text = (f"{NOTE} ({deps.today.isoformat()}): the alert showed no company (it showed "
             f"'{company}'), so the company's own site cannot be checked")
     if str(values.get("Screen verdict") or "Unscreened") == "Unscreened":
-        deps.repo.update(page_id, {"Screen verdict": "Skip"})
+        deps.repo.update(page_id, dict(SKIPPED))
         text += ": skipped (Screen verdict Skip). /add the job's company link to bring it back."
     else:
         text += "."
@@ -1626,7 +1631,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             # /pending. This row is skipped; the other one keeps the job.
             other_id, other_values = other
             with lock:
-                deps.repo.update(page_id, {"Screen verdict": "Skip"})
+                deps.repo.update(page_id, dict(SKIPPED))
                 deps.repo.append_body(page_id, [
                     f"{NOTE} ({deps.today.isoformat()}): the same job as the row "
                     f"\"{other_values.get('Company')}, {other_values.get('Role')}\" (its link "
@@ -1696,7 +1701,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                     f"{', '.join(days)}). It is only on {board}: likely a ghost job or one the "
                     "company does not publish itself")
             if unscreened:
-                deps.repo.update(page_id, {"Screen verdict": "Skip"})
+                deps.repo.update(page_id, dict(SKIPPED))
                 text += ", so it is skipped (Screen verdict Skip)."
             else:
                 text += "."
