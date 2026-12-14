@@ -66,6 +66,33 @@ COMMON_TECH = frozenset(t.strip() for t in """
 """.split("|")) - {""}
 
 
+# ATS-07 (14 Dec, Funda): "Interested? Let's go" counted as the language Go, a tool you do not
+# have (75% instead of 82%). The language is "Go" or "Golang"; a small "go" only in a list
+# ("python, go, java", "go/python").
+_GO_VERB = re.compile(
+    r"(?<![\w-])(?:"
+    r"go\s*/\s*no[\s-]+go"
+    r"|(?:let['\u2019]?s|ready to|good to|way to|on the|no)[\s-]+go"  # "LET'S GO", "No-Go"
+    r"|go[\s-]+(?:live|lives|ahead|beyond|above|further|deeper|no-go|to-market)"
+    r"|(?:(?<=^)|(?<=\n)|(?<=[.!?] ))go to"  # "Go to our careers page"
+    r")(?!\w)", re.I)
+_SMALL_GO = re.compile(r"(?<![\w-])go(?![\w])")
+_LIST_BEFORE = re.compile(r"[,/;(|\u2022]\s*$")
+_LIST_AFTER = re.compile(r"\s*[/|]")
+
+
+def job_text(text: str | None) -> str:
+    """The canonical text of a posting, without the everyday word "go"."""
+    text = _GO_VERB.sub(" ", text or "")
+
+    def small(match: re.Match[str]) -> str:
+        listed = _LIST_BEFORE.search(match.string[:match.start()]) or \
+            _LIST_AFTER.match(match.string[match.end():])
+        return match.group(0) if listed else " "
+
+    return canon(_SMALL_GO.sub(small, text))
+
+
 def _longest(terms: list[str]) -> list[str]:
     """Named terms without those inside a longer one: "spring boot" counts once, not also as
     "spring"."""
@@ -95,7 +122,7 @@ class Ranker:
 
     def match_text(self, text: str) -> tuple[list[str], list[str]]:
         """match() for any text, for example a saved job description."""
-        text = f" {canon(text)} "
+        text = f" {job_text(text)} "
         have = _longest([t for t in self.owned if f" {t} " in text])
         missing = _longest([t for t in self.not_owned if f" {t} " in text])
         return have, missing
@@ -104,7 +131,7 @@ class Ranker:
         """What the /pending card shows: the skill match, the tools you lack, and the job's
         words for skills you have under another name (Active Term Map rows)."""
         have, missing = self.match_text(text)
-        canon_text = f" {canon(text)} "
+        canon_text = f" {job_text(text)} "
         skills = self.ref.skill_terms()
         reword: dict[str, str] = {}
         for row in self.ref.term_map:
@@ -117,7 +144,7 @@ class Ranker:
         return Keywords(have=have, missing=missing, reword=sorted(reword.items()))
 
     def score(self, job: Job, today: date) -> int:
-        text = f" {canon(job.role)} {canon(job.description or '')} "
+        text = f" {job_text(job.role)} {job_text(job.description)} "
         points = 0
         named = [t for t in self.owned if f" {t} " in text][:MAX_TERMS]
         points += sum(4 if t in self.production else 3 for t in named)
