@@ -120,8 +120,10 @@ def _country_of(question: str) -> tuple[str, str | None]:
 def _same_names(question: str, country: str | None) -> list[str]:
     """The names a starter question saves together ("Expected salary", "Salary
     expectations", "Desired salary"), else the question alone."""
-    from jobengine.apply.starter import QUESTIONS
+    from jobengine.apply.starter import QUESTIONS, SALARY
 
+    if country and any(_key(n) == _key(question) for n in SALARY):  # /answer since SMALL-01
+        return list(SALARY)
     for q in QUESTIONS:
         if q.country == country and any(_key(n) == _key(question) for n in q.saves):
             return list(q.saves)
