@@ -280,7 +280,8 @@ def test_deploy_workflow_uses_wif_and_never_turns_dry_run_off():
     assert "--set-env-vars" not in text and "--update-env-vars" in text
     assert "workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}" in text
     assert "secrets." not in text  # nothing sensitive is needed by the workflow
-    assert flow["permissions"] == {"contents": "read", "id-token": "write"}
+    # DEPLOY-01: "actions: read" lists the CI runs, to find the newest commit that passed.
+    assert flow["permissions"] == {"contents": "read", "actions": "read", "id-token": "write"}
     # "on" is parsed as True by YAML 1.1.
     trigger = flow.get("on") or flow.get(True)
     assert trigger["workflow_run"]["workflows"] == ["CI"]
