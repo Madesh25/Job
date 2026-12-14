@@ -913,10 +913,21 @@ def plain_names(plan: Plan, master: MasterResume) -> None:
             if rest and canon(part) not in names and canon(first) in PROVIDERS \
                     and canon(first) in row:
                 part = rest  # "AWS EC2" in "Cloud (AWS)"
-            if canon(part) not in names:
+            own = names.get(canon(part)) or longer(part, home, row)
+            if own is None:
                 return [item]
-            found.append(names[canon(part)])
+            found.append(own)
         return found
+
+    def longer(part: str, home: Any, row: set[str]) -> str | None:
+        """RESUME-08 (14 Dec, Westinghouse): "GitLab CI" stood next to "GitLab CI/CD" and
+        "Kubernetes (kubeadm)" next to "kubeadm self-managed clusters": the start of one item
+        of the row is that item. A cloud's name alone ("Azure") is not."""
+        if _words(part) <= row | set(PROVIDERS):
+            return None
+        start = f"{canon(part)} "
+        hits = [own for own in home.items if f"{canon(own)} ".startswith(start)]
+        return hits[0] if len(hits) == 1 else None
 
     for row in plan.skills_main + plan.skills_also:
         items: list[str] = []

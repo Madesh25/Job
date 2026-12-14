@@ -65,13 +65,33 @@ def test_a_renamed_row_and_the_short_name_of_a_longer_item():
 
 
 def test_names_that_say_more_stay():
-    p = with_row("CI/CD", ["Jenkins", "Azure DevOps", "GitHub Actions / Tekton"])
+    p = with_row("CI/CD", ["Jenkins", "GitHub Actions / Tekton"])
     plain_names(p, M)
-    assert rows(p)["CI/CD"] == ["Jenkins", "Azure DevOps", "GitHub Actions / Tekton"]
+    assert rows(p)["CI/CD"] == ["Jenkins", "GitHub Actions / Tekton"]
     # GKE is not a skill of this row: the job's way to write it stays.
     p = with_row("Kubernetes", ["EKS", "Kubernetes (GKE)"])
     plain_names(p, M)
     assert rows(p)["Kubernetes"] == ["EKS", "Kubernetes (GKE)"]
+
+
+def test_the_start_of_one_of_your_skills_is_that_skill():
+    """RESUME-08 (14 Dec, Westinghouse): "GitLab CI" next to "GitLab CI/CD", "Kubernetes
+    (kubeadm)" next to "kubeadm self-managed clusters"."""
+    p = with_row("Kubernetes", ["EKS", "Kubernetes (kubeadm)", "Helm", "Docker"])
+    ci = next(r for r in p.skills_main if r.label == "CI/CD")
+    ci.items = ["Jenkins", "GitLab", "Azure DevOps"]
+    plain_names(p, M)
+    assert rows(p)["Kubernetes"] == ["EKS", "kubeadm clusters", "Helm", "Docker"]
+    assert rows(p)["CI/CD"] == ["Jenkins", "GitLab CI", "Azure DevOps Pipelines"]
+    restore_items(p, M)
+    said = [i for i in rows(p)["Kubernetes"] if "kubeadm" in i]
+    assert said == ["kubeadm clusters"]
+
+
+def test_a_cloud_or_the_rows_own_name_is_not_one_of_its_skills():
+    p = with_row("Azure", ["Azure", "VNet"])
+    plain_names(p, M)
+    assert rows(p)["Azure"] == ["Azure", "VNet"]  # not "Azure Monitor"
 
 
 def test_your_own_table_is_untouched():
