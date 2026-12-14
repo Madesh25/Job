@@ -76,13 +76,16 @@ _GO_VERB = re.compile(
     r"|go[\s-]+(?:live|lives|ahead|beyond|above|further|deeper|no-go|to-market)"
     r"|(?:(?<=^)|(?<=\n)|(?<=[.!?] ))go to"  # "Go to our careers page"
     r")(?!\w)", re.I)
-_SMALL_GO = re.compile(r"(?<![\w-])go(?![\w])")
+# ATS-08 (14 Dec, Nord Security): "New surroundings spark new thinking" counted as Apache Spark
+# (77% instead of 81%). Tools named like an everyday word: a small one only counts in a list.
+_SMALL_GO = re.compile(r"(?<![\w-])(?:go|spark|spring|react|rust|chef|puppet|bamboo|flask|rails)"
+                       r"(?![\w])")
 _LIST_BEFORE = re.compile(r"[,/;(|\u2022]\s*$")
 _LIST_AFTER = re.compile(r"\s*[/|]")
 
 
 def job_text(text: str | None) -> str:
-    """The canonical text of a posting, without the everyday word "go"."""
+    """The canonical text of a posting, without the everyday words "go", "spark", "react"."""
     text = _GO_VERB.sub(" ", text or "")
 
     def small(match: re.Match[str]) -> str:
