@@ -740,13 +740,16 @@ GREENHOUSE_JOB = re.compile(r"(?:[?&]gh_jid=|greenhouse\.io/[^/?#]+/jobs/)(\d+)"
 
 def link_posting_refs(url: str) -> list[str]:
     """The posting IDs a job link names ("adzuna:5914998945", "linkedin:4012345678",
-    "ats:8349259" for a Greenhouse job), as the sweep saves them in Posting IDs."""
+    "ats:8349259" for a Greenhouse job), as the sweep saves them in Posting IDs. A LinkedIn
+    job that came in an alert mail has "gmail:4012345678" there (JD-01, 14 Dec)."""
     from jobengine.screen.jd_capture import linkedin_posting_id
 
     refs = [f"adzuna:{m.group(1)}" for m in [ADZUNA_AD.search(url)] if m]
     refs += [f"ats:{m.group(1)}" for m in [GREENHOUSE_JOB.search(url)] if m]
     linkedin = linkedin_posting_id(url)
-    return [*refs, *([linkedin] if linkedin else [])]
+    if linkedin:
+        refs += [linkedin, f"gmail:{linkedin.partition(':')[2]}"]
+    return refs
 
 
 def _outside_note(scope: str, outside: int) -> str:
