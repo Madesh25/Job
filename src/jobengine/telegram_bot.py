@@ -26,7 +26,7 @@ import urllib.request
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -104,6 +104,7 @@ HELP_TEXT = (
     "/autopilot - fetch, screen, approve the best 10, resumes, contacts, drafts\n"
     "/autopilot when - its schedule (07:00 and 19:30) and the next run\n"
     "/timetable - when everything runs, your time and theirs\n"
+    "/runnow <step> - run a scheduled step now to test it (autopilot, report, nudge, ...)\n"
     "/next - your day in order: what is done and what to do now\n"
     "/pause 5d - holiday mode: jobs found and screened, none approved or mailed\n"
     "/resume - end holiday mode now\n"
@@ -713,7 +714,7 @@ def handle_update(
 # Commands that run for minutes or cost money. Telegram delivers a message again when the bot
 # stopped before confirming it (Ctrl+C in the middle of /fetch), so one sent before this bot
 # started is not run again by itself.
-STALE_COMMANDS = ("fetch", "screen", "update", "autopilot", "restart")
+STALE_COMMANDS = ("fetch", "screen", "update", "autopilot", "restart", "runnow")
 
 
 def _stale_command(update: dict[str, Any], started: float | None) -> str | None:
@@ -965,6 +966,10 @@ def _handle_one(client: TelegramClient, s: Settings, update: dict[str, Any],
         else:
             with Typing(client, chat):
                 run_autopilot(client, s, chat, desk, fetch)
+        return
+    if desk is not None and parse_command(text) == "runnow":  # AUTO-MON-02
+        with Typing(client, chat):
+            run_now(client, s, chat, desk, fetch, " ".join(text.split()[1:]))
         return
     scope = _screen_scope(text) if desk is not None else None
     if desk is not None and scope is not None:
@@ -1519,6 +1524,51 @@ def run_autopilot(
         run.note([r for r in replies if not getattr(r, "document", None)])
     progress.finish(ok=True)
     send_replies(client, s, chat_id, with_next_step("/autopilot", replies))
+
+
+def run_now(
+    client: TelegramClient, s: Settings, chat_id: str, desk: Desk, fetch: Fetcher | None,
+    args: str, clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """/runnow <step> (AUTO-MON-02): a scheduled step now, the way the schedule runs it, so
+    the autopilot can be tested (by you or Claude Code) whenever there is time. The long
+    steps (autopilot, check) get the progress message and stop with /end like /autopilot;
+    each run gets its Run Log row named /runnow <step>."""
+    from jobengine.screen import run_now as steps
+
+    word = steps.step_of(args)
+    if word is None:  # the menu
+        send_replies(client, s, chat_id, _guarded("/runnow", lambda: desk.run_now_command(
+            args)))
+        return
+    name = f"/runnow {word}"
+    long = word in ("autopilot", "check")
+    progress = (ProgressMessage(client, chat_id, s, clock=clock, name=name,
+                                first=f"{steps.STEPS[word][0]} started (run now)")
+                if long else None)
+    with _command_run(name, desk) as run:
+        try:
+            # The afternoon check takes the job lock itself (and says when another runs).
+            lock = CONTROL.job(name) if word == "autopilot" else nullcontext()
+            with lock:
+                replies = desk.run_now_command(word, autopilot_fetch(fetch),
+                                               progress.update if progress else None)
+        except Stopped:
+            run.fail("stopped by /end")
+            if progress is not None:
+                _stopped(client, s, chat_id, name, progress)
+            return
+        except Exception as exc:  # report the failure instead of stopping the bot
+            run.fail(exc)
+            log.exception("%s failed", name)
+            if progress is not None:
+                progress.finish(ok=False)
+            client.send_message(chat_id, telegram_text(f"{name} failed: {exc}", s))
+            return
+        run.note([r for r in replies if not getattr(r, "document", None)])
+    if progress is not None:
+        progress.finish(ok=True)
+    send_replies(client, s, chat_id, replies)
 
 
 def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,

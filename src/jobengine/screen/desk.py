@@ -3352,8 +3352,9 @@ class Desk:
         self.say(Reply("Running the daily check..."))
         return self.report_replies(track_runner.run_daily(self.track, self.tracking_now()))
 
-    def tracking_tick(self) -> list[Reply]:
-        """Every few minutes: the daily check by itself at 07:30 and 21:30 (track/timed.py)."""
+    def tracking_tick(self, force: bool = False) -> list[Reply]:
+        """Every few minutes: the daily check by itself at 07:30 and 21:30 (track/timed.py).
+        `force` (/runnow daily, AUTO-MON-02): now, and today's checks still come."""
         from jobengine.track import daily_report, timed
 
         if self.track is None:
@@ -3361,10 +3362,11 @@ class Desk:
         config = self.deps.config()
         now = self.tracking_now()
         local = daily_report.local(now, config)
-        at = timed.due(config, self.state, local)
+        at = local.time() if force else timed.due(config, self.state, local)
         if at is None:
             return []
-        timed.mark(self.state, local.date(), at)
+        if not force:
+            timed.mark(self.state, local.date(), at)
         return self.daily_check_replies(track_runner.run_daily(self.track, now), at)
 
     def daily_check_replies(self, report: DailyReport, at: Any) -> list[Reply]:
@@ -3683,15 +3685,17 @@ class Desk:
                                f"{daily_report.report_time(config):%H:%M}", nudge_at)
         return morning.block(today, bot, morning.you_lines(ready, len(pending), high, jd))
 
-    def health_report_tick(self) -> list[Reply]:
-        """Every few minutes (and POST /tasks/health): the morning check, once a day."""
+    def health_report_tick(self, force: bool = False) -> list[Reply]:
+        """Every few minutes (and POST /tasks/health): the morning check, once a day.
+        `force` (/runnow morning, AUTO-MON-02): now, and today's check still comes."""
         from jobengine.track import daily_report, health_report
 
         config = self.deps.config()
         now = self.tracking_now()
-        if not health_report.due(config, self.state, now):
-            return []
-        health_report.mark_sent(self.state, daily_report.local(now, config).date())
+        if not force:
+            if not health_report.due(config, self.state, now):
+                return []
+            health_report.mark_sent(self.state, daily_report.local(now, config).date())
         from jobengine.track import run_log
 
         # S10: what needs you here, every check that passed in the Run Log page.
@@ -3743,20 +3747,23 @@ class Desk:
         return [Reply(f"✅ AI allowed for the rest of {today:%B}. The cap counts again from the "
                       "1st.")]
 
-    def daily_report_tick(self) -> list[Reply]:
+    def daily_report_tick(self, force: bool = False) -> list[Reply]:
         """Every few minutes (and POST /tasks/report): the evening report, once a day, on
-        Telegram and by email."""
+        Telegram and by email. `force` (/runnow report, AUTO-MON-02): now, email too, and
+        the evening report still comes."""
         from jobengine.track import daily_report
 
         config = self.deps.config()
         now = self.tracking_now()
-        if not daily_report.due(config, self.state, now):
-            return []
-        daily_report.mark_sent(self.state, daily_report.local(now, config).date())
+        if not force:
+            if not daily_report.due(config, self.state, now):
+                return []
+            daily_report.mark_sent(self.state, daily_report.local(now, config).date())
         from jobengine.track import run_log
 
         full, short = self.daily_report_texts()
-        why = self.owner_mail(f"Job Engine daily report {now:%d %b}", full)  # the full one
+        subject = f"Job Engine daily report {now:%d %b}" + (" (run now)" if force else "")
+        why = self.owner_mail(subject, full)  # the full one
         text = run_log.brief(full, short)  # S10: short here, full in the Run Log page
         if why:
             text += f"\n(The email copy was not sent: {why})"
@@ -3903,17 +3910,21 @@ class Desk:
             buttons += [h[1] for h in hints]
         return [Reply(text[:MAX_TEXT], buttons, column=True)]
 
-    def apply_today_tick(self) -> list[Reply]:
+    def apply_today_tick(self, force: bool = False) -> list[Reply]:
         """08:30 India time (Config schedule.apply_today_time): the card, once a day, only
-        when a fresh ready job waits (S4)."""
+        when a fresh ready job waits (S4). `force` (/runnow apply, AUTO-MON-02): now, and
+        the 08:30 card still comes."""
         from jobengine.track import apply_today
 
         here = self._nudge_here()
-        if self.repo is None or not apply_today.due(self.deps.config(), self.state, here):
+        if self.repo is None:
+            return []
+        if not force and not apply_today.due(self.deps.config(), self.state, here):
             return []
         if self.on_holiday():
             return []
-        apply_today.mark_sent(self.state, here.date())
+        if not force:
+            apply_today.mark_sent(self.state, here.date())
         rows = self.repo.query_rows(select_filter("Status", apply_today.READY))
         return self.apply_today() if apply_today.pick(rows, here.date()) else []
 
@@ -3937,18 +3948,27 @@ class Desk:
 
         return nudge.active(self.state, self._nudge_here())
 
-    def nudge_tick(self) -> list[Reply]:
-        """From 22:00 India time: the first message, then a reminder every 30 minutes."""
+    def nudge_tick(self, force: bool = False) -> list[Reply]:
+        """From 22:00 India time: the first message, then a reminder every 30 minutes.
+        `force` (/runnow nudge, AUTO-MON-02): the message now, never counted, so tonight's
+        nudge and its 5 reminders still come."""
         from jobengine.track import nudge
 
         config = self.deps.config()
         here = self._nudge_here()
         ready = self._ready()
-        if not nudge.due(config, self.state, here, len(ready)) or self.on_holiday():
+        if force:
+            if not ready or self.on_holiday():
+                return []
+        elif not nudge.due(config, self.state, here, len(ready)) or self.on_holiday():
             return []
         evening = nudge.evening_of(here)
         value = nudge.get(self.state, evening)
         minutes = nudge.minutes_per_job(config)
+        if force:
+            return [Reply(nudge.first_text(len(ready), minutes, evening.weekday() >= 5,
+                                           nudge.streak(self.state, evening)),
+                          [*nudge.energy_buttons(), *nudge.later_buttons()], column=True)]
         if not value.get("sent"):
             text = nudge.first_text(len(ready), minutes, evening.weekday() >= 5,
                                     nudge.streak(self.state, evening))
@@ -4620,20 +4640,29 @@ class Desk:
         return autopilot.tick(self)
 
     def autopilot_scheduled(self, fetch: autopilot.Fetch | None,
-                            progress: Callable[[str], None] | None = None
-                            ) -> list[Reply] | None:
+                            progress: Callable[[str], None] | None = None,
+                            force: bool = False) -> list[Reply] | None:
         """The morning schedule: carries on with a waiting run, else starts today's run when
-        Config schedule.autopilot is true and it is due (screen/schedule.py)."""
-        return autopilot.scheduled(self, fetch, progress or (lambda text: None))
+        Config schedule.autopilot is true and it is due (screen/schedule.py). `force`
+        (/runnow autopilot): now, and today's runs still come."""
+        return autopilot.scheduled(self, fetch, progress or (lambda text: None), force)
 
     def check_scheduled(self, fetch: autopilot.Fetch | None,
-                        progress: Callable[[str], None] | None = None
-                        ) -> list[Reply] | None:
+                        progress: Callable[[str], None] | None = None,
+                        force: bool = False) -> list[Reply] | None:
         """The afternoon check (screen/check.py): /fetch and /screen at Config
-        schedule.check_times when Config schedule.check is true."""
+        schedule.check_times when Config schedule.check is true. `force` (/runnow check):
+        now, and the afternoon check still comes."""
         from jobengine.screen import check
 
-        return check.scheduled(self, fetch, progress or (lambda text: None))
+        return check.scheduled(self, fetch, progress or (lambda text: None), force)
+
+    def run_now_command(self, args: str, fetch: autopilot.Fetch | None = None,
+                        progress: Callable[[str], None] | None = None) -> list[Reply]:
+        """/runnow <step> (AUTO-MON-02): a scheduled step now, the way the schedule runs it."""
+        from jobengine.screen import run_now
+
+        return run_now.command(self, args, fetch, progress or (lambda text: None))
 
     def timetable_command(self) -> list[Reply]:
         """/timetable: when everything runs, in your time and theirs (5 Nov)."""

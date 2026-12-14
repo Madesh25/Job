@@ -177,13 +177,17 @@ def tick(desk: Desk) -> list[Reply] | None:
         return [Reply(f"Autopilot stopped: {exc}. Send /autopilot to try again.")]
 
 
-def scheduled(desk: Desk, fetch: Fetch | None, progress: Progress) -> list[Reply] | None:
+def scheduled(desk: Desk, fetch: Fetch | None, progress: Progress,
+              force: bool = False) -> list[Reply] | None:
     """The morning schedule (screen/schedule.py): carry on with a waiting run, else start
-    today's run when it is due. None when there is nothing to do or to say."""
+    today's run when it is due. None when there is nothing to do or to say. `force`
+    (/runnow autopilot, AUTO-MON-02): start it now, not marked, so today's runs still come."""
     if desk.repo is None:
         return None
     if desk.state.get(RUN_KEY):
         return tick(desk)
+    if force:
+        return run(desk, fetch, progress)
     at = autopilot_schedule.due(desk)
     if at is None:
         return None
