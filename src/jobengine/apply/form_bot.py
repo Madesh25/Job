@@ -285,6 +285,27 @@ def worked_here(label: str, company: str, kind: str) -> str | None:
 
 
 NEEDS_PERMIT = re.compile(r"\b(need|require)\w*\b.*\b(permit|sponsor\w*|visa)\b|^not yet\b")
+# APPLY-05: "I do not require sponsorship" says a permit or sponsorship is NOT needed.
+NO_NEED = re.compile(r"\b(not|don t|doesn t|no longer|never)\s+(need|require)\w*\b"
+                     r"|\b(need|require)\w*\s+no\b")
+
+
+def permit_wanted(label: str, value: str) -> bool:
+    """Your answer says you need a permit or sponsorship: No to "allowed to work without
+    sponsorship", Yes to "will you need sponsorship"."""
+    text = norm(label)
+    key = next((k for pattern, k, unless in RULES if pattern.search(text)
+                and not (unless is not None and unless.search(text))), None)
+    first = (norm(value).split(" ") or [""])[0]
+    return ((key == "authorized_without_sponsorship" and first == "no")
+            or (key == "sponsorship_needed" and first == "yes"))
+
+
+def permit_pick(texts: Sequence[str]) -> int | None:
+    """The one option that says a permit or sponsorship is still needed; none or more than
+    one: no choice (never a permit you do not have)."""
+    hits = [i for i, t in enumerate(texts) if NEEDS_PERMIT.search(t) and not NO_NEED.search(t)]
+    return hits[0] if len(hits) == 1 else None
 
 
 def permit_choice(label: str, options: Sequence[str], value: str) -> int | None:
@@ -292,15 +313,9 @@ def permit_choice(label: str, options: Sequence[str], value: str) -> int | None:
     a NL/EU citizen", "Not yet, I need a residence permit for highly skilled migrant"), not
     Yes or No. Your answer "No" (not allowed without sponsorship) is the one option that says
     a permit or sponsorship is still needed; none or more than one: no choice."""
-    text = norm(label)
-    key = next((k for pattern, k, unless in RULES if pattern.search(text)
-                and not (unless is not None and unless.search(text))), None)
-    first = (norm(value).split(" ") or [""])[0]
-    if not ((key == "authorized_without_sponsorship" and first == "no")
-            or (key == "sponsorship_needed" and first == "yes")):
+    if not permit_wanted(label, value):
         return None
-    hits = [i for i, option in enumerate(options) if NEEDS_PERMIT.search(norm(option))]
-    return hits[0] if len(hits) == 1 else None
+    return permit_pick([norm(option) for option in options])
 
 
 DECLINE = re.compile(r"\b(prefer not|decline|don t wish|do not wish|rather not|do not want|"
@@ -379,6 +394,10 @@ NOTICE_FIELD = re.compile(r"\b(data protection|privacy (notice|policy|statement)
 BACHELOR = re.compile(r"\b(bachelor\w*|b ?e|b ?tech|b ?sc|b ?s|b ?eng|b ?ca|undergraduate)\b")
 MASTER = re.compile(r"\b(master\w*|m ?e|m ?tech|m ?sc|m ?s|m ?eng|m ?ca|mba|postgraduate)\b")
 NOTICE_ANSWERS = ("Acknowledge", "I acknowledge", "I have read", "I agree", "Yes")
+# APPLY-05 (14 Dec, /dryrun BearingPoint on Greenhouse): the privacy question offered one
+# option, "Consent", and the note said 'no option matches "Acknowledge"'. Consent is yours to
+# give, as with a consent box; the note says so.
+CONSENT_NOTE = "a consent question: you choose it yourself"
 
 
 def alternatives(label: str, value: str) -> list[str]:
@@ -488,6 +507,9 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
                 index = choice(options, other)
                 if index is not None:
                     break
+            if index is None and source == "notice":  # APPLY-05: only "Consent" is offered
+                out.append(Answer(f, note=CONSENT_NOTE))
+                continue
             if index is None:
                 out.append(Answer(f, value=value, source=source,
                                   note=f"no option matches \"{value}\""))
@@ -748,7 +770,7 @@ READ_JS = r"""
 # role="option" of this dropdown's own list; never a button, never a key, never Submit.
 # Greenhouse opens its list on key-up only, so a key-up event is sent to the text box.
 CHOOSE_JS = r"""
-async ({ref, value}) => {
+async ({ref, value, permit}) => {
   const el = document.querySelector('[data-je-field="' + ref + '"]');
   if (!el) { return null; }
   const norm = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
@@ -792,6 +814,11 @@ async ({ref, value}) => {
       i = texts.findIndex(t => words.every(w => t.split(' ').includes(w)));
     }
     if (i < 0 && CAREERS.test(want)) { i = careersPick(texts); }
+    if (i < 0 && permit) {  // APPLY-05: the one sentence that needs a permit (permit_pick)
+      const hits = texts.map((t, k) => NEEDS_PERMIT.test(t) && !NO_NEED.test(t) ? k : -1)
+        .filter(k => k >= 0);
+      if (hits.length === 1) { i = hits[0]; }
+    }
     for (const re of [DECLINE, /\brelocat/, /\bnever\b/]) {
       if (i < 0 && re.test(want)) {
         const hits = texts.map((t, k) => re.test(t) && !NOT_ABLE.test(t) ? k : -1)
@@ -817,6 +844,9 @@ async ({ref, value}) => {
   const DECLINE = new RegExp('\\b(prefer not|decline|don t wish|do not wish|rather not|' +
     'do not want|don t want|not to (say|answer|disclose)|wish not)\\b');
   const NOT_ABLE = /\b(unable|not able|cannot|can t)\b/;
+  const NEEDS_PERMIT = /\b(need|require)\w*\b.*\b(permit|sponsor\w*|visa)\b|^not yet\b/;
+  const NO_NEED = new RegExp('\\b(not|don t|doesn t|no longer|never)\\s+(need|require)\\w*\\b' +
+    '|\\b(need|require)\\w*\\s+no\\b');
   el.focus();
   /* 17 Nov, InterSystems: the list shows only options with the typed text, and "Prefer not
      to say" is "Decline To Self Identify" there: then the whole list is looked at. */
@@ -1153,13 +1183,20 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
             elif f.kind == "combobox":
                 if a.source == "form":
                     continue  # it shows an answer already: left as it is
-                chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": a.value or ""})
+                # APPLY-05: a permit question with sentences for options gets the one that
+                # says a permit or sponsorship is needed, as in a plain list.
+                permit = a.source == "profile" and permit_wanted(f.label, a.value or "")
+                chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": a.value or "",
+                                                    "permit": permit})
                 for other in alternatives(f.label, a.value or "") if not chosen else []:
-                    chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": other})
+                    chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": other,
+                                                        "permit": False})
                     if chosen:  # APPLY-02: "Bachelor's Degree", "Other", "Acknowledge"
                         break
                 if chosen:
                     a.value = str(chosen)
+                elif a.source == "notice":
+                    a.value, a.note = None, CONSENT_NOTE
                 else:  # 16 Nov: typed text alone is lost; it is not an answer
                     a.note = f'no option matches "{a.value}"'
             else:
