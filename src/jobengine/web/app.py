@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from jobengine import telegram_bot as tb
 from jobengine.bot_state import BotState, FakeBotState
@@ -268,17 +268,20 @@ def keep_awake(worker: Worker, ping: Callable[[], Any], stop: threading.Event,
                 log.info("keep-awake request failed: %s", exc)
 
 
+AWAKE_PATH = "/awake"  # a small web page: http.get_page reads web pages only
+
+
 def self_ping(s: Settings) -> Callable[[], Any] | None:
-    """A GET of the service's own /health (SERVICE_URL), or None without one."""
+    """A GET of the service's own /awake page (SERVICE_URL), or None without one. It goes
+    through http.get_page like every request of the bot (its safety checks)."""
     if not s.service_url:
         return None
-    url = s.service_url.rstrip("/") + "/health"
+    url = s.service_url.rstrip("/") + AWAKE_PATH
 
     def ping() -> None:
-        import urllib.request
+        from jobengine import http
 
-        with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310 (our own URL)
-            resp.read()
+        http.get_page(url, s, timeout=10)
 
     return ping
 
@@ -333,6 +336,10 @@ def create_app(
     @app.get("/healthz")
     def healthz() -> PlainTextResponse:
         return PlainTextResponse("ok")
+
+    @app.get(AWAKE_PATH)
+    def awake() -> HTMLResponse:  # FETCH-05: the keep-awake request while a job runs
+        return HTMLResponse("<!doctype html><title>ok</title><p>ok</p>")
 
     @app.post("/telegram/webhook")
     async def webhook(request: Request) -> JSONResponse:

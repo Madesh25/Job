@@ -77,27 +77,22 @@ def test_a_failed_ping_never_stops_the_keep_awake():
     worker.stop()
 
 
-def test_the_ping_is_the_services_own_health_page(monkeypatch):
-    import urllib.request
+def test_the_ping_is_the_services_own_awake_page(monkeypatch):
+    from jobengine import http
 
     asked = []
-
-    class Answer:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_):
-            return False
-
-        def read(self):
-            return b"ok"
-
-    monkeypatch.setattr(urllib.request, "urlopen",
-                        lambda url, timeout: asked.append((url, timeout)) or Answer())
+    monkeypatch.setattr(http, "get_page",
+                        lambda url, s, timeout: asked.append((url, timeout)) or (url, "ok"))
     web.self_ping(settings())()
-    assert asked == [(URL + "/health", 10)]
+    assert asked == [(URL + "/awake", 10)]  # through http.get_page: its safety checks
     without = load_settings("local", {"TELEGRAM_CHAT_ID": CHAT})
     assert web.self_ping(without) is None  # a local run: no keep-awake
+
+
+def test_the_awake_page_is_a_small_web_page():
+    app, _ = app_with(None, Worker())
+    r = TestClient(app).get("/awake")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
 
 
 def app_with(desk, worker):
