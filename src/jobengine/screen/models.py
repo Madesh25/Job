@@ -297,11 +297,23 @@ def _skill_piece(piece: str) -> str:
     return piece.strip(" .;:-")
 
 
+# SCREEN-07 (14 Dec, Nasdaq): "Bachelor's degree in computer science, Engineering, or equivalent
+# practical experience" was saved as a gap although you have an engineering degree. A degree
+# is not a skill gap ("Scrum Master" is no degree).
+EDUCATION = re.compile(r"\b(?:bachelor'?s?|master'?s\b|masters?\s+degree|b\.?\s?sc\b|m\.?\s?sc\b"
+                       r"|ph\.?\s?d\b|degree|diploma|university|graduate\s+in)", re.I)
+
+
+def is_education(text: str | None) -> bool:
+    return bool(EDUCATION.search(str(text or "")))
+
+
 def _not_a_skill(piece: str) -> bool:
     """A filler ("similar"), a duty ("responsible for monitoring"), a line every job asks for
-    ("command line", F26-10) or a field in plain words ("cloud compliance/auditing/monitoring
-    tools")."""
-    if piece.casefold() in _FILLERS or _DUTY.match(piece) or _GENERIC.match(piece):
+    ("command line", F26-10), a degree (SCREEN-07) or a field in plain words ("cloud
+    compliance/auditing/monitoring tools")."""
+    if piece.casefold() in _FILLERS or _DUTY.match(piece) or _GENERIC.match(piece) \
+            or is_education(piece):
         return True
     words = piece.split()
     return (len(words) > 1 and not re.search(r"[A-Z0-9]", piece)
