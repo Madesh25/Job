@@ -100,6 +100,14 @@ Not applying -> "Why?" [the job is closed or expired] [not a fit after all] [ano
   `Kubernetes (AKS)` backs Kubernetes and AKS, `GCP Compute Engine / Cloud Storage` backs
   GCP Compute Engine, Compute Engine and Cloud Storage, `AWS EC2` backs EC2. A provider is
   never dropped down to a generic word (`GCP Monitoring` does not back "Monitoring").
+- **Words in the experience bullets (RESUME-11, 15 Dec).** Having a skill is not enough: a
+  word goes into a bullet only when the bullet already names it, when it is the kind of
+  something the bullet names ("observability" for Prometheus and Grafana, "infrastructure as
+  code" for Terraform), when you listed it for that bullet in Config `resume.bullet_tools`
+  (`XERAGO 1: Docker; PDSVISION 4: Python`, counted as in the preview), or when you ask for it
+  in a correction that names a bullet ("add Python to PDSVISION bullet 4"). A word you asked
+  for stays in that bullet in later versions of the same resume. Anything else the AI adds is
+  left out. A resume you approve keeps the words its preview showed you.
 - Approving an older revision answers "A newer revision exists" and shows the latest.
 - A correction the rules do not allow ("add Istio") is answered with the reason, nothing is
   built.

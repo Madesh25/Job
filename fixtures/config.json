@@ -121,6 +121,11 @@
     "Type": "Setting"
   },
   {
+    "Key": "resume.bullet_tools",
+    "Value": "EXAMPLE CORP 1: Kubernetes, AWS; EXAMPLE CORP 4: Kubernetes, GitLab CI; SAMPLE SYSTEMS 2: EKS",
+    "Type": "Setting"
+  },
+  {
     "Key": "resume.max_revisions",
     "Value": "5",
     "Type": "Setting"

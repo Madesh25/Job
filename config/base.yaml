@@ -295,6 +295,10 @@ resume:
   # One string: in a YAML list the word "on" would be read as true.
   connector_words: "and with using for on in the a an via to of across including through into by
     its their"
+  # RESUME-11: tools you really used in the work of one experience bullet, although its text
+  # does not name them; only these may be added there. Counted as in the preview, for example
+  # "XERAGO 1: Docker; PDSVISION 4: Python". Notion Config resume.bullet_tools wins when set.
+  bullet_tools: ""
   out_dir: out
   # Per job (resume/header.py): the headline's first part becomes the job's title when it is
   # one of these (your approved titles), and the relocation line names the job's place.
