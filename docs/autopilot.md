@@ -89,6 +89,31 @@ see whether it is on and when it runs next.
   a day for both runs together (60% in the morning run, the rest in the evening run), and the mail mode (`/mailmode`) decides between drafts and
   sending. The summary starts with "Scheduled autopilot (07:00 Asia/Kolkata)".
 
+## Run a scheduled step now: /runnow (AUTO-MON-02, 14 Dec)
+
+To test the autopilot (or look at it whenever you want) without waiting for its time,
+`/runnow <step>` runs a scheduled step now with the same code as the schedule. `/runnow`
+alone lists the steps with their times:
+
+| Step | Scheduled | What it runs |
+|---|---|---|
+| `/runnow morning` | 06:30 | the morning check |
+| `/runnow autopilot` | 07:00 and 19:30 | fetch, screen, approve, resumes, contacts, drafts |
+| `/runnow apply` | 08:30 card, queue every 15 minutes | the Apply today card and the auto-apply queue |
+| `/runnow check` | 15:00 | the afternoon check (/fetch and /screen) |
+| `/runnow daily` | 07:30 and 21:30 | the daily check (replies, Applied, follow-ups) |
+| `/runnow report` | 21:45 | the daily report, Telegram and email |
+| `/runnow nudge` | 22:00 | the apply nudge |
+
+- Only the time check is skipped: it runs even when its Config switch is off.
+- It is **not** counted as today's run: the scheduled one still comes at its time (the
+  report's email subject ends with "(run now)"; the nudge is not counted in tonight's 5).
+- Every other rule stays: `/pause`, the day's approval limit, `apply.submit` (a dry run stays
+  a dry run), the blocked sites.
+- Each run gets a Run Log row with Step `/runnow <step>`; `/end` stops `/runnow autopilot`
+  and `/runnow check` like `/autopilot`.
+- Claude Code uses it on DEV to check the autopilot (Notion To-do AUTO-MON-01).
+
 ## Morning check before the run (Autopilot C)
 
 At 06:30 India time (Notion Config `schedule.health_time`; `schedule.health` = `false` turns it

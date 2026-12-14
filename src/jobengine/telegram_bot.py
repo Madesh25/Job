@@ -26,7 +26,7 @@ import urllib.request
 import uuid
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -70,7 +70,7 @@ HELP_TEXT = (
     "/pending - pick a country, then today's jobs (/pending week, all, /pending poland)\n"
     "/applytoday - the 3 to 5 best fresh jobs to apply to now\n"
     "/applypack <url or id> - ready answers for a job's form (visa, notice, salary)\n"
-    "/autofill - the bookmark that fills forms from the Apply pack code\n"
+    "/autofill - the bookmark that fills forms from the Apply pack\n"
     "/answer <question> = <answer> - save a form answer for every form\n"
     "/answers - saved answers (/answer delete N); /answers start: the common ones\n"
     "/dryrun <url or id> - fill the job's form in a browser, never submit\n"
@@ -85,8 +85,8 @@ HELP_TEXT = (
     "/credits - contact credits left, asked from each provider\n"
     "/outreach - this week's budget: which approved jobs get contacts and cold mails\n"
     "/mailmode - draft (write Gmail drafts only) or send (check each mail, then send)\n"
-    "/mailqueue - mails waiting for the recipient's morning (Mon to Fri, 8 to 11)\n"
-    "/agencies - recruitment agencies by country; /agencies <name> gives the intro mail\n"
+    "/mailqueue - mails waiting for the recipient's morning\n"
+    "/agencies - recruitment agencies by country; /agencies <name>: the intro mail\n"
     "\n🔴 Replies and interviews\n"
     "/today - run the daily check now (sent mails, replies, bounces, follow-ups)\n"
     "/followups - follow-up drafts waiting to be sent, and follow-ups due soon\n"
@@ -102,8 +102,9 @@ HELP_TEXT = (
     "/rules - V16 rules, thresholds, adopted tips and the /fetch gate\n"
     "/audit - the weekly self-audit now (it also comes every Sunday)\n"
     "/autopilot - fetch, screen, approve the best 10, resumes, contacts, drafts\n"
-    "/autopilot when - its schedule (07:00 and 19:30) and the next run\n"
+    "/autopilot when - its schedule and the next run\n"
     "/timetable - when everything runs, your time and theirs\n"
+    "/runnow - run a scheduled step now, to test it\n"
     "/next - your day in order: what is done and what to do now\n"
     "/pause 5d - holiday mode: jobs found and screened, none approved or mailed\n"
     "/resume - end holiday mode now\n"
@@ -713,7 +714,7 @@ def handle_update(
 # Commands that run for minutes or cost money. Telegram delivers a message again when the bot
 # stopped before confirming it (Ctrl+C in the middle of /fetch), so one sent before this bot
 # started is not run again by itself.
-STALE_COMMANDS = ("fetch", "screen", "update", "autopilot", "restart")
+STALE_COMMANDS = ("fetch", "screen", "update", "autopilot", "restart", "runnow")
 
 
 def _stale_command(update: dict[str, Any], started: float | None) -> str | None:
@@ -965,6 +966,10 @@ def _handle_one(client: TelegramClient, s: Settings, update: dict[str, Any],
         else:
             with Typing(client, chat):
                 run_autopilot(client, s, chat, desk, fetch)
+        return
+    if desk is not None and parse_command(text) == "runnow":  # AUTO-MON-02
+        with Typing(client, chat):
+            run_now(client, s, chat, desk, fetch, " ".join(text.split()[1:]))
         return
     scope = _screen_scope(text) if desk is not None else None
     if desk is not None and scope is not None:
@@ -1519,6 +1524,51 @@ def run_autopilot(
         run.note([r for r in replies if not getattr(r, "document", None)])
     progress.finish(ok=True)
     send_replies(client, s, chat_id, with_next_step("/autopilot", replies))
+
+
+def run_now(
+    client: TelegramClient, s: Settings, chat_id: str, desk: Desk, fetch: Fetcher | None,
+    args: str, clock: Callable[[], float] = time.monotonic,
+) -> None:
+    """/runnow <step> (AUTO-MON-02): a scheduled step now, the way the schedule runs it, so
+    the autopilot can be tested (by you or Claude Code) whenever there is time. The long
+    steps (autopilot, check) get the progress message and stop with /end like /autopilot;
+    each run gets its Run Log row named /runnow <step>."""
+    from jobengine.screen import run_now as steps
+
+    word = steps.step_of(args)
+    if word is None:  # the menu
+        send_replies(client, s, chat_id, _guarded("/runnow", lambda: desk.run_now_command(
+            args)))
+        return
+    name = f"/runnow {word}"
+    long = word in ("autopilot", "check")
+    progress = (ProgressMessage(client, chat_id, s, clock=clock, name=name,
+                                first=f"{steps.STEPS[word][0]} started (run now)")
+                if long else None)
+    with _command_run(name, desk) as run:
+        try:
+            # The afternoon check takes the job lock itself (and says when another runs).
+            lock = CONTROL.job(name) if word == "autopilot" else nullcontext()
+            with lock:
+                replies = desk.run_now_command(word, autopilot_fetch(fetch),
+                                               progress.update if progress else None)
+        except Stopped:
+            run.fail("stopped by /end")
+            if progress is not None:
+                _stopped(client, s, chat_id, name, progress)
+            return
+        except Exception as exc:  # report the failure instead of stopping the bot
+            run.fail(exc)
+            log.exception("%s failed", name)
+            if progress is not None:
+                progress.finish(ok=False)
+            client.send_message(chat_id, telegram_text(f"{name} failed: {exc}", s))
+            return
+        run.note([r for r in replies if not getattr(r, "document", None)])
+    if progress is not None:
+        progress.finish(ok=True)
+    send_replies(client, s, chat_id, replies)
 
 
 def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,
