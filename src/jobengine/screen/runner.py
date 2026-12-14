@@ -204,7 +204,8 @@ def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str,
         parts.append(text)
     # Blocks end at a line end since 2 Nov (textblocks.py); older pages were cut every 2000
     # characters, where a line break in the middle of a word does no harm to screening.
-    body = "\n".join(parts).strip()
+    # JD-03: descriptions saved with their list items stuck together are read apart.
+    body = textblocks.unglue("\n".join(parts).strip())
     if not body:
         return "", "none"
     if SNIPPET_MARK in blocks[start] or len(body) < full_min:

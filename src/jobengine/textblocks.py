@@ -60,6 +60,50 @@ _SHORT_WORDS = frozenset({
     "will", "with", "would"})
 
 
+# JD-03 (14 Dec, Reperio): the site gives search engines its advert without any space between
+# the list items ("Apache AirflowBackground in a startup", "PulumiDesigning CI/CD pipelines"),
+# so Airflow, a skill of yours, was not found. Names that have a capital inside.
+_INNER_CAPITAL = re.compile(
+    r"(?:Git(?:Hub|Lab|Ops)|(?:Dev|DevSec|Fin|Sys|Cloud|Data|Sec|Net|No)Ops|DevSec|(?:Java|Type)"
+    r"Script|PowerShell|Cloud(?:Formation|Watch|Front|Flare|Trail|Run)|Open(?:Shift|Stack|Search"
+    r"|Telemetry|Tofu|Vpn|Source)|LinkedIn|PagerDuty|SonarQube|HashiCorp|CrowdStrike|ServiceNow"
+    r"|SaltStack|SharePoint|DataDog|BigQuery|TeamCity|YouTube|PyTorch|TensorFlow|SageMaker"
+    r"|Code(?:Pipeline|Build|Deploy|Commit)|EventBridge|WordPress|ElasticSearch|AppDynamics"
+    r"|McKesson|SQLAlchemy|ASP\.Net|Node\.Js|VirtualBox|JetBrains|SuccessFactors|OneDrive|StepStone|BlackRock"
+    r"|Net(?:App|Suite|Scaler)|SolarWinds|BitBucket|DataBricks|KeyCloak|CloudBees|SpringBoot"
+    r"|Web(?:Sphere|Logic|Socket)|MuleSoft|RedHat|LangChain|VictoriaMetrics|LaunchDarkly"
+    r"|NewRelic|HubSpot|GoLang|iPhone)")
+_JOINT = re.compile(r"(?<=[a-z0-9).!?:%])(?=[A-Z][a-z])|(?<=[a-z])(?=A$)"
+                    r"|(?<=[A-Z]{2})(?=[A-Z][a-z]{3})")
+# A product name starts with a capital (NetApp), so only a small word before the joint
+# ("doingBuilding") says that the text is glued; this many of them do.
+_PLAIN_JOINT = re.compile(r"(?<![A-Za-z])[a-z]{3,}(?=[A-Z][a-z])")
+_GLUED = 3
+
+
+def unglue(text: str) -> str:
+    """A description whose lines were stuck together, with its line breaks back. A text that is
+    fine stays as it is; so do names with a capital inside (GitHub) and any other such word the
+    text uses more than once (a company name)."""
+    words = [m for m in re.finditer(r"\S+", text) if "://" not in m.group(0)]
+    if sum(len(_PLAIN_JOINT.findall(m.group(0))) for m in words) < _GLUED:
+        return text
+    cuts: list[int] = []
+    for word in words:
+        names = [m.span() for m in _INNER_CAPITAL.finditer(word.group(0))]
+        for joint in _JOINT.finditer(word.group(0)):
+            at = joint.start()
+            if any(a < at < b for a, b in names):
+                continue
+            before = re.search(r"[A-Z][a-z]+$", word.group(0)[:at])
+            after = re.match(r"[A-Z][a-z]+", word.group(0)[at:])
+            if before and after and text.count(before.group(0) + after.group(0)) > 1:
+                continue
+            cuts.append(word.start() + at)
+    parts = [text[a:b] for a, b in zip([0, *cuts], [*cuts, len(text)], strict=True)]
+    return "\n".join(part.strip() for part in parts)
+
+
 def tidy(text: str | None) -> str:
     """Plain lines without HTML; one line per paragraph or list item ("• ")."""
     value = (text or "").strip()
@@ -75,6 +119,7 @@ def tidy(text: str | None) -> str:
     out = _bullets(out)
     if _cut_signs(out) >= _CUT_SIGNS:
         out = mend(out)
+    out = unglue("\n".join(out)).split("\n")
     if len(out) == 1 and len(out[0]) > LONG_LINE:
         out = [part.strip() for part in _HEADINGS.split(out[0]) if part.strip()]
     return "\n".join(out)
