@@ -82,6 +82,13 @@ _SMALL_GO = re.compile(r"(?<![\w-])(?:go|spark|spring|react|rust|chef|puppet|bam
                        r"(?![\w])")
 _LIST_BEFORE = re.compile(r"[,/;(|\u2022]\s*$")
 _LIST_AFTER = re.compile(r"\s*[/|]")
+# ATS-08 review: a small tool name in a sentence still counts when the words around it make it
+# one ("java and spring boot", "ruby on rails", "react and typescript", "puppet or chef",
+# "experience with react"). Not for "go": "go and see" stays a verb (ATS-07).
+_TOOL_TAIL = re.compile(r"\s+(?:boot|cloud|framework|mvc|batch|security|data|streaming|sql|native"
+                        r"|js)(?!\w)", re.I)
+_TOOL_BEFORE = re.compile(r"(?<!\w)(?:and|or|with|using|ruby on)\s+$", re.I)
+_TOOL_AFTER = re.compile(r"\s+(?:and|or)\s+\w", re.I)
 
 
 def job_text(text: str | None) -> str:
@@ -89,8 +96,11 @@ def job_text(text: str | None) -> str:
     text = _GO_VERB.sub(" ", text or "")
 
     def small(match: re.Match[str]) -> str:
-        listed = _LIST_BEFORE.search(match.string[:match.start()]) or \
-            _LIST_AFTER.match(match.string[match.end():])
+        before, after = match.string[:match.start()], match.string[match.end():]
+        listed = _LIST_BEFORE.search(before) or _LIST_AFTER.match(after)
+        if not listed and match.group(0) != "go":
+            listed = _TOOL_TAIL.match(after) or _TOOL_BEFORE.search(before) or \
+                _TOOL_AFTER.match(after)
         return match.group(0) if listed else " "
 
     return canon(_SMALL_GO.sub(small, text))
