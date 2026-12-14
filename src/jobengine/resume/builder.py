@@ -679,6 +679,7 @@ def build_resume(
     errors: list[str] = []
     plan: Plan | None = None
     restored: dict[str, list[str]] = {}
+    singles: dict[str, list[str]] = {}
     resume_tips = tips_mod.pick(deps.tips(), tips_mod.RESUME, values.get("Country"))
     for attempt in range(retries + 1):
         key = f"{job_id}-r{revision}" + (f"-a{attempt}" if attempt else "")
@@ -699,6 +700,8 @@ def build_resume(
             force_skills(plan, ctx.master, ctx.reference, correction or "", force_terms)
         rehome(plan, ctx.master, ctx.reference)
         tidy_rows(plan, ctx.master)
+        singles = restore_items(plan, ctx.master, correction if force_terms is None else None,
+                                previous if correction or force_terms is not None else None)
         if plan.correction_refused and not correction:
             # Nothing was asked: on a retry the model sometimes explains its own earlier
             # attempt here. That is not a refusal; the rule check below decides.
@@ -733,7 +736,8 @@ def build_resume(
 
     try:
         fitted = fit(ctx.master, plan, ctx.sections, deps.measure, ctx.fill_min, ctx.fill_max,
-                     restored=restored, needed=rows_naming(plan, keywords or []))
+                     restored=merged_rows(restored, singles),
+                     needed=rows_naming(plan, keywords or []) - set(singles))
         plan = fitted.plan
         errors = _gate(deps, ctx, plan)
         if errors:
@@ -894,6 +898,42 @@ def restore_rows(plan: Plan, master: MasterResume, correction: str | None = None
             row.items = list(back)
             target.insert(min(index, len(target)), row)
             out[row.label] = back
+    return out
+
+
+# RESUME-04 (14 Dec, resume test): the AI also leaves out single skills of a row it keeps: EY
+# lost kubeadm, Windows Server, Oracle and MS SQL, IMC Trading Azure DevOps Pipelines, although
+# Just Eat Takeaway's page held every skill.
+def restore_items(plan: Plan, master: MasterResume, correction: str | None = None,
+                  previous: Plan | None = None) -> dict[str, list[str]]:
+    """Put back, at the end of its row, each Golden Master skill the plan left out of a row it
+    has. A skill the table still shows ("IAM" in "AWS IAM") is not said again, a row or skill
+    your correction names stays as the plan has it, and with `previous` (a version you change)
+    a skill that version did not show either stays out. Returns row label -> the skills put
+    back; fit() takes them out first when the page has no room."""
+    asked = _words(correction or "")
+    rows = plan.skills_main + plan.skills_also
+    originals = master.skills_main + master.skills_also
+    out: dict[str, list[str]] = {}
+    for original in originals:
+        row = next((r for r in rows if r.label.casefold() == original.label.casefold()), None) \
+            or next((r for r in rows if gate.identify_row(r, originals) is original), None)
+        if row is None or asked & _words(original.label):
+            continue
+        lost = [i for i in original.items if not already_shown(plan, i)
+                and (previous is None or already_shown(previous, i))]
+        if not lost or any(_words(i) and _words(i) <= asked for i in original.items):
+            continue
+        row.items += lost
+        out[row.label] = [*out.get(row.label, []), *lost]
+    return out
+
+
+def merged_rows(restored: dict[str, list[str]], singles: dict[str, list[str]],
+                ) -> dict[str, list[str]]:
+    """What fit() may take out again, the single skills last: it starts from the end."""
+    out = {label: list(items) for label, items in restored.items() if label not in singles}
+    out.update({label: [*restored.get(label, []), *items] for label, items in singles.items()})
     return out
 
 

@@ -65,7 +65,8 @@ def test_build_writes_resume_log_row_and_updates_job(deps):
     assert row["Evidence used"] == ["ev-eks-migration", "ev-pipelines"]
     body = deps.resume_log.read_body(out.log_id)
     assert body[0] == "Plan" and json.loads(body[1])["skills_main"][0]["label"] == "Kubernetes"
-    assert "Changes" in body and "skills: -MS SQL" in body
+    assert "Changes" in body and "skills: +GitHub Actions" in body
+    assert "skills: -MS SQL" not in body  # RESUME-04: the page has room, so it came back
     assert body[-2:] == ["Gaps reported", "Istio"]
     job = deps.jobs.rows[JOB]
     assert job["Status"] == "Resume built" and job["Resume"] == [out.log_id]
@@ -78,7 +79,6 @@ def test_caption(deps):
         "One page, 91.0% full (the target is 88 to 96%)",
         "",
         "Skills",
-        "- Removed: MS SQL",
         "- Added: GitHub Actions",
         "- Renamed: CI/CD -> CI/CD Pipelines",
         "- Moved: GitOps & Registry row to main table; Cloud (GCP) row to Also worked with",
