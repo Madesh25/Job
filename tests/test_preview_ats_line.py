@@ -32,7 +32,8 @@ def test_a_long_list_of_changes_gives_way_to_the_ats_line():
     text = with_lines(caption(7), [ATS, MATCH])
     assert len(text) <= CAPTION_MAX - len("[LOCAL] ")
     assert ATS in text and MATCH in text
-    assert text.count(CUT_NOTE) == 1 and "bullet 0" in text and "bullet 6" not in text
+    # RESUME-07: one note per part that was cut (the skills first, then the experience)
+    assert text.count(CUT_NOTE) == 2 and "bullet 0" in text and "bullet 6" not in text
     assert text.endswith("\n".join(TAIL))  # the Ref line is how your reply finds the resume
 
 

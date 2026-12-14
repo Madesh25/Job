@@ -398,17 +398,43 @@ def caption(
         return "\n".join([*head, "", "Skills", *skills, "", f"Experience: {words}", *detail,
                           *more, "", *tail])
 
-    out = text(bullets, False)
-    while len(out) > CAPTION_MAX and bullets:
-        bullets = bullets[:-1]
-        out = text(bullets, True)
-    if len(out) > CAPTION_MAX:
-        skills = skills[:2]
-        out = text(bullets, True)
-    return out[:CAPTION_MAX]
+    # RESUME-07 (14 Dec, McKesson): "using Terraform" was added to a bullet about your work and
+    # the preview only said "full list in Resume Log". The skills give way first.
+    return _fit_caption(text(bullets, False).split("\n"), CAPTION_MAX)[:CAPTION_MAX]
 
 
 CUT_NOTE = "- ... (full list in Resume Log)"
+
+
+def _fit_caption(lines: list[str], limit: int) -> str:
+    """The caption within `limit`: the skills changes are cut first, from their end, then the
+    experience changes, each with the note where the full list is."""
+    lines = list(lines)
+
+    def size() -> int:
+        return len("\n".join(lines))
+
+    def section(name: str) -> list[int]:
+        """The "- " lines under `name`, without the note."""
+        start = next((i for i, line in enumerate(lines) if line.startswith(name)), None)
+        out: list[int] = []
+        for i in range(len(lines) if start is None else start + 1, len(lines)):
+            if not lines[i].startswith("- "):
+                break
+            if lines[i] != CUT_NOTE:
+                out.append(i)
+        return out
+
+    for name in ("Skills", "Experience: "):
+        while size() > limit and (cut := section(name)):
+            at = cut[-1]
+            if lines[at + 1:at + 2] == [CUT_NOTE]:
+                del lines[at]
+            else:
+                lines[at] = CUT_NOTE
+    return "\n".join(lines)
+
+
 LABEL_ROOM = 16  # "[DEV] " or "[LOCAL] " goes before the caption when it is sent
 
 
@@ -417,20 +443,12 @@ def with_lines(text: str, extra: list[str]) -> str:
     under its first line, always. They were left out without a word when the list of changes
     was long; now that list gives way, from its end, and the Ref line stays."""
     first, *rest = text.split("\n")
-    lines = [first, *extra, *rest]
     limit = CAPTION_MAX - LABEL_ROOM
+    lines = _fit_caption([first, *extra, *rest], limit).split("\n")
 
     def size() -> int:
         return len("\n".join(lines))
 
-    while size() > limit:
-        cut = [i for i, line in enumerate(lines) if line.startswith("- ") and line != CUT_NOTE]
-        if not cut:
-            break
-        if CUT_NOTE in lines:
-            del lines[cut[-1]]
-        else:
-            lines[cut[-1]] = CUT_NOTE
     over = size() - limit
     if over > 0:  # one very long line ("Not in your skills ..."): shorten that one
         keep = {first, *extra}
