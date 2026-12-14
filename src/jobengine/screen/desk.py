@@ -58,6 +58,7 @@ from jobengine.screen.models import (
     split_gaps,
 )
 from jobengine.screen.runner import (
+    REVIEW_VERDICTS,
     SECTION_PREFIX,
     WAITING_SCOPE,
     ScreenDeps,
@@ -450,6 +451,22 @@ def country_label(country: str | None) -> str:
     return "Remote EU" if country in (None, "", REMOTE_EU) else country
 
 
+# PENDING-01 (14 Dec): one Next took 10 to 12 seconds, because it read the whole waiting list
+# and your country choice from Notion again. Next and More use the list of the card before, for
+# this long; the job shown is looked up, so one you handled meanwhile never comes back.
+LIST_TTL_SECONDS = 600
+
+
+@dataclass
+class _Listed:
+    """The waiting list as the last /pending card saw it."""
+
+    stamp: float
+    rows: list[JobRow]  # every country and day, ranked
+    waiting: str | None  # the "jobs need the JD" line
+    short: bool  # Config pending.card: short cards or full ones
+
+
 # The /pending country buttons in short (12 Nov, your request: PL instead of Poland).
 COUNTRY_SHORT = {"Poland": "PL", "Netherlands": "NL", "Ireland": "IE", REMOTE_EU: "EU"}
 
@@ -613,6 +630,8 @@ class Desk:
         self.captures = Captures(state, window)
         self._reference: tuple[float, Reference] | None = None
         self._ranker: Ranker | None = None
+        self._listed: _Listed | None = None  # PENDING-01: the list Next goes through
+        self._choice: dict[str, Any] | None = None  # the country and scope chosen
         # The Irish permits list (ie_permits.py): read once a day, None when it failed; the
         # note says where it came from (for /health).
         self._permits: tuple[date, Any] | None = None
@@ -757,17 +776,23 @@ class Desk:
 
     def chosen_country(self) -> str | None:
         """The country /pending shows (None: all), chosen with the country buttons."""
-        value = self.state.get(PENDING_COUNTRY) or {}
-        return value.get("country")
+        return self._chosen().get("country")
 
     def chosen_scope(self) -> str:
         """Which jobs /pending shows (PENDING_SCOPES); "all" when none was chosen."""
-        value = self.state.get(PENDING_COUNTRY) or {}
-        return str(value.get("scope") or "all")
+        return str(self._chosen().get("scope") or "all")
+
+    def _chosen(self) -> dict[str, Any]:
+        """The choice, read once: only choose_country changes it (PENDING-01: one card asked
+        Notion for it six times)."""
+        if self._choice is None:
+            self._choice = self.state.get(PENDING_COUNTRY) or {}
+        return self._choice
 
     def choose_country(self, country: str | None, scope: str | None = None) -> None:
-        self.state.set(PENDING_COUNTRY, {"country": country,
-                                         "scope": scope or self.chosen_scope()})
+        choice = {"country": country, "scope": scope or self.chosen_scope()}
+        self.state.set(PENDING_COUNTRY, choice)
+        self._choice = choice
 
     def scoped(self, rows: list[JobRow] | None = None, scope: str | None = None
                ) -> list[JobRow]:
@@ -1025,7 +1050,8 @@ class Desk:
         """More under a short /pending card: the full card of that job (S11)."""
         assert self.repo is not None
         number, _, pid = arg.partition(":")
-        rows = self.in_country(self.scoped(self.all_ranked()))
+        listed = self._fresh_list()
+        rows = self.in_country(self.scoped(listed.rows if listed else self.all_ranked()))
         for i, row in enumerate(rows):
             if short_id(row.page_id) == pid:
                 return [self.card(row, i, len(rows), full=True)]
@@ -1046,13 +1072,51 @@ class Desk:
         return (f"{len(rows)} {need} the JD, all days ({_by_board(rows)}); {recent} of the last "
                 f"{JD_DAYS} days: /jd")
 
-    def pending(self, index: int = 0, rows: list[JobRow] | None = None) -> list[Reply]:
-        """The card at `index`. `rows` reuses a ranking already read (a button tap)."""
+    def _fresh_list(self) -> _Listed | None:
+        """The list of the card before, or None when there is none or it is too old."""
+        if self._listed and self.now().timestamp() - self._listed.stamp <= LIST_TTL_SECONDS:
+            return self._listed
+        return None
+
+    def next_card(self, index: int) -> list[Reply]:
+        """Next (PENDING-01): the list of the card before, not read again. Only the job to
+        show is looked up: one approved, skipped or expired meanwhile is passed over."""
+        assert self.repo is not None
+        listed = self._fresh_list()
+        for _ in range(MAX_UNTRUSTED):
+            rows = self.in_country(self.scoped(listed.rows)) if listed else []
+            if listed is None or not rows:
+                break
+            at = listed.rows.index(rows[index % len(rows)])
+            page_id = listed.rows[at].page_id
+            values = self.repo.get_values(page_id)
+            if values and values.get("Status") == "Screened" \
+                    and values.get("Screen verdict") in REVIEW_VERDICTS:
+                listed.rows[at] = job_row(page_id, values)
+                return self.pending(index, listed=listed)
+            del listed.rows[at]
+        return self.pending(index)
+
+    def pending(self, index: int = 0, rows: list[JobRow] | None = None,
+                listed: _Listed | None = None) -> list[Reply]:
+        """The card at `index`. `rows` reuses a ranking already read (a button tap), `listed`
+        the whole list of the card before (Next)."""
         if self.repo is None:
             return [Reply(NO_TARGET)]
-        everything = self.all_ranked()
-        rows = self.in_country(self.scoped(everything)) if rows is None else rows
-        waiting = self.waiting_line()
+        if listed is None:
+            everything, waiting = self.all_ranked(), self.waiting_line()
+            mine = self.in_country(self.scoped(everything))
+            if rows is not None:  # a job just handled can still be in Notion's answer
+                kept = {r.page_id for r in rows}
+                gone = {r.page_id for r in mine} - kept
+                everything = [r for r in everything if r.page_id not in gone]
+            else:
+                rows = mine
+            short = self.short_cards()
+            self._listed = _Listed(self.now().timestamp(), list(everything), waiting, short)
+        else:
+            everything, waiting, short = listed.rows, listed.waiting, listed.short
+            rows = self.in_country(self.scoped(everything))
         country = self.chosen_country()
         scope = self.chosen_scope()
         if not rows:
@@ -1076,12 +1140,15 @@ class Desk:
             body = self.repo.read_body(rows[index].page_id)
             if not self._untrusted_apply(rows[index], body):
                 break
-            rows = [r for r in rows if r.page_id != rows[index].page_id]
+            aside = rows[index].page_id
+            rows = [r for r in rows if r.page_id != aside]
+            if self._listed:  # Next must not show it: it is ranked again on the next read
+                self._listed.rows = [r for r in self._listed.rows if r.page_id != aside]
             if not rows:
                 return [Reply("Nothing to review right now.")]
             index %= len(rows)
             body = None
-        reply = self.card(rows[index], index, len(rows), body=body)
+        reply = self.card(rows[index], index, len(rows), full=not short, body=body)
         if scope != "all" or country:  # 5-01 (11 Nov), 12 Nov: the other days, one tap away
             reply.buttons += self.scope_buttons(everything)
         if waiting:
@@ -1094,7 +1161,7 @@ class Desk:
             return [Reply(NO_TARGET)]
         action, _, arg = data.partition(":")
         if action == "nx":
-            return self.pending(int(arg) if arg.isdigit() else 0)
+            return self.next_card(int(arg) if arg.isdigit() else 0)
         if action == "mo" and arg:  # More under a short /pending card (S11)
             return self.more_tap(arg)
         if action == "pc" and arg:  # a country button of /pending
