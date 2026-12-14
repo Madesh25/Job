@@ -889,6 +889,21 @@ def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> lis
 _LEVEL = re.compile(r"\s*\((?:production|hands-on|learning)\)\s*$", re.I)
 
 
+def _start_of(part: str, home: Any) -> str | None:
+    """RESUME-08 (14 Dec, Westinghouse): "GitLab CI" stood next to "GitLab CI/CD" and
+    "Kubernetes (kubeadm)" next to "kubeadm self-managed clusters": the start of one item of
+    your row `home` is that item. A cloud's name alone ("Azure") is not."""
+    row = _words(home.label)
+    inner = _inner(part)
+    if inner and _words(part.partition("(")[0]) <= row:
+        part = inner
+    if _words(part) <= row | set(PROVIDERS):
+        return None
+    start = f"{canon(part)} "
+    hits = [own for own in home.items if f"{canon(own)} ".startswith(start)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def plain_names(plan: Plan, master: MasterResume) -> None:
     """Write the skills as your Golden Master does: without the level, and a Skills Inventory
     name for an item of the same row ("AWS ELB / Auto Scaling") as that item ("ELB, Auto
@@ -916,21 +931,11 @@ def plain_names(plan: Plan, master: MasterResume) -> None:
             if rest and canon(part) not in names and canon(first) in PROVIDERS \
                     and canon(first) in row:
                 part = rest  # "AWS EC2" in "Cloud (AWS)"
-            own = names.get(canon(part)) or longer(part, home, row)
+            own = names.get(canon(part)) or _start_of(part, home)
             if own is None:
                 return [item]
             found.append(own)
         return found
-
-    def longer(part: str, home: Any, row: set[str]) -> str | None:
-        """RESUME-08 (14 Dec, Westinghouse): "GitLab CI" stood next to "GitLab CI/CD" and
-        "Kubernetes (kubeadm)" next to "kubeadm self-managed clusters": the start of one item
-        of the row is that item. A cloud's name alone ("Azure") is not."""
-        if _words(part) <= row | set(PROVIDERS):
-            return None
-        start = f"{canon(part)} "
-        hits = [own for own in home.items if f"{canon(own)} ".startswith(start)]
-        return hits[0] if len(hits) == 1 else None
 
     for row in plan.skills_main + plan.skills_also:
         items: list[str] = []
@@ -1007,6 +1012,16 @@ def restore_items(plan: Plan, master: MasterResume, correction: str | None = Non
         lost = [i for i in original.items if not already_shown(plan, i)
                 and (previous is None or already_shown(previous, i))]
         if not lost or any(_words(i) and _words(i) <= asked for i in original.items):
+            continue
+        # RESUME-10 (14 Dec): the plan left GitLab CI/CD out, the job's keyword "GitLab CI"
+        # went in, and your own name came back next to it. Your name takes its place.
+        own_items = {gate.item_key(i) for i in original.items}
+        for n, item in enumerate(row.items):
+            own = None if gate.item_key(item) in own_items else _start_of(item, original)
+            if own in lost:
+                row.items[n] = own
+                lost.remove(own)
+        if not lost:
             continue
         row.items += lost
         out[row.label] = [*out.get(row.label, []), *lost]
