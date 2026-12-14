@@ -138,11 +138,28 @@ def _without_company(title: str, company: str | None) -> str:
     return title
 
 
+# FETCH-06 (14 and 15 Dec): Adzuna Netherlands puts the pay at the end of the title: PGGM
+# "Data Platform Engineer - Investment Management It Infrastructure - <amount> A Month",
+# RevoData "... <amount> A Year". It went into Role, the Apply pack and the Dedupe key.
+_MONEY = r"(?:[€$£]|eur|pln|zł|zl|usd|gbp)"
+_AMOUNT = rf"{_MONEY}?\s*\d[\d.,\s]*k?\s*{_MONEY}?"
+_PAY = re.compile(
+    rf"\s*[-|,\u2013]?\s*{_AMOUNT}(?:\s*(?:-|\u2013|to)\s*{_AMOUNT})?"
+    r"\s*(?:a|an|per|/)\s*(?:month|year|annum|hour|day|week)\b.*$",
+    re.IGNORECASE)
+
+
+def without_pay(title: str) -> str:
+    """The title without a pay ending ("- €4,500 A Month"); the title itself when nothing
+    else would be left."""
+    return _PAY.sub("", title or "").strip(" -|,") or (title or "")
+
+
 def saved_role(title: str, company: str | None) -> str:
     """The title as the row's Role: without an "@ Company" ending that names the posting's
     company (FETCH-01, 9 Dec: "GCP Platform Engineer (B2B) @ Reply Polska" was saved whole;
-    /jd hid it, the row kept it). Any other "@" stays."""
-    title = " ".join((title or "").split())
+    /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06)."""
+    title = without_pay(" ".join((title or "").split()))
     found = re.search(r"\s+@\s+(.+)$", title)
     if not found or not company:
         return title
@@ -157,7 +174,8 @@ def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     and a trailing country or generic word of the company are left out, and so is an
     "@ Company" ending of the title)."""
     place = canon_city(city) if city else canon(country)
-    role = _without_company(canon_title(_AT_COMPANY.sub("", title or "")), company)
+    role = _without_company(canon_title(_AT_COMPANY.sub("", without_pay(title or ""))),
+                            company)
     return f"{dedupe_company(company)}|{role}|{place}"
 
 

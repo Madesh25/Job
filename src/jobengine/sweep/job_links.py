@@ -49,6 +49,7 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -92,6 +93,11 @@ SITE_DAYS = 60  # a careers page found is used this long before it is looked up 
 DEFAULT_MAX_ROWS = 40  # rows looked at in one sweep (sweep.job_links.max_rows)
 DEFAULT_MAX_SEARCHES = 40  # AI web searches in one sweep (sweep.job_links.max_searches)
 DEFAULT_WORKERS = 3  # companies looked up at the same time (sweep.job_links.workers)
+# FETCH-06 (14 Dec): the lookup took more than 4 of the 11 minutes of /fetch for 7 jobs (0
+# found). It stops starting new jobs after this many seconds (sweep.job_links.max_seconds);
+# the jobs not looked up are tried at the next /fetch, like those left when the searches end.
+DEFAULT_MAX_SECONDS = 150
+_clock = time.monotonic  # tests replace it
 MAX_CANDIDATES = 4  # pages read for one AI answer
 MAX_SITE_PAGES = 10  # pages of one company's site read for one row
 MAX_DEPTH = 2  # clicks from the page found: website -> careers page -> job list
@@ -1491,6 +1497,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     job_boards: dict[str, Any] = {}
     allowed = int(cfg.get("max_searches", DEFAULT_MAX_SEARCHES)) if deps.llm else 0
     searches = Budget(allowed)
+    deadline = _clock() + float(cfg.get("max_seconds", DEFAULT_MAX_SECONDS))
     lock = threading.Lock()  # counters and Notion writes
 
     body_reads = 0
@@ -1712,6 +1719,11 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         labels = []
         for page_id, values in group:
             CONTROL.check()  # after /end a worker stops before its next job
+            if _clock() > deadline:  # FETCH-06: the time is up; the next /fetch goes on
+                with lock:
+                    tried.pop(page_id, None)
+                    result.again += 1
+                continue
             _SHORT.hit = False
             _CHECK.read = False
             _CHECK.seen = False
