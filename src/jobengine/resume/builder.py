@@ -693,6 +693,8 @@ def build_resume(
             return failed(str(exc))
         # An "Add skills" tap writes its own correction; only your words can leave a row out.
         restored = restore_rows(plan, ctx.master, correction if force_terms is None else None)
+        if not correction:  # a version you change keeps its order
+            lead_cloud(plan, job.jd)
         if keywords:
             place_keywords(plan, ctx.reference, keywords)
         if force_terms is not None:
@@ -722,6 +724,8 @@ def build_resume(
         forced = list(plan.forced_skills)
 
         def keep_forced(p: Plan) -> list[str]:
+            if not correction:
+                lead_cloud(p, job.jd)
             if keywords:  # ATS-01: the job's keywords you have, again
                 place_keywords(p, ctx.reference, keywords)
             if forced:  # the master's skills tables are back: list the forced skills again
@@ -1048,6 +1052,46 @@ CATEGORY_ROWS = {"Data": {"databases", "database", "data"}, "Databases": {"datab
 def _any_row(rows: list[Any]) -> Any:
     """The row for a skill with no row of its own: Systems & Scripting, else the last one."""
     return next((r for r in rows if {"systems", "scripting"} <= _words(r.label)), rows[-1])
+
+
+# RESUME-05 (14 Dec, resume test): State Street runs on Microsoft Azure; its resume led with
+# Cloud (GCP) and Cloud (AWS) and kept Azure under "Also worked with".
+CLOUD_NAMES = {"azure": r"\bazure\b(?!\s+(?:devops|pipelines?|boards|repos|artifacts)\b)",
+               "aws": r"\baws\b|\bamazon web services\b",
+               "gcp": r"\bgcp\b|\bgoogle cloud\b"}
+
+
+def main_cloud(jd: str) -> str | None:
+    """The cloud the job names most ("azure"), or None when it names none, or two as often
+    ("AWS, Azure or Google Cloud"). Azure DevOps is a CI/CD tool, not the cloud."""
+    counts = {p: len(re.findall(pattern, jd, re.I)) for p, pattern in CLOUD_NAMES.items()}
+    most = max(counts.values())
+    named = [p for p, n in counts.items() if n == most]
+    return named[0] if most and len(named) == 1 else None
+
+
+def lead_cloud(plan: Plan, jd: str) -> None:
+    """The skills row of the job's main cloud comes before your other clouds, in the main
+    table. Only the order changes, no skill is added; without such a row nothing changes."""
+    cloud = main_cloud(jd)
+    if cloud is None:
+        return
+
+    def is_cloud(row: Any, names: set[str]) -> bool:
+        label = _words(row.label)
+        return bool(label & names) and label <= {"cloud", "microsoft", *PROVIDERS}
+
+    table = next((t for t in (plan.skills_main, plan.skills_also)
+                  if any(is_cloud(r, {cloud}) for r in t)), None)
+    if table is None or (table is plan.skills_also and len(table) < 2):
+        return  # "Also worked with" keeps at least one row
+    row = next(r for r in table if is_cloud(r, {cloud}))
+    others = [i for i, r in enumerate(plan.skills_main)
+              if r is not row and is_cloud(r, set(PROVIDERS))]
+    if table is plan.skills_main and (not others or plan.skills_main.index(row) < others[0]):
+        return
+    table.remove(row)
+    plan.skills_main.insert(others[0] if others else len(plan.skills_main), row)
 
 
 def _other_provider(row: Any, words: set[str]) -> bool:
