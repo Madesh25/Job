@@ -1426,7 +1426,9 @@ class Desk:
         yours = [*self.inventory_terms(words.have), *self.reference().job_word_terms(jd),
                  *self.reference().kind_words([*words.have, *words.missing])]
         return cover.ats_line([*words.have, *words.missing], cover.pdf_text(outcome.pdf),
-                              minimum, yours=yours)
+                              minimum, yours=yours,
+                              unticked=self.reference().unticked_words(words.missing
+                                                                       + words.have))
 
     def resume_match(self, outcome: BuildOutcome) -> tuple[str | None, list[str]]:
         """(the match line, the job's keywords you have that the resume leaves out). Only
