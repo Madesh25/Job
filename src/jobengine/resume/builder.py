@@ -691,6 +691,7 @@ def build_resume(
                              tips=resume_tips)
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
+        plain_names(plan, ctx.master)
         # An "Add skills" tap writes its own correction; only your words can leave a row out.
         restored = restore_rows(plan, ctx.master, correction if force_terms is None else None)
         if not correction:  # a version you change keeps its order
@@ -859,6 +860,53 @@ def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> lis
         _place(plan, term, reference)
         added.append(term)
     return added
+
+
+# RESUME-06 (14 Dec, Funda): the AI wrote skills as the owned terms list does ("AWS EC2, AWS
+# VPC, ...", "On-call / incident response (Production)"); your own short names came back next to
+# them, so the AWS row said everything twice, and your level stood in the resume.
+_LEVEL = re.compile(r"\s*\((?:production|hands-on|learning)\)\s*$", re.I)
+
+
+def plain_names(plan: Plan, master: MasterResume) -> None:
+    """Write the skills as your Golden Master does: without the level, and a Skills Inventory
+    name for an item of the same row ("AWS ELB / Auto Scaling") as that item ("ELB, Auto
+    Scaling"). A name that says more than your item stays."""
+    originals = master.skills_main + master.skills_also
+    mine = {gate.item_key(i) for i in master.all_items()}
+
+    def yours(item: str, label: str) -> list[str]:
+        if gate.item_key(item) in mine:
+            return [item]
+        home = next((o for o in originals if o.label.casefold() in label.casefold()), None)
+        if home is None:
+            return [item]
+        names: dict[str, str] = {}
+        for own in home.items:
+            names[canon(own)] = own
+            names.setdefault(canon(own.partition("(")[0]), own)  # "Linux (RHEL / Ubuntu)"
+        row = _words(home.label)
+        found = []
+        for part in item.split(" / "):
+            inner = _inner(part)
+            if inner and _words(part.partition("(")[0]) <= row:
+                part = inner  # "Kubernetes (EKS)" in the Kubernetes row
+            first, _, rest = part.partition(" ")
+            if rest and canon(part) not in names and canon(first) in PROVIDERS \
+                    and canon(first) in row:
+                part = rest  # "AWS EC2" in "Cloud (AWS)"
+            if canon(part) not in names:
+                return [item]
+            found.append(names[canon(part)])
+        return found
+
+    for row in plan.skills_main + plan.skills_also:
+        items: list[str] = []
+        for item in row.items:
+            for name in yours(_LEVEL.sub("", item), row.label):
+                if gate.item_key(name) not in {gate.item_key(i) for i in items}:
+                    items.append(name)
+        row.items[:] = items
 
 
 # RESUME-01 (10 Dec, a resume per country): the skills table said "Linux (RHEL / Ubuntu),
