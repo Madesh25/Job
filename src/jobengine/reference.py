@@ -168,6 +168,22 @@ GENERAL_WORDS = frozenset("""
 """.split())
 
 
+# SCREEN-06 (10 Dec, Motorola Solutions): "Azure Cloud" was a gap although Azure is yours. Words
+# after a cloud's name that say nothing more; "Azure networking" or "AWS Lambda" do.
+_CLOUD_WORDS = frozenset({"cloud", "clouds", "public", "platform", "platforms", "service",
+                          "services", "environment", "environments", "computing"})
+
+
+def _just_the_cloud(words: list[str]) -> str | None:
+    """"azure cloud", "aws cloud services", "google cloud services" -> the cloud alone."""
+    text = " ".join(words).replace("google cloud", "gcp").replace("amazon web services", "aws")
+    words = text.split()
+    clouds = [w for w in words if w in PROVIDERS]
+    if len(clouds) == 1 and all(w in _CLOUD_WORDS for w in words if w not in PROVIDERS):
+        return clouds[0]
+    return None
+
+
 def _keys_of(term: str) -> list[str]:
     key = canon_term(term)
     keys = [key] if key else []
@@ -175,6 +191,9 @@ def _keys_of(term: str) -> list[str]:
     if words and len(words) < len(key.split()):
         keys.append(" ".join(words))
     keys.extend(SYNONYMS[k] for k in list(keys) if k in SYNONYMS)
+    cloud = _just_the_cloud(words)
+    if cloud and cloud not in keys:
+        keys.append(cloud)
     return keys
 
 
