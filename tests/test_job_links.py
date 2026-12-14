@@ -959,6 +959,7 @@ def test_a_row_without_a_company_is_noted_once_and_skipped():
     assert result.tried == 0
     hybrid, unknown = d.repo.rows["p0"], d.repo.rows["p1"]
     assert hybrid["Screen verdict"] == "Skip" and "showed 'Hybrid'" in hybrid["body"][-1]
+    assert hybrid["Skip reason"] == "Other"  # FETCH-03: never a Skip without a reason
     assert unknown["Screen verdict"] == "Needs review" and len(unknown["body"]) == 1
     again = deps([row(company="Hybrid"), screened], state=state)
     again.repo = d.repo
@@ -1661,6 +1662,7 @@ def test_a_link_that_is_another_rows_link_skips_the_alert_row():
     result = job_links.run(d, BOARDS)
     assert result.labels == [] and result.same == ["Dune Data, DevOps Engineer"]
     assert d.repo.rows["p0"]["Screen verdict"] == "Skip"
+    assert d.repo.rows["p0"]["Skip reason"] == "Other"  # FETCH-03 (10 Dec, Withthegrid)
     assert d.repo.rows["p0"]["URL"] == LINKEDIN  # not given the other row's link
     assert any("the same job as the row \"Dune Data B.V., DevOps Engineer\"" in text
                for text in d.repo.rows["p0"]["body"])
