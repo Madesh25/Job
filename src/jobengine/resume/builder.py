@@ -53,6 +53,7 @@ from jobengine.resume.render import (
     filename,
     fit,
     measure_html,
+    missing_rows,
     render_pdf,
 )
 from jobengine.resume.sections import SectionError, SectionPlan, SectionRow, fake_rows, load_rows
@@ -644,6 +645,7 @@ def build_resume(
     retries = int(deps.s.resume.get("gate_retries", 2))
     errors: list[str] = []
     plan: Plan | None = None
+    restored: dict[str, list[str]] = {}
     resume_tips = tips_mod.pick(deps.tips(), tips_mod.RESUME, values.get("Country"))
     for attempt in range(retries + 1):
         key = f"{job_id}-r{revision}" + (f"-a{attempt}" if attempt else "")
@@ -655,6 +657,8 @@ def build_resume(
                              tips=resume_tips)
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
+        # An "Add skills" tap writes its own correction; only your words can leave a row out.
+        restored = restore_rows(plan, ctx.master, correction if force_terms is None else None)
         if keywords:
             place_keywords(plan, ctx.reference, keywords)
         if force_terms is not None:
@@ -694,7 +698,8 @@ def build_resume(
         return failed(RULES_FAILED.format(errors="; ".join(errors)))
 
     try:
-        fitted = fit(ctx.master, plan, ctx.sections, deps.measure, ctx.fill_min, ctx.fill_max)
+        fitted = fit(ctx.master, plan, ctx.sections, deps.measure, ctx.fill_min, ctx.fill_max,
+                     restored=restored, needed=rows_naming(plan, keywords or []))
         plan = fitted.plan
         errors = _gate(deps, ctx, plan)
         if errors:
@@ -818,6 +823,54 @@ def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> lis
 # ..., Linux", "Cloud (AWS): EC2, VPC, IAM, ..., AWS, AWS IAM, AWS VPC" and put "Azure (VNet,
 # Azure Monitor)" in the CI/CD row next to the Azure row: a keyword went in under its Skills
 # Inventory name although the table already showed it in short form.
+# RESUME-03 (14 Dec, full test): the AI may leave rows out, and Nasdaq lost Cloud (GCP),
+# StepStone and Motorola Cloud (GCP) and Databases, Booking.com GitOps & Registry and every
+# database but Oracle. Your rows come back; fit() takes them out again only for lack of room.
+def restore_rows(plan: Plan, master: MasterResume, correction: str | None = None,
+                 ) -> dict[str, list[str]]:
+    """Put back the Golden Master rows the plan left out, and the items of a row it cut to
+    less than half. A row your correction names ("remove the Databases row") stays as the
+    plan has it. Returns row label -> the items put back."""
+    asked = _words(correction or "")
+    have = {gate.item_key(i) for r in plan.skills_main + plan.skills_also for i in r.items}
+    out: dict[str, list[str]] = {}
+
+    def lost(label: str, items: Any) -> list[str]:
+        if asked & _words(label) or any(_words(i) and _words(i) <= asked for i in items):
+            return []
+        return [i for i in items if gate.item_key(i) not in have]
+
+    def same(label: str) -> Any | None:  # "CI/CD Pipelines" is the "CI/CD" row
+        rows = plan.skills_main + plan.skills_also
+        return next((r for r in rows if r.label.casefold() == label.casefold()), None) or next(
+            (r for r in rows if label.casefold() in r.label.casefold()), None)
+
+    for original in master.skills_main + master.skills_also:
+        row = same(original.label)
+        if row is None:
+            continue
+        back = lost(original.label, original.items)
+        if 2 * len(back) > len(original.items):
+            row.items += back
+            out[row.label] = back
+    for table, index, row in missing_rows(master, plan):
+        back = lost(row.label, row.items)
+        if back and same(row.label) is None:
+            target = plan.skills_main if table == "main" else plan.skills_also
+            row.items = list(back)
+            target.insert(min(index, len(target)), row)
+            out[row.label] = back
+    return out
+
+
+def rows_naming(plan: Plan, keywords: list[str]) -> set[str]:
+    """The labels of the skills rows that name one of the job's keywords."""
+    from jobengine.apply import cover
+
+    return {row.label for row in plan.skills_main + plan.skills_also
+            if any(cover._names(k, f"{row.label}: {', '.join(row.items)}") for k in keywords)}
+
+
 def already_shown(plan: Plan, term: str, skip: tuple[int, int] | None = None) -> bool:
     """The skills table already shows `term`, and each name in it ("Kubernetes (AKS)":
     Kubernetes and AKS), as the ATS check finds them, so leaving it out never lowers the score
@@ -830,8 +883,12 @@ def already_shown(plan: Plan, term: str, skip: tuple[int, int] | None = None) ->
         items = [item for i, item in enumerate(row.items) if (r, i) != skip]
         texts.append(f"{row.label}: {', '.join(items)}")
     text = "\n".join(texts)
-    return cover._named(term, text) or all(cover._named(w, text)
-                                           for w in cover.main_words(term))
+    # RESUME-03: "CI/CD pipelines" is shown by "CI/CD" (its short form is enough), while
+    # "Kubernetes (AKS)" needs both names.
+    head, _, inner = term.partition("(")
+    names = [p.strip(" )") for p in inner.split(",") if p.strip(" )")]
+    return cover._named(term, text) or (cover._names(head.strip(), text)
+                                        and all(cover._named(n, text) for n in names))
 
 
 def force_skills(

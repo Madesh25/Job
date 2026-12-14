@@ -68,6 +68,18 @@ def pdf_text(pdf: bytes | None) -> str:
         return ""
 
 
+def _spaced(term: str) -> list[str]:
+    """The words of a tool name however the job writes it: "ArgoCD", "Argo CD" and "Argo-CD"
+    -> ["argo", "cd"]."""
+    from jobengine.reference import TOOL_NAMES, canon_term
+    from jobengine.sweep.normalize import canon
+
+    name = TOOL_NAMES.get(canon_term(term), term)
+    if canon(name).replace(" ", "") != canon(term).replace(" ", ""):
+        name = term  # another name of the tool (Golang: Go), not another spelling
+    return canon(name).split()
+
+
 def _named(term: str, text: str) -> bool:
     if re.search(rf"(?<![\w]){re.escape(term)}(?![\w])", text, re.I):
         return True
@@ -76,6 +88,11 @@ def _named(term: str, text: str) -> bool:
 
     wanted = canon(term)
     if bool(wanted) and f" {wanted} " in f" {canon(text)} ":
+        return True
+    # RESUME-03 (14 Dec, IMC Trading): "ArgoCD" next to "Argo CD": one tool, two spellings.
+    spaced = _spaced(term)
+    if len(spaced) > 1 and re.search(
+            rf"(?<![\w]){r'[ -]?'.join(map(re.escape, spaced))}(?![\w])", text, re.I):
         return True
     # ATS-01 (Europe): a British spelling in the job ("containerisation", "optimisation")
     # and the American one in the resume are the same keyword.
