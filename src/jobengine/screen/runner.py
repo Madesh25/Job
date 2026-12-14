@@ -616,7 +616,11 @@ def screen_pending(
     # are offered.
     noted = set(waiting.noted(deps.state))
     taken = {r.page_id for r in rows}
-    outside = sum(1 for r in every if r.page_id not in taken and r.page_id not in noted)
+    # SCREEN-08 (14 Dec, full test): "78 older jobs not screened" while /status said 23 to
+    # screen: the note also counted LinkedIn and Adzuna jobs that wait for /jd. It counts
+    # what /status counts now.
+    outside = sum(1 for r in every if r.page_id not in taken and r.page_id not in noted
+                  and not waits_for_jd(r, noted))
     if outside:
         summary.errors.append(_outside_note(scope, outside))
     in_batch = len(_batch_rows(deps))
@@ -651,7 +655,11 @@ def screen_pending(
             for row, (result, exc) in zip(batch, run_all(one, batch, workers), strict=True):
                 done += 1
                 if progress and done % 10 == 0:
-                    progress(f"Screening: {done} of {min(len(rows), room)} jobs checked")
+                    # SCREEN-08: "120 of 44 jobs checked": 44 was what was left of the daily
+                    # limit, which counts AI calls only; a free skip or a job that waits for
+                    # /jd uses none. The total is the jobs this run looks at.
+                    progress(f"Screening: {done} of {len(rows)} jobs checked "
+                             f"({sent} of {room} AI screenings)")
                 # Every other job would fail the same way (a refused key, the month's cap,
                 # no credit: P21, one line instead of one error per job).
                 if isinstance(exc, LLMCreditError):
@@ -869,6 +877,14 @@ def waiting_noted(state: Any) -> dict[str, str]:
     return waiting.noted(state) if state is not None else {}
 
 
+def waits_for_jd(row: JobRow, noted: set[str] | dict[str, str]) -> bool:
+    """The row waits for /jd (see waiting_for_jd): one rule for /status and /screen."""
+    url = str(row.url or "")
+    return row.status in WAITING_STATUSES and (
+        (row.board == "LinkedIn" and "linkedin." in url) or row.page_id in noted
+        or snippet_only_url(row.url))
+
+
 def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
     """Unscreened rows that wait for /jd: LinkedIn rows (LinkedIn is never fetched) and,
     with `state`, rows whose page gave no description (screen/waiting.py: Pracuj.pl and
@@ -881,9 +897,7 @@ def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
     # 5 Nov: a LinkedIn row whose own link on the company's site was found (sweep/job_links)
     # has its description: it no longer waits for /jd. LOG-03 (24 Nov): only a New row waits;
     # the 202 jobs set Expired that morning (S5) were still counted (266 against /jd's 50).
-    rows = [job_row(pid, v)
-            for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
-            if v.get("Status") in WAITING_STATUSES
-            and ((v.get("Board") == "LinkedIn" and "linkedin." in str(v.get("URL") or ""))
-                 or pid in known or snippet_only_url(v.get("URL")))]  # P6: Adzuna snippets
+    rows = [row for row in (job_row(pid, v) for pid, v in
+                            repo.query_rows(select_filter("Screen verdict", "Unscreened")))
+            if waits_for_jd(row, known)]  # P6: Adzuna snippets too
     return sorted(rows, key=lambda r: (r.board != "LinkedIn", r.board or ""))
