@@ -7,8 +7,8 @@ ledger records (new jobs, screened, applied, mails sent, AI cost) and the warnin
 lines the bot logs are tallied for it in memory, so the Run Log costs no Notion read. When the
 run ends, one row is written: Result OK, Problems (an error was logged) or Failed (the step
 stopped with an error), its seconds, its numbers, the first lines of its report and why it
-failed. A run that did nothing (most ticks: "not due yet") writes no row. Keys, emails, tokens
-and the query part of links are blanked. Writing the row never fails the run.
+failed. A run that did nothing (most ticks: "not due yet") writes no row. Keys, emails, phone
+numbers, tokens and the query part of links are blanked. Writing the row never fails the run.
 
 Two runs at the same moment (a /fetch you send while a scheduled step runs) both count the
 other's numbers: the Run Log is a record of the day, not an accounting.
@@ -42,6 +42,12 @@ TASK_STEPS = {
 }
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# LOG-07 (10 Dec, full test): the /dryrun row listed the form's fields with the email hidden and
+# the phone number in full. A number with its country code, or any number in a phone field.
+_PHONE = re.compile(r"(?<![\w+])\+\d(?:[ ().\-]{0,2}\d){7,14}(?!\d)")
+_PHONE_FIELD = re.compile(r"(?i)(\b(?:phone|mobile|telephone|cell|whatsapp|contact number)\b"
+                          r"[^:\n]{0,60}:\s*)(?!\d{4}-\d\d-\d\d)\(?\d"
+                          r"(?:[ ().\-]{0,2}\d){6,14}(?!\d)")
 _LINK_TAIL = re.compile(r"(https?://[^\s?#]+)[?#][^\s)]*")
 _SECRET = re.compile(r"\b(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}\b")
 # S10: a status word after "token:" or "key:" (/health "Gmail sender token: OK") is kept.
@@ -50,9 +56,10 @@ _BEARER = re.compile(r"(?i)\b(bearer\s+|(?:api_?)?(?:token|key|secret|password)\
 
 
 def redact(text: str) -> str:
-    """Text safe for Notion: no email address, no key or token, no link query."""
+    """Text safe for Notion: no email address or phone number, no key or token, no link query."""
     text = _LINK_TAIL.sub(r"\1", str(text or ""))
     text = _EMAIL.sub("<email>", text)
+    text = _PHONE_FIELD.sub(r"\1<phone>", _PHONE.sub("<phone>", text))
     text = _BEARER.sub(r"\1<hidden>", text)
     return _SECRET.sub("<hidden>", text)
 

@@ -46,6 +46,21 @@ def test_redact_blanks_emails_keys_tokens_and_link_queries():
     assert out.endswith("the token has expired")  # plain words stay
 
 
+def test_redact_blanks_phone_numbers():
+    """LOG-07 (10 Dec): the /dryrun row showed the phone in full. Made-up numbers."""
+    text = ("✅ Phone: +00 12345 67890 (your Config)\n✅ Mobile number*: 1234567890\n"
+            "✅ Telephone (with country code): (012) 345-6789\ntel:+001234567890")
+    out = run_log.redact(text)
+    assert out == ("✅ Phone: <phone> (your Config)\n✅ Mobile number*: <phone>\n"
+                   "✅ Telephone (with country code): <phone>\ntel:<phone>")
+
+
+def test_redact_keeps_dates_counts_and_job_numbers():
+    text = ("Phone screen: 2026-12-14 10:30, job 4452193277, 1040 read, +15 new, "
+            "Notice period: 30 days, posted 2026-12-14, $0.0156")
+    assert run_log.redact(text) == text
+
+
 def test_a_run_that_did_nothing_writes_no_row():
     table = FakeTable()
     with run_log.recorded("Autopilot", table, lambda: START):
