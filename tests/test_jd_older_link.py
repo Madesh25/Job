@@ -25,7 +25,7 @@ def test_links_name_their_posting_ids():
     assert link_posting_refs("https://job-boards.greenhouse.io/mongodb/jobs/8349259") == [
         "ats:8349259"]
     assert link_posting_refs("https://www.linkedin.com/jobs/view/4012345678/") == [
-        "linkedin:4012345678"]
+        "linkedin:4012345678", "gmail:4012345678"]
     assert link_posting_refs("https://careers.example.com/job/1") == []
 
 

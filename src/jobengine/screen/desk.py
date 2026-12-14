@@ -4696,8 +4696,10 @@ class Desk:
 
     def _find(self, url: str) -> JobRow | None:
         assert self.repo is not None
+        # JD-01 (14 Dec): a LinkedIn job from an alert mail is saved as "gmail:<id>", so its
+        # own link said "not in Notion yet". find_row tries the link, then every posting ID.
         posting = jd_capture.linkedin_posting_id(url)
-        return find_row(self.repo, posting or url)
+        return (find_row(self.repo, posting) if posting else None) or find_row(self.repo, url)
 
     def jd(self, args: str) -> list[Reply]:
         if self.repo is None:
