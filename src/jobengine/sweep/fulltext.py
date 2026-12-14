@@ -167,7 +167,7 @@ def from_json_ld(soup: BeautifulSoup) -> str | None:
                         parts.append(node[extra])
                 text = _html_text("\n".join(parts))
                 if text:
-                    return text
+                    return textblocks.unglue(text)  # JD-03: list items stuck together
     return None
 
 
