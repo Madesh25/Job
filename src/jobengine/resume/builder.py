@@ -706,7 +706,7 @@ def build_resume(
                              correction=(correction or "") + FORCE_NOTE
                              if force_terms is not None else correction,
                              previous=plan or previous, errors=errors or None, key=key,
-                             tips=resume_tips)
+                             tips=resume_tips, job_terms=bullet_terms(ctx.master, keywords))
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
         plain_names(plan, ctx.master)
@@ -1049,6 +1049,18 @@ def keep_main(plan: Plan, master: MasterResume, keywords: list[str]) -> None:
         if row is not None and row.label in asked and len(plan.skills_also) > 1:
             plan.skills_also.remove(row)
             plan.skills_main.append(row)
+
+
+# RESUME-02 (10 Dec, a resume per country; 14 Dec, Aptiv): every resume had word for word the
+# same experience bullets ("Experience: no words added"). The plans had "bullet_edits": [] and
+# no gate error: the AI was allowed to add the job's words but never asked to, nor told which.
+def bullet_terms(master: MasterResume, keywords: list[str] | None) -> list[str]:
+    """The job's keywords you have (ATS-01) that no bullet names yet, for the AI to use in
+    the bullets whose work they describe. The gate still checks every inserted word."""
+    from jobengine.apply import cover
+
+    text = "\n".join(b.text for b in master.bullets)
+    return [k for k in dict.fromkeys(keywords or []) if not cover._names(k, text)]
 
 
 def rows_naming(plan: Plan, keywords: list[str]) -> set[str]:

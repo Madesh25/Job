@@ -35,6 +35,10 @@ You may change exactly two things:
    small connector words (and, with, using, for, on, in, via, to, of, across, including).
    At most 8 inserted words per bullet and 25 in total. Never change a number, a company, a
    title, a date or a claim. Never add, remove, split, merge or reorder bullets.
+   "job_terms_for_bullets" lists the job's own words for skills the candidate has that no
+   bullet names yet. Use 2 to 4 of them, each in the one bullet whose work it truly
+   describes (for example "using Terraform" in a bullet about provisioning that infrastructure).
+   Leave bullet_edits empty only when no bullet's work matches any of them.
 
 Never invent experience. Never use a long dash; use commas or a plain hyphen.
 If the job asks for a tool that is not owned, list it in gaps_reported, do not add it.
@@ -96,6 +100,7 @@ def user_prompt(
     previous: Plan | None = None,
     errors: list[str] | None = None,
     tips: list[str] | None = None,
+    job_terms: list[str] | None = None,
 ) -> str:
     data: dict[str, Any] = {
         "job": {"company": job.company, "role": job.role, "country": job.country},
@@ -114,6 +119,8 @@ def user_prompt(
         data["correction_from_candidate"] = correction
     if tips:
         data["extra_tips"] = tips
+    if job_terms:  # RESUME-02: the job's words the bullets could use
+        data["job_terms_for_bullets"] = job_terms
     return (
         # Compact JSON: indentation spaces are input tokens too.
         f"{json.dumps(data, ensure_ascii=False, separators=(',', ':'))}\n\n"
@@ -152,10 +159,11 @@ def make_plan(
     errors: list[str] | None = None,
     key: str | None = None,
     tips: list[str] | None = None,
+    job_terms: list[str] | None = None,
 ) -> Plan:
     raw = llm.complete_json(
         STAGE, SYSTEM_PROMPT,
-        user_prompt(master, job, reference, correction, previous, errors, tips),
+        user_prompt(master, job, reference, correction, previous, errors, tips, job_terms),
         max_tokens=MAX_TOKENS, key=key,
     )
     plan = parse_plan(raw, master)
