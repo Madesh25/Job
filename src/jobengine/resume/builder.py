@@ -723,6 +723,8 @@ def build_resume(
         tidy_rows(plan, ctx.master)
         singles = restore_items(plan, ctx.master, correction if force_terms is None else None,
                                 previous if correction or force_terms is not None else None)
+        if not correction:
+            keep_main(plan, ctx.master, keywords or [])
         if plan.correction_refused and not correction:
             # Nothing was asked: on a retry the model sometimes explains its own earlier
             # attempt here. That is not a refusal; the rule check below decides.
@@ -745,6 +747,7 @@ def build_resume(
         def keep_forced(p: Plan) -> list[str]:
             if not correction:
                 lead_cloud(p, job.jd)
+                keep_main(p, ctx.master, keywords or [])
             if keywords:  # ATS-01: the job's keywords you have, again
                 place_keywords(p, ctx.reference, keywords)
             if forced:  # the master's skills tables are back: list the forced skills again
@@ -1005,6 +1008,21 @@ def merged_rows(restored: dict[str, list[str]], singles: dict[str, list[str]],
     out = {label: list(items) for label, items in restored.items() if label not in singles}
     out.update({label: [*restored.get(label, []), *items] for label, items in singles.items()})
     return out
+
+
+# RESUME-09 (14 Dec, resume tests): Funda looks for a Site Reliability Engineer and Prometheus,
+# Grafana and on-call stood last, under "Also worked with"; PwC asks for Linux first of all and
+# got it there too.
+def keep_main(plan: Plan, master: MasterResume, keywords: list[str]) -> None:
+    """A main row of your Golden Master that names one of the job's keywords stays in the main
+    table, at its end when the plan moved it down. "Also worked with" keeps at least a row."""
+    asked = rows_naming(plan, keywords)
+    for original in master.skills_main:
+        row = next((r for r in plan.skills_also
+                    if original.label.casefold() in r.label.casefold()), None)
+        if row is not None and row.label in asked and len(plan.skills_also) > 1:
+            plan.skills_also.remove(row)
+            plan.skills_main.append(row)
 
 
 def rows_naming(plan: Plan, keywords: list[str]) -> set[str]:
