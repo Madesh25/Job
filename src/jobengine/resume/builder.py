@@ -393,7 +393,7 @@ def caption(
     tail.append("Reply to this message to change something, or tap a button.")
 
     def text(detail: list[str], cut: bool) -> str:
-        more = ["- ... (full list in Resume Log)"] if cut else []
+        more = [CUT_NOTE] if cut else []
         return "\n".join([*head, "", "Skills", *skills, "", f"Experience: {words}", *detail,
                           *more, "", *tail])
 
@@ -405,6 +405,39 @@ def caption(
         skills = skills[:2]
         out = text(bullets, True)
     return out[:CAPTION_MAX]
+
+
+CUT_NOTE = "- ... (full list in Resume Log)"
+LABEL_ROOM = 16  # "[DEV] " or "[LOCAL] " goes before the caption when it is sent
+
+
+def with_lines(text: str, extra: list[str]) -> str:
+    """ATS-05 (14 Dec, Nasdaq): the preview's `extra` lines (ATS check, Resume match) right
+    under its first line, always. They were left out without a word when the list of changes
+    was long; now that list gives way, from its end, and the Ref line stays."""
+    first, *rest = text.split("\n")
+    lines = [first, *extra, *rest]
+    limit = CAPTION_MAX - LABEL_ROOM
+
+    def size() -> int:
+        return len("\n".join(lines))
+
+    while size() > limit:
+        cut = [i for i, line in enumerate(lines) if line.startswith("- ") and line != CUT_NOTE]
+        if not cut:
+            break
+        if CUT_NOTE in lines:
+            del lines[cut[-1]]
+        else:
+            lines[cut[-1]] = CUT_NOTE
+    over = size() - limit
+    if over > 0:  # one very long line ("Not in your skills ..."): shorten that one
+        keep = {first, *extra}
+        long = max((i for i, line in enumerate(lines) if line not in keep),
+                   key=lambda i: len(lines[i]), default=None)
+        if long is not None:
+            lines[long] = lines[long][:max(0, len(lines[long]) - over - 4)] + " ..."
+    return "\n".join(lines)[:CAPTION_MAX]
 
 
 def body_blocks(plan: Plan, changes: gate.Changes) -> list[tuple[str, ...]]:
