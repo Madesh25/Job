@@ -33,7 +33,7 @@ from jobengine.notion_repo import (
     page_ref,
     resume_log_for,
 )
-from jobengine.reference import Reference
+from jobengine.reference import PROVIDERS, Reference
 from jobengine.resume import gate
 from jobengine.resume.master import (
     MasterError,
@@ -664,6 +664,7 @@ def build_resume(
         if force_terms is not None:
             plan.correction_refused = None
             force_skills(plan, ctx.master, ctx.reference, correction or "", force_terms)
+        rehome(plan, ctx.master, ctx.reference)
         tidy_rows(plan, ctx.master)
         if plan.correction_refused and not correction:
             # Nothing was asked: on a retry the model sometimes explains its own earlier
@@ -961,22 +962,67 @@ def _place(plan: Plan, term: str, reference: Reference) -> None:
                 if gate.item_key(item) == gate.item_key(inner):
                     row.items[n] = term
                     return
+    (_row_for(plan, term, reference) or _any_row(rows)).items.append(term)
+
+
+# ATS-04 (14 Dec, full test): the rows a Skills Inventory category belongs to when its name is
+# not in their label ("Dremio, Hadoop" of IMC Trading stood under Systems & Scripting).
+CATEGORY_ROWS = {"Data": {"databases", "database", "data"}, "Databases": {"database", "data"},
+                 "Monitoring": {"observability"}, "Containers": {"kubernetes"},
+                 "IaC": {"infrastructure"}, "OS/Virtualisation": {"systems"}}
+
+
+def _any_row(rows: list[Any]) -> Any:
+    """The row for a skill with no row of its own: Systems & Scripting, else the last one."""
+    return next((r for r in rows if {"systems", "scripting"} <= _words(r.label)), rows[-1])
+
+
+def _other_provider(row: Any, words: set[str]) -> bool:
+    """GCP has no place in "Cloud (AWS)"."""
+    asked, label = words & set(PROVIDERS), _words(row.label) & set(PROVIDERS)
+    return bool(asked and label and not asked & label)
+
+
+def _row_for(plan: Plan, term: str, reference: Reference) -> Any | None:
+    """The row an added skill belongs to, or None when no row is the one."""
+    words = _words(term)
+    rows = [r for r in plan.skills_main if not _other_provider(r, words)]
     row = _kind_row(rows, term, reference)
     if row is not None:  # ATS-03: "Container orchestration" next to your Kubernetes
-        row.items.append(term)
-        return
-    words = _words(term)
+        return row
     skill = next((s for s in reference.skills if gate.item_key(s.name) == gate.item_key(term)),
                  None)
-    category = _words(skill.category or "") if skill is not None else set()
-    for test in (lambda r: any(words & _words(i) for i in r.items),
-                 lambda r: bool(words & _words(r.label)),
-                 lambda r: bool(category & _words(r.label))):
-        row = next((r for r in rows if test(r)), None)
+    name = (skill.category or "") if skill is not None else ""
+    category = _words(name) | CATEGORY_ROWS.get(name, set())
+    also = [r for r in plan.skills_also if not _other_provider(r, words)]
+    for test, where in (
+            (lambda r: any(words & _words(i) for i in r.items if i != term), rows),
+            (lambda r: bool(words & _words(r.label)), rows + also),
+            (lambda r: bool(category & _words(r.label)), rows + also)):
+        row = next((r for r in where if test(r)), None)
         if row is not None:
-            row.items.append(term)
-            return
-    rows[-1].items.append(term)
+            return row
+    return None
+
+
+def rehome(plan: Plan, master: MasterResume, reference: Reference) -> None:
+    """ATS-04: a skill the AI added to Systems & Scripting, or to another cloud's row, goes to
+    the row it belongs to when the table has one. Golden Master items and the skills you asked
+    for stay (tidy_rows sees to the first)."""
+    if not plan.skills_main:
+        return
+    mine = {gate.item_key(i) for i in master.all_items()} | \
+        {gate.item_key(f) for f in plan.forced_skills}
+    general = _any_row(plan.skills_main)
+    for row in plan.skills_main + plan.skills_also:
+        for item in list(row.items):
+            if gate.item_key(item) in mine or len(row.items) < 2 or not (
+                    row is general or _other_provider(row, _words(item))):
+                continue
+            target = _row_for(plan, item, reference)
+            if target is not None and target is not row:
+                row.items.remove(item)
+                target.items.append(item)
 
 
 def _kind_row(rows: list[Any], term: str, reference: Reference) -> Any | None:
@@ -985,7 +1031,10 @@ def _kind_row(rows: list[Any], term: str, reference: Reference) -> Any | None:
     from jobengine.reference import CATEGORY_OF, term_keys
 
     kind = next((CATEGORY_OF[k] for k in term_keys(term) if k in CATEGORY_OF), None)
-    if kind is None or reference.lookup(term) is not None:
+    # ATS-04 (14 Dec): the Term Map has rows for "container orchestration" and "configuration
+    # management" too, so they went to the last row. Only a skill of that name has its own row.
+    backing = reference.lookup(term)
+    if kind is None or (backing is not None and backing.kind == "skill"):
         return None
     category = {s.name: s.category for s in reference.skills}
 
