@@ -1300,10 +1300,9 @@ class Desk:
             buttons.append((f"Add {len(terms)} keyword{'s' if len(terms) > 1 else ''}",
                             f"mk:{short_id(outcome.job_id)}"))
         # S8: the ATS check first (it may warn), then the keywords you have it leaves out.
-        for extra in (line, self.resume_ats(outcome)):
-            if extra and len(text) + len(extra) + 1 <= resume_builder.CAPTION_MAX:
-                first, _, rest = text.partition("\n")
-                text = f"{first}\n{extra}\n{rest}" if rest else f"{first}\n{extra}"
+        extra = [x for x in (self.resume_ats(outcome), line) if x]
+        if extra:
+            text = resume_builder.with_lines(text, extra)
         return Reply(text, buttons, document=(name, outcome.pdf))
 
     def _pick_gaps(self, values: dict[str, Any]) -> list[str]:
