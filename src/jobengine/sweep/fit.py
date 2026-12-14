@@ -92,15 +92,40 @@ _TITLE_WORDS = {
 }
 
 
+def _counts(text: str | None) -> dict[str, int]:
+    words = canon(text).split()
+    return {lang: sum(w in stop for w in words) for lang, stop in _STOPWORDS.items()}
+
+
+# SCREEN-07 (14 Dec, Schuberg Philis): an advert written in Dutch ended with two English
+# diversity paragraphs, so its common words were 54 Dutch against 35 English and it was not
+# "written in Dutch". Line by line it was clear: 9 Dutch lines, 3 English ones.
+LINE_WORDS = 2  # a line with fewer common words says nothing about its language
+MIN_LINES = 3
+
+
+def _lines_in(text: str, lang: str) -> bool:
+    """Most lines of a text with line breaks are written in `lang`."""
+    mine = english = 0
+    for line in text.splitlines():
+        counts = _counts(line)
+        if counts[lang] >= LINE_WORDS and counts[lang] > counts["English"]:
+            mine += 1
+        elif counts["English"] >= LINE_WORDS and counts["English"] > counts[lang]:
+            english += 1
+    return mine >= MIN_LINES and mine >= 2 * english
+
+
 def written_in(text: str | None) -> str | None:
     """"Polish" or "Dutch" when the text is clearly written in it, else None."""
-    words = canon(text).split()
-    counts = {lang: sum(w in stop for w in words) for lang, stop in _STOPWORDS.items()}
+    counts = _counts(text)
     for lang in ("Polish", "Dutch"):
         if counts[lang] >= MIN_WORDS and counts[lang] >= 2 * counts["English"]:
             return lang
         if counts[lang] >= MIN_WORDS_SHORT and counts[lang] >= SHORT_LEAD * max(
                 counts["English"], 1):
+            return lang
+        if counts[lang] >= MIN_WORDS and _lines_in(str(text), lang):
             return lang
     return None
 
@@ -289,6 +314,32 @@ def onsite_abroad(description: str | None, country: str | None,
     return None
 
 
+# SCREEN-07 (14 Dec, Schuberg Philis "Freelance Windows DevOps Engineer", "Contract: Freelance /
+# ZZP"): a freelance-only job was Apply normal. On a work permit you are employed, so a job
+# offered only as freelance (ZZP, contractor, interim) cannot be taken.
+FREELANCE_ONLY = "Freelance only"
+_FREELANCE_WORD = r"(?:freelance(?:r)?|zzp(?:'?er)?|self[- ]employed|interim|contractor)"
+_FREELANCE_TITLE = re.compile(rf"\b{_FREELANCE_WORD}\b")
+# Read on canon() text, where "Contract: Freelance / ZZP" is "contract freelance zzp".
+_FREELANCE_TERMS = re.compile(
+    rf"\b(?:contract(?:\s+type)?|type of contract|employment type|dienstverband|contractvorm"
+    rf"|soort contract)\s+{_FREELANCE_WORD}\b")
+# Employment offered too. Not "employment" alone: "equal employment opportunity" is in many
+# footers.
+_ALSO_EMPLOYED = re.compile(
+    r"\b(?:permanent|employment contract|contract of employment|full[- ]time employment"
+    r"|loondienst|vast(?:e)?\s+(?:dienstverband|contract|baan)|in dienst|payroll"
+    r"|fixed[- ]term)\b")
+
+
+def freelance_only(description: str | None, title: str | None = None) -> bool:
+    """The job is offered only as freelance work: its title or its contract line says so,
+    and the text names no employment as well ("freelance or permanent")."""
+    text = canon(description)
+    named = bool(_FREELANCE_TITLE.search(canon(title))) or bool(_FREELANCE_TERMS.search(text))
+    return named and not _ALSO_EMPLOYED.search(text)
+
+
 def cannot_take(country: str | None, description: str | None, salary: str | None = None,
                 title: str | None = None, remote_ok: bool = True) -> str | None:
     """Why a free check rules the job out ("German required", "B2B only", "No visa
@@ -299,6 +350,8 @@ def cannot_take(country: str | None, description: str | None, salary: str | None
         return f"{lang} required"
     if b2b_only(country, description, salary):
         return B2B_ONLY
+    if freelance_only(description, title):
+        return FREELANCE_ONLY
     if no_sponsorship(description):
         return NO_SPONSORSHIP
     if not remote_ok and fully_remote(description):

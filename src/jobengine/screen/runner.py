@@ -50,6 +50,7 @@ from jobengine.screen.models import (
     ScreenResult,
     ScreenSummary,
     clean_gaps,
+    is_education,
     join_gaps,
 )
 from jobengine.screen.tiering import build_matrix, contract_type, tier
@@ -355,8 +356,11 @@ def plan_props(
     terms = tool_terms(ext)
     if terms:
         props["Tech stack"] = terms
-    if result.gaps:
-        props["Gaps"] = join_gaps(clean_gaps(result.gaps) or result.gaps)  # P9: skills, short
+    # SCREEN-07 (Nasdaq): when no gap was a skill the raw text was kept, a degree too.
+    raw = [g for g in result.gaps if not is_education(g)]
+    gaps = join_gaps(clean_gaps(result.gaps) or raw)  # P9: skills, short
+    if gaps:
+        props["Gaps"] = gaps
     elif row.gaps:  # SCREEN-02 (9 Dec, Dot Collective): a gate Skip kept the old Gaps
         props["Gaps"] = ""
     return props
