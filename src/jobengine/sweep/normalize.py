@@ -155,11 +155,40 @@ def without_pay(title: str) -> str:
     return _PAY.sub("", title or "").strip(" -|,") or (title or "")
 
 
+# FETCH-08 (14 Dec): IrishJobs alerts shorten long titles: Reperio's "Cloud DevOps Engineer
+# (AWS, EKS, Terr..." was saved so. The cut part goes: an open bracket never closed with all
+# after it, else the cut last word ("Senior Site Reliability Engin..." -> "Senior Site
+# Reliability"). A title without the ellipsis stays as it is.
+_CUT_END = re.compile(r"\s*(?:\.{3}|\u2026)\s*$")
+# A last word that is whole: "Cloud Engineer..." keeps Engineer.
+_WHOLE_WORDS = frozenset(
+    "engineer engineers developer developers architect administrator admin specialist lead "
+    "manager consultant analyst devops sre cloud platform infrastructure security operations "
+    "ops reliability aws azure gcp kubernetes linux network systems system data backend "
+    "senior junior mid medior principal staff head intern trainee".split())
+
+
+def without_cut(title: str) -> str:
+    """The title without an alert's cut ending, or the title itself."""
+    text = title or ""
+    found = _CUT_END.search(text)
+    if not found:
+        return text
+    head = text[:found.start()]
+    if head.count("(") > head.count(")"):
+        kept = head[:head.rfind("(")]
+    elif head.rsplit(" ", 1)[-1].strip(".,").casefold() in _WHOLE_WORDS:
+        kept = head
+    else:
+        kept = head.rsplit(" ", 1)[0] if " " in head.strip() else head
+    return kept.strip(" -|,/&") or text
+
+
 def saved_role(title: str, company: str | None) -> str:
     """The title as the row's Role: without an "@ Company" ending that names the posting's
     company (FETCH-01, 9 Dec: "GCP Platform Engineer (B2B) @ Reply Polska" was saved whole;
     /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06)."""
-    title = without_pay(" ".join((title or "").split()))
+    title = without_cut(without_pay(" ".join((title or "").split())))
     found = re.search(r"\s+@\s+(.+)$", title)
     if not found or not company:
         return title
@@ -174,8 +203,8 @@ def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     and a trailing country or generic word of the company are left out, and so is an
     "@ Company" ending of the title)."""
     place = canon_city(city) if city else canon(country)
-    role = _without_company(canon_title(_AT_COMPANY.sub("", without_pay(title or ""))),
-                            company)
+    role = _without_company(
+        canon_title(_AT_COMPANY.sub("", without_cut(without_pay(title or "")))), company)
     return f"{dedupe_company(company)}|{role}|{place}"
 
 
