@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from datetime import date
 
-from jobengine.reference import OWNED_LEVELS, Reference, canon_term
+from jobengine.reference import OWNED_LEVELS, PRACTICES, TOOL_NAMES, Reference, canon_term
 from jobengine.sweep.models import Job
 from jobengine.sweep.normalize import canon
 
@@ -106,6 +106,22 @@ def job_text(text: str | None) -> str:
     return canon(_SMALL_GO.sub(small, text))
 
 
+def _is_tool(key: str) -> bool:
+    """A named language or product ("go", "circleci"), not a way of working ("ci cd")."""
+    return (key in TOOL_NAMES or key in COMMON_TECH) and key not in PRACTICES
+
+
+def _names_a_tool(text: str) -> bool:
+    """SCREEN-10 (15 Dec, EY Katowice): whether your own words name a tool ("Kubernetes on
+    AWS") or only a general skill ("scripting and automation", "CI/CD pipeline tooling").
+    The card offers a tool name as the job's word only for the first: "EKS (your
+    Kubernetes on AWS)" is the same thing, "Go (your scripting and automation)" would put
+    a language you do not have in your resume."""
+    words = canon_term(text).split()
+    return any(_is_tool(" ".join(words[i:j])) for i in range(len(words))
+               for j in range(i + 1, min(i + 4, len(words) + 1)))
+
+
 def _longest(terms: list[str]) -> list[str]:
     """Named terms without those inside a longer one: "spring boot" counts once, not also as
     "spring"."""
@@ -150,8 +166,11 @@ class Ranker:
         for row in self.ref.term_map:
             if not row.backs:
                 continue
+            general = not _names_a_tool(row.truthful_equivalent)
             for term in row.jd_terms:
                 key = canon_term(term)
+                if general and _is_tool(key):
+                    continue  # SCREEN-10: "Go" is not the job's word for your scripting
                 if key and key not in skills and f" {key} " in canon_text:
                     reword.setdefault(term.strip(), row.truthful_equivalent.strip())
         return Keywords(have=have, missing=missing, reword=sorted(reword.items()))
