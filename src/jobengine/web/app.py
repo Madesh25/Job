@@ -359,6 +359,7 @@ def create_app(
         if tb.fetch_busy_now(client, s, update, fetch):  # P30: a second /fetch, at once
             return JSONResponse({"ok": True})
         tb.answer_tap_now(client, s, update)  # LOG-05: a button before it waits its turn
+        tb.waiting_now(client, s, update)  # BOT-01: a command behind a running /fetch
         # Answer Telegram at once; the worker runs the (possibly long) handler.
         worker.submit(lambda: tb.handle_one(client, s, update, fetch, desk))
         return JSONResponse({"ok": True})

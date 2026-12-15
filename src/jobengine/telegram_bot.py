@@ -771,6 +771,26 @@ def end_now(client: TelegramClient, s: Settings, update: dict[str, Any],
     return True
 
 
+def waiting_text(name: str, started: str = "") -> str:
+    """A command that waits behind a running job (/fetch, a dry run)."""
+    since = f", started {started}" if started else ""
+    return f"Waiting: this runs after {name}{since} (/end stops {name})."
+
+
+def waiting_now(client: TelegramClient, s: Settings, update: dict[str, Any]) -> bool:
+    """BOT-01 (14 Dec, 21:41 IST): on Cloud Run /status, /mailmode, /mailqueue, /applytoday
+    and /autoapply status, sent while /fetch ran, were answered 10 minutes later all together
+    and nothing said they wait. The webhook now says so at once, as the bot on your PC does
+    (Background.note); the command still runs after the job. True when it said so."""
+    message = update.get("message") or {}
+    chat = str((message.get("chat") or {}).get("id", ""))
+    name = CONTROL.running
+    if name is None or chat != str(s.telegram_chat_id) or not message.get("text"):
+        return False
+    client.send_message(chat, telegram_text(waiting_text(name, CONTROL.started), s))
+    return True
+
+
 class FetchGate:
     """P30 (F25-36, 5 Dec): the bot answers one update at a time, so a second /fetch waited
     in the queue and ran a whole second sweep after the first had ended; P22's "already
@@ -1881,7 +1901,7 @@ def run(
     if background:
         bg = Background(lambda update: handle_one(client, s, update, fetch, desk),
                         lambda update, name: client.send_message(chat, telegram_text(
-                            f"Waiting: this runs after {name} (/end stops {name}).", s)))
+                            waiting_text(name, CONTROL.started), s)))
     next_flush = clock() + ERROR_FLUSH_SECONDS
     try:
         _poll_loop(client, s, offset, started, fetch, desk, clock, sleep, restart, bg,
