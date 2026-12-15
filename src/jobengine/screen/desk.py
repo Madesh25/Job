@@ -81,7 +81,14 @@ from jobengine.strategy import runner as strategy_runner
 from jobengine.strategy import tips as tips_mod
 from jobengine.strategy.runner import StrategyDeps
 from jobengine.sweep.fulltext import blocked_hosts
-from jobengine.sweep.normalize import Rules, dedupe_key, place, remote_only, without_region
+from jobengine.sweep.normalize import (
+    Rules,
+    canon,
+    dedupe_key,
+    place,
+    remote_only,
+    without_region,
+)
 from jobengine.sweep.rank import Ranker
 from jobengine.track import commands as track_commands
 from jobengine.track import day_ledger
@@ -281,6 +288,11 @@ def matched_skills(body: list[str]) -> list[str]:
 
 def match_rows(body: list[str]) -> list[tuple[str, str]]:
     """(Strong | Transferable | Gap, the requirement) of the newest "Screening (" section."""
+    return [(kind, req) for kind, req, _skill in match_rows_with_skill(body)]
+
+
+def match_rows_with_skill(body: list[str]) -> list[tuple[str, str, str]]:
+    """(kind, the requirement, your skill it matched or "none") of the newest screening."""
     start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
     if start is None:
         return []
@@ -288,8 +300,30 @@ def match_rows(body: list[str]) -> list[tuple[str, str]]:
     for line in body[start + 1:]:
         if MATRIX_LINE.match(line):
             parts = [p.strip() for p in line.split("|")]
-            rows.append((parts[0], parts[1] if len(parts) > 1 else ""))
+            rows.append((parts[0], parts[1] if len(parts) > 1 else "",
+                         parts[2] if len(parts) > 2 else ""))
     return rows
+
+
+_ALL_OF = re.compile(r"\band\b|&", re.I)
+_ONE_OF = re.compile(r"\bor\b|\blike\b|such as|e\.g\.|\bone of\b|\bany of\b|/", re.I)
+
+
+def strong_names(requirement: str, skill: str) -> str:
+    """SMALL-01 (14 Dec, EY Cloud Security Engineer): "strong on ... PowerShell, Bash,
+    Python" named the job's whole list, PowerShell too, which you do not have: the job asks
+    for one of them and you match through Bash. From a requirement that names several
+    skills, only those your matched skill covers are shown (else your skill itself)."""
+    short = short_requirement(requirement)
+    names = requirement_skills(requirement)
+    mine = skill.split("(")[0].strip()
+    if len(names) < 2 or not mine or mine.casefold() == "none":
+        return short
+    if _ALL_OF.search(requirement) and not _ONE_OF.search(requirement):
+        return short  # "AWS, Terraform and Kubernetes": the job asks for all of them
+    key = canon(mine)
+    kept = [n for n in names if canon(n) and (canon(n) in key or key in canon(n))]
+    return ", ".join(kept) if kept else mine
 
 
 CARD_KEY = "pending.card"  # Notion Config (S11): "full" brings back the long /pending card
@@ -300,10 +334,10 @@ WHY_CHARS = 160
 def why_line(row: JobRow, body: list[str], permits: tuple[str, int] | None = None) -> str:
     """S11 (23 Nov): the verdict in one line, from the screening table (no AI): what you match
     strongly, how much is transferable, and a stated sponsorship."""
-    rows = match_rows(body)
+    rows = match_rows_with_skill(body)
     # P9 / F25-13: "strong on Strong knowledge of Azure Kubernetes Service (AKS) and ..."
-    strong = [short_requirement(req) for kind, req in rows if kind == "Strong" and req]
-    near = sum(1 for kind, _req in rows if kind == "Transferable")
+    strong = [strong_names(req, skill) for kind, req, skill in rows if kind == "Strong" and req]
+    near = sum(1 for kind, _req, _skill in rows if kind == "Transferable")
     parts = []
     if strong:
         parts.append("strong on " + ", ".join(strong[:2])

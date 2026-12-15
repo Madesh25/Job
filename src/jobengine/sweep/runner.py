@@ -919,7 +919,8 @@ def run_sweep(
                 max_pages=int((s.sweep.get("fulltext") or {}).get(
                     "backfill_pages", backfill.DEFAULT_PAGES)),
                 progress=say, state=state, today=today,
-                blocked=fulltext.blocked_hosts(s))
+                blocked=fulltext.blocked_hosts(s),
+                full_min=fulltext.Config.from_settings(s).full_min)
         except Exception:  # never fail a sweep over the backfill
             log.exception("descriptions for saved jobs failed")
 

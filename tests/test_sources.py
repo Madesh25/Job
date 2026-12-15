@@ -76,7 +76,9 @@ def test_generic_alert_keeps_tracking_link_without_requesting_it(monkeypatch):
     assert posting.title == "Site Reliability Engineer"
     assert posting.company == "Liffey Analytics Ltd"
     assert posting.location_text == "Cork, Ireland"
-    assert posting.url == "https://click.mailtrack.example.com/ls/click?upn=abc123def456&u=987"
+    # FETCH-04 (14 Dec): a tracking link without a readable address is not kept: IrishJobs'
+    # own search page for the title (never requested either)
+    assert posting.url == "https://www.irishjobs.ie/jobs/site-reliability-engineer?sort=2"
     assert posting.posting_id == gmail_alerts.fallback_posting_id(
         "IrishJobs.ie", "Site Reliability Engineer", "Liffey Analytics Ltd"
     )
@@ -106,7 +108,10 @@ def test_irish_alert_boards_use_the_card_parser(sender, board):
     [posting] = gmail_alerts.parse_alert(message, GMAIL_CFG)
     assert (posting.board, posting.title, posting.company, posting.location_text) == (
         board, "Cloud Engineer", "Liffey Analytics", "Galway")
-    assert posting.url == "https://track.example.com/c/1?u=job"  # stored, never requested
+    if board == "IrishJobs.ie":  # FETCH-04: IrishJobs' search page, never requested
+        assert posting.url == "https://www.irishjobs.ie/jobs/cloud-engineer?sort=2"
+    else:
+        assert posting.url == "https://track.example.com/c/1?u=job"  # stored, never requested
 
 
 def test_same_link_across_messages_kept_once():
