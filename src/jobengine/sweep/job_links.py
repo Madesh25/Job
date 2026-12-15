@@ -565,6 +565,25 @@ def _board_postings(deps: Deps, name: str, board: Any, role: str) -> list[Any]:
         return []
 
 
+# JD-04 (14 Dec, seen testing JD-02): for two waiting EY jobs EY's feed was read twice in one
+# /fetch, from its careers page (cached by the board) and from the board learned after the
+# first match (cached by the company). A board now has one key wherever it is read, and the
+# company's name points to the same list.
+def board_key(board: Any) -> str:
+    if board.ats == "workday":
+        return f"workday:{board.host}:{board.site}"
+    return f"{board.ats}:{board.token}:{board.host}"
+
+
+def board_postings(deps: Deps, name: str, board: Any, role: str,
+                   boards: dict[str, Any]) -> list[Any]:
+    """The board's postings, read once per lookup run (`boards` is its cache)."""
+    key = board_key(board)
+    if key not in boards:
+        boards[key] = _board_postings(deps, name, board, role)
+    return boards[key]
+
+
 def workday_board(deps: Deps, url: str) -> Any:
     """The Workday site of a link without its server part, or None."""
     from jobengine import http
@@ -642,7 +661,8 @@ def from_board(deps: Deps, company: str, role: str, city: str | None, country: s
         board = ats.Detector(deps.s, None, deps.get, None, deps.today).guess(target)
         if board is None and no_board is not None:
             no_board[key] = deps.today.isoformat()
-        boards[key] = _board_postings(deps, name, board, role) if board is not None else []
+        boards[key] = (board_postings(deps, name, board, role, boards)
+                       if board is not None else [])
     # A board guessed by the name counts as the company's job list only with jobs in the
     # row's country: another company may have the same name.
     if _in_country(boards[key], city, country):
@@ -987,12 +1007,10 @@ def _on_page(deps: Deps, final: str, html: str, company: str, role: str, city: s
 
     board = ats.board_in_page(final, html)
     if board is not None:
-        key = f"{board.ats}:{board.token}:{board.host}"
-        if key not in boards:
-            boards[key] = _board_postings(deps, without_region(company), board, role)
-        if _in_country(boards[key], city, country):
+        postings = board_postings(deps, without_region(company), board, role, boards)
+        if _in_country(postings, city, country):
             _listed()
-        found = _pick(deps, boards[key], role, city, country, how)
+        found = _pick(deps, postings, role, city, country, how)
         if found is not None:
             return found
     for url in title_links(final, html, role, city, country)[:MAX_JOB_LINKS]:
@@ -1025,12 +1043,10 @@ def _from_workday(deps: Deps, url: str, company: str, role: str, city: str | Non
     board = workday_board(deps, url)
     if board is None:
         return None
-    key = f"workday:{board.host}:{board.site}"
-    if key not in boards:
-        boards[key] = _board_postings(deps, without_region(company), board, role)
-    if _in_country(boards[key], city, country):
+    postings = board_postings(deps, without_region(company), board, role, boards)
+    if _in_country(postings, city, country):
         _listed()
-    return _pick(deps, boards[key], role, city, country, how)
+    return _pick(deps, postings, role, city, country, how)
 
 
 def from_site(deps: Deps, careers: str, company: str, role: str, city: str | None,
@@ -1047,12 +1063,10 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                              "careers page")
     board = ats.board_from_url(careers)
     if board is not None:  # a job system's link (HCLTech's job feed, 30 Oct: HTTP 406)
-        key = f"{board.ats}:{board.token}:{board.host}"
-        if key not in boards:
-            boards[key] = _board_postings(deps, without_region(company), board, role)
-        if _in_country(boards[key], city, country):
+        postings = board_postings(deps, without_region(company), board, role, boards)
+        if _in_country(postings, city, country):
             _listed()
-        return _pick(deps, boards[key], role, city, country, "company job board")
+        return _pick(deps, postings, role, city, country, "company job board")
     reads = [MAX_SITE_PAGES]
     renders = [MAX_RENDERS_PER_JOB]
     queue: list[tuple[str, str, int]] = [(careers, "careers page", 0)]
@@ -1598,7 +1612,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             return
         board = auto_boards.board_for(deps.state, company)
         if board is not None:
-            job_boards[key] = _board_postings(deps, name, board, role)
+            job_boards[key] = board_postings(deps, name, board, role, job_boards)
             log.info("job board of %s learned before: %s", company, board.ats)
 
     def learn(company: str, urls: list[str]) -> None:
