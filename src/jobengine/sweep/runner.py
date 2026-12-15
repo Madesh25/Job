@@ -36,6 +36,7 @@ from jobengine.sweep import (
     inbox_tidy,
     job_links,
     tidy_bodies,
+    tidy_links,
 )
 from jobengine.sweep.dedupe import IndexRow, create_plan, description_blocks, update_plan
 from jobengine.sweep.gate import strategy_gate
@@ -944,6 +945,14 @@ def run_sweep(
             summary.closed_checked = closed.checked
         except Exception:  # never fail a sweep over the link check
             log.exception("closed job check failed")
+
+    # Pass 4c (FETCH-07, 15 Dec): rows saved before FETCH-04 lose their mail tracking link
+    # (IrishJobs), once; nothing is opened.
+    if repo and not tidy_links.done(state):
+        try:
+            tidy_links.run(repo, state)
+        except Exception:  # never fail a sweep over the clean-up
+            log.exception("tidying old tracking links failed")
 
     # Pass 5 (DEV only, 2 Nov): old descriptions rewritten tidy, a batch per /fetch.
     if repo and tidy_bodies.enabled(s):
