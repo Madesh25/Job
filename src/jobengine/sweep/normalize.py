@@ -143,9 +143,15 @@ def _without_company(title: str, company: str | None) -> str:
 # RevoData "... <amount> A Year". It went into Role, the Apply pack and the Dedupe key.
 _MONEY = r"(?:[€$£]|eur|pln|zł|zl|usd|gbp)"
 _AMOUNT = rf"{_MONEY}?\s*\d[\d.,\s]*k?\s*{_MONEY}?"
+# FETCH-09 (15 Dec): Dutch and Polish endings too: Capgemini "Devops Engineer - <amount> -
+# <amount> Per Maand" (Adzuna NL), "... PLN/mies.", "... miesięcznie". The amount must come
+# first, so a title word like "uur" alone never goes.
+_PER = (r"(?:(?:a|an|per|/|na|op)\s*"
+        r"(?:month|year|annum|hour|day|week|maand|jaar|jaarbasis|uur|dag|mnd|"
+        r"miesiąc|mies|rok|godz|h)\b\.?|miesięcznie|rocznie|godzinowo)")
 _PAY = re.compile(
-    rf"\s*[-|,\u2013]?\s*{_AMOUNT}(?:\s*(?:-|\u2013|to)\s*{_AMOUNT})?"
-    r"\s*(?:a|an|per|/)\s*(?:month|year|annum|hour|day|week)\b.*$",
+    rf"\s*[-|,\u2013]?\s*{_AMOUNT}(?:\s*(?:-|\u2013|to|tot)\s*{_AMOUNT})?"
+    rf"\s*(?:brutto|netto|gross)?\s*{_PER}.*$",
     re.IGNORECASE)
 
 
