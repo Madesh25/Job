@@ -70,6 +70,22 @@ TRACKING_KEYS = frozenset({
 TARGET_KEYS = ("url", "u", "target", "redirect", "redirect_url", "dest", "destination", "link",
                "to", "goto", "r")
 TRACKING_HOSTS = ("click.", "track.", "links.", "link.", "email.", "e.")
+# FETCH-04 (14 Dec, full test): IrishJobs' click.irishjobs.ie links carry the job's address
+# encrypted, not in the query, so FETCH-02 kept the whole mail tracking link. The board's own
+# search page for the title is saved instead: no tracking, never opened by the bot (the board
+# is on fulltext.blocked_hosts), and one tap away for you. Same jobs are still found by
+# company, title and city (the Dedupe key), never by this link.
+SEARCH_PAGES = {"IrishJobs.ie": "https://www.irishjobs.ie/jobs/{path}?sort=2"}
+
+
+def search_page(board: str, title: str) -> str | None:
+    """The board's search page for a job title, or None when the board has none."""
+    from urllib.parse import quote
+
+    words = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    if board not in SEARCH_PAGES or not words:
+        return None
+    return SEARCH_PAGES[board].format(path=quote(words))
 
 
 def _target_in(href: str) -> str | None:
@@ -83,10 +99,11 @@ def _target_in(href: str) -> str | None:
     return None
 
 
-def job_link(board: str, href: str, posting_id: str | None) -> str:
+def job_link(board: str, href: str, posting_id: str | None, title: str = "") -> str:
     """The link to keep for a job in an alert: LinkedIn's bare job address (same host,
     /jobs/view/<id>/, no query); for the other boards the job's own address without the
-    mail's tracking (FETCH-02). Nothing is requested here."""
+    mail's tracking (FETCH-02), or the board's search page for the title when the address
+    cannot be read from the tracking link (FETCH-04). Nothing is requested here."""
     from urllib.parse import parse_qsl, urlencode, urlunsplit
 
     if board == "LinkedIn":
@@ -100,7 +117,9 @@ def job_link(board: str, href: str, posting_id: str | None) -> str:
         href = target  # IrishJobs and others: the address inside the tracking link
     parts = urlsplit(href)
     if not parts.hostname or parts.hostname.lower().startswith(TRACKING_HOSTS):
-        return href  # a tracking link without the address in it: kept, never opened
+        # A tracking link without the address in it: the board's search page for the title
+        # (FETCH-04), else kept as it is; never opened either way.
+        return search_page(board, title) or href
     pairs = parse_qsl(parts.query, keep_blank_values=True)
     if board in KEEP_KEYS:
         pairs = [(k, v) for k, v in pairs if k in KEEP_KEYS[board]]
@@ -242,7 +261,6 @@ def parse_alert(message: GmailMessage, gmail_cfg: Mapping[str, Any]) -> list[Raw
 
     postings = []
     for anchor, href, posting_id in found.values():
-        href = job_link(board, href, posting_id)
         lines = _lines(anchor)
         if not lines:
             continue
@@ -254,6 +272,7 @@ def parse_alert(message: GmailMessage, gmail_cfg: Mapping[str, Any]) -> list[Raw
         else:
             company, location, others, salary = card_fields(anchor, lines[0])
             title = title_only(lines[0])
+        href = job_link(board, href, posting_id, title)
         postings.append(
             RawPosting(
                 source=SOURCE,
