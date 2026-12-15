@@ -31,14 +31,16 @@ You may change exactly two things:
    in the owned terms list. Keep at least 5 main rows and at least 1 "Also worked with" row.
    Never list an item twice.
 2. Experience bullets. Insert or swap a few words inside existing bullets to use the job's
-   terms, only terms from the owned terms list or words already in that bullet, joined with
-   small connector words (and, with, using, for, on, in, via, to, of, across, including).
+   terms, joined with small connector words (and, with, using, for, on, in, via, to, of,
+   across, including).
    At most 8 inserted words per bullet and 25 in total. Never change a number, a company, a
    title, a date or a claim. Never add, remove, split, merge or reorder bullets.
-   "job_terms_for_bullets" lists the job's own words for skills the candidate has that no
-   bullet names yet. Use 2 to 4 of them, each in the one bullet whose work it truly
-   describes (for example "using Terraform" in a bullet about provisioning that infrastructure).
-   Leave bullet_edits empty only when no bullet's work matches any of them.
+   "job_terms_for_bullets" gives, per bullet id, the job's words that this bullet's own work
+   backs. Use up to 4 of them, each once and only in a bullet it is listed for, where it reads
+   naturally, never as a loose tail after the result ("..., with Python"). A skill the
+   candidate has but that is not listed for a bullet was not used in that work: never add it
+   there, unless correction_from_candidate asks for it in that bullet. Without the list and
+   without such a correction, leave bullet_edits empty.
 
 Never invent experience. Never use a long dash; use commas or a plain hyphen.
 If the job asks for a tool that is not owned, list it in gaps_reported, do not add it.
@@ -100,7 +102,7 @@ def user_prompt(
     previous: Plan | None = None,
     errors: list[str] | None = None,
     tips: list[str] | None = None,
-    job_terms: list[str] | None = None,
+    job_terms: dict[str, list[str]] | None = None,
 ) -> str:
     data: dict[str, Any] = {
         "job": {"company": job.company, "role": job.role, "country": job.country},
@@ -119,7 +121,7 @@ def user_prompt(
         data["correction_from_candidate"] = correction
     if tips:
         data["extra_tips"] = tips
-    if job_terms:  # RESUME-02: the job's words the bullets could use
+    if job_terms:  # RESUME-02, RESUME-11: bullet id -> the job's words it may use
         data["job_terms_for_bullets"] = job_terms
     return (
         # Compact JSON: indentation spaces are input tokens too.
@@ -159,7 +161,7 @@ def make_plan(
     errors: list[str] | None = None,
     key: str | None = None,
     tips: list[str] | None = None,
-    job_terms: list[str] | None = None,
+    job_terms: dict[str, list[str]] | None = None,
 ) -> Plan:
     raw = llm.complete_json(
         STAGE, SYSTEM_PROMPT,
@@ -168,4 +170,5 @@ def make_plan(
     )
     plan = parse_plan(raw, master)
     plan.forced_skills = []  # only the candidate's own "Add anyway" can force a skill
+    plan.bullet_words = {}  # only your Config and corrections allow a word in a bullet
     return plan

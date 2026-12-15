@@ -34,7 +34,7 @@ from jobengine.notion_repo import (
     resume_log_for,
 )
 from jobengine.reference import PROVIDERS, Reference
-from jobengine.resume import gate
+from jobengine.resume import bullet_words, gate
 from jobengine.resume.master import (
     MasterError,
     fake_blocks,
@@ -503,12 +503,17 @@ def connector_words(deps: ResumeDeps, config: ConfigStore) -> list[str]:
     return words or sorted(gate.CONNECTOR_WORDS)
 
 
-def _gate(deps: ResumeDeps, ctx: _Context, plan: Plan) -> list[str]:
+def _gate(
+    deps: ResumeDeps, ctx: _Context, plan: Plan, allowed: bullet_words.Allowed | None,
+) -> list[str]:
+    """`allowed`: the words you allowed per bullet (RESUME-11). None for a resume you already
+    saw and approve: its words are your decision, only the other rules are checked again."""
     return gate.check(
         ctx.master, plan, ctx.reference, sections=ctx.sections,
         connectors=connector_words(deps, ctx.config),
         max_per_bullet=int(deps.s.resume.get("max_words_per_bullet", 8)),
         max_total=int(deps.s.resume.get("max_words_total", 25)),
+        allowed=allowed,
     )
 
 
@@ -689,6 +694,23 @@ def build_resume(
         # you asked for keeps what the last version added to your skills tables.
         force_terms = list(dict.fromkeys([*force_terms, *added_skills(previous, ctx)]))
 
+    # RESUME-11: a word goes into a bullet only when the bullet's own text backs it, or when
+    # you said so: in Config, in an earlier correction for this job, or in this one.
+    allowed = bullet_words.merge(
+        bullet_words.from_config(ctx.config.get("resume.bullet_tools")
+                                 or deps.s.resume.get("bullet_tools"), ctx.master),
+        previous.bullet_words if previous is not None else {},
+        bullet_words.from_correction(correction, ctx.master, ctx.reference)
+        if force_terms is None else {})
+    earlier = None
+    if previous is not None:  # a version from before the rule: the AI must not copy its words
+        earlier = previous.model_copy(deep=True)
+        earlier.bullet_edits = [
+            e for e in previous.bullet_edits
+            if not gate.bullet_errors(
+                ctx.master, previous.model_copy(update={"bullet_edits": [e]}), ctx.reference,
+                connector_words(deps, ctx.config), allowed=allowed)]
+
     try:
         llm = deps.llm(ctx.config)
     except LLMError as exc:
@@ -705,8 +727,9 @@ def build_resume(
             plan = make_plan(llm, ctx.master, job, ctx.reference,
                              correction=(correction or "") + FORCE_NOTE
                              if force_terms is not None else correction,
-                             previous=plan or previous, errors=errors or None, key=key,
-                             tips=resume_tips, job_terms=bullet_terms(ctx.master, keywords))
+                             previous=plan or earlier, errors=errors or None, key=key,
+                             tips=resume_tips, job_terms=bullet_words.for_the_job(
+                                 ctx.master, keywords, ctx.reference, allowed))
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
         plain_names(plan, ctx.master)
@@ -735,10 +758,12 @@ def build_resume(
             return BuildOutcome(status="correction_refused", job_id=job_id, company=company,
                                 role=role, message=f"Correction not applied: "
                                                    f"{plan.correction_refused}\n{REFUSED_HINT}")
-        errors = _gate(deps, ctx, plan)
+        errors = _gate(deps, ctx, plan, allowed)
         if not errors:
             break
         log.info("gate errors (attempt %d): %s", attempt + 1, errors)
+        if all(gate.NOT_THERE in e for e in errors):
+            break  # RESUME-11: those edits are left out below, no second AI call for them
     left_out: list[str] = []
     if errors and plan is not None:
         # Keep what passed, leave out only what broke a rule (no extra LLM call).
@@ -752,7 +777,7 @@ def build_resume(
                 place_keywords(p, ctx.reference, keywords)
             if forced:  # the master's skills tables are back: list the forced skills again
                 force_skills(p, ctx.master, ctx.reference, correction or "", forced)
-            return _gate(deps, ctx, p)
+            return _gate(deps, ctx, p, allowed)
 
         plan, errors, left_out = salvage(plan, errors, ctx.master, keep_forced)
         if not errors:
@@ -765,7 +790,9 @@ def build_resume(
                      restored=merged_rows(restored, singles),
                      needed=rows_naming(plan, keywords or []) - set(singles))
         plan = fitted.plan
-        errors = _gate(deps, ctx, plan)
+        plan.bullet_words = bullet_words.used(
+            ctx.master, ((e.id, e.text) for e in plan.bullet_edits), allowed)
+        errors = _gate(deps, ctx, plan, allowed)
         if errors:
             return failed(RULES_FAILED.format(errors="; ".join(errors)))
         _html, pdf, fill = _render_checked(deps, ctx, plan)
@@ -1049,18 +1076,6 @@ def keep_main(plan: Plan, master: MasterResume, keywords: list[str]) -> None:
         if row is not None and row.label in asked and len(plan.skills_also) > 1:
             plan.skills_also.remove(row)
             plan.skills_main.append(row)
-
-
-# RESUME-02 (10 Dec, a resume per country; 14 Dec, Aptiv): every resume had word for word the
-# same experience bullets ("Experience: no words added"). The plans had "bullet_edits": [] and
-# no gate error: the AI was allowed to add the job's words but never asked to, nor told which.
-def bullet_terms(master: MasterResume, keywords: list[str] | None) -> list[str]:
-    """The job's keywords you have (ATS-01) that no bullet names yet, for the AI to use in
-    the bullets whose work they describe. The gate still checks every inserted word."""
-    from jobengine.apply import cover
-
-    text = "\n".join(b.text for b in master.bullets)
-    return [k for k in dict.fromkeys(keywords or []) if not cover._names(k, text)]
 
 
 def rows_naming(plan: Plan, keywords: list[str]) -> set[str]:
@@ -1452,7 +1467,7 @@ def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
         log.info("approve resume %s: reading the job and the plan", log_id)
         ctx = _context(deps, job_id, values)
         plan = stored_plan(deps, log_id, ctx.master)
-        errors = _gate(deps, ctx, plan)
+        errors = _gate(deps, ctx, plan, None)
         if errors:
             return FinaliseOutcome(status="failed", job_id=job_id,
                                    message=RULES_FAILED.format(errors="; ".join(errors)))
