@@ -491,11 +491,35 @@ def names_company(url: str, html: str, company: str, site: str = "") -> bool:
 
 # ---------------------------------------------------------------- step 1: job board
 
+# JD-02 (14 Dec): EY's "Junior Cloud Engineer/DevOps" (Katowice) was public on careers.ey.com
+# since 11 Dec and its LinkedIn row waited for /jd. EY's SuccessFactors feed was read with the
+# DevOps words only, newest first, and EY's feed is cut to its newest 50 jobs worldwide (too
+# large otherwise, 11 Oct): a Polish job three days old was not among them. The titles of the
+# company's waiting jobs are searched too, as you would in the site's search box.
+_GROUP = threading.local()  # .roles: the titles of the company's jobs this worker looks up
+
+
+def title_words(role: str) -> str:
+    """A title as search words: "Junior Cloud Engineer/DevOps" -> "Junior Cloud Engineer
+    DevOps" (no brackets, slashes or "@ Company" ending)."""
+    from jobengine.sweep.crossmatch import plain_title
+
+    return " ".join(re.findall(r"[^\W_]+", plain_title(role)))
+
+
+def _search_titles(role: str) -> tuple[str, ...]:
+    roles = list(getattr(_GROUP, "roles", None) or ()) or [role]
+    if role not in roles:
+        roles.insert(0, role)
+    return tuple(dict.fromkeys(w for w in (title_words(r) for r in roles) if w))
+
 
 def _board_postings(deps: Deps, name: str, board: Any, role: str) -> list[Any]:
     """Every posting of a job board. SmartRecruiters lists hundreds of jobs for a big
     company in pages: it is asked for the title instead, as its own search box would be
-    (ALTEN, 30 Oct: the board was found, the Polish job was not on its first pages)."""
+    (ALTEN, 30 Oct: the board was found, the Polish job was not on its first pages). A
+    SuccessFactors feed is also searched for the titles of the company's waiting jobs
+    (JD-02)."""
     from jobengine import http
     from jobengine.parallel import Budget
     from jobengine.sweep.boards import WORKDAY_DETAILS, _keep_all, read_board
@@ -519,8 +543,14 @@ def _board_postings(deps: Deps, name: str, board: Any, role: str) -> list[Any]:
             postings, _, _ = ats.workday(target, board, deps.get, deps.post, _keep_all,
                                          Budget(WORKDAY_DETAILS), deps.today, (role,), 1)
             return postings
-        return read_board(deps.s, target, board, get, deps.post, deps.page, deps.today,
-                          feed=deps.feed)
+        postings = read_board(deps.s, target, board, get, deps.post, deps.page, deps.today,
+                              feed=deps.feed)
+        if board.ats == "successfactors":
+            searched, _, _ = ats.successfactors(target, board, deps.feed or deps.page,
+                                                _keep_all, _search_titles(role))
+            known = {p.url for p in postings}
+            postings += [p for p in searched if p.url not in known]
+        return postings
     except http.HttpError as exc:
         log.info("job board of %s not read: %s", name, exc)
         return []
@@ -1710,6 +1740,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
 
     def company_jobs(group: list[tuple[str, dict[str, Any]]]) -> list[str]:
         labels = []
+        _GROUP.roles = [str(v.get("Role") or "") for _id, v in group]  # JD-02
         for page_id, values in group:
             CONTROL.check()  # after /end a worker stops before its next job
             _SHORT.hit = False
