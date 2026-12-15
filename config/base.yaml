@@ -456,6 +456,9 @@ sweep:
   job_links:
     enabled: true
     max_rows: 40
+    # Seconds the lookup may start new jobs in one /fetch (FETCH-06, 14 Dec: over 4 of 11
+    # minutes); jobs not looked up then are tried at the next /fetch.
+    max_seconds: 150
     # AI web searches per sweep: a company's careers page (remembered 60 days) or one job.
     max_searches: 40
     # Google's copy of a job whose site could not be checked (4 Nov). Off since 20 Nov (AI
@@ -694,6 +697,11 @@ sweep:
         Sittard: [sittard, geleen]
         Doetinchem: [doetinchem]
         Zutphen: [zutphen]
+        # FETCH-06 (14 Dec): "Kubernetes Engineer, 123inkt.nl, Nederhorst den Berg" was
+        # dropped by /alertcheck as place not recognised; with two towns next to it.
+        Nederhorst den Berg: [nederhorst den berg]
+        Huizen: [huizen]
+        Muiden: [muiden]
     Ireland:
       names: [ireland]
       cities:
