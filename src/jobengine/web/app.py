@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from jobengine import telegram_bot as tb
 from jobengine.bot_state import BotState, FakeBotState
@@ -245,6 +247,58 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
                  health=logged("health", health))
 
 
+# FETCH-05 (11 Dec): a /fetch stopped at "Tidying old descriptions: 61 of 74" and the chat
+# heard nothing until /status 10 minutes later. A /fetch runs on the worker thread after
+# Telegram has its answer, so Cloud Run saw no request at all and could stop the instance as
+# idle (min instances 0); the note about the lost /fetch (P22) waited for the next instance,
+# which only the next message started. Now, while the worker has a job, the service asks its
+# own /health once a minute, so Cloud Run sees it busy; and when Cloud Run stops the instance
+# anyway (it sends SIGTERM first), the lost /fetch is told at once.
+KEEP_AWAKE_SECONDS = 60
+
+
+def keep_awake(worker: Worker, ping: Callable[[], Any], stop: threading.Event,
+               every: float = KEEP_AWAKE_SECONDS) -> None:
+    """Until `stop`: every `every` seconds, `ping` while the worker has a job."""
+    while not stop.wait(every):
+        if worker.busy():
+            try:
+                ping()
+            except Exception as exc:  # the next minute tries again
+                log.info("keep-awake request failed: %s", exc)
+
+
+AWAKE_PATH = "/awake"  # a small web page: http.get_page reads web pages only
+
+
+def self_ping(s: Settings) -> Callable[[], Any] | None:
+    """A GET of the service's own /awake page (SERVICE_URL), or None without one. It goes
+    through http.get_page like every request of the bot (its safety checks)."""
+    if not s.service_url:
+        return None
+    url = s.service_url.rstrip("/") + AWAKE_PATH
+
+    def ping() -> None:
+        from jobengine import http
+
+        http.get_page(url, s, timeout=10)
+
+    return ping
+
+
+def tell_stopping(s: Settings, client: tb.TelegramClient, desk: Desk | None,
+                  worker: Worker) -> None:
+    """At shutdown: a /fetch still running is told now, not at the next start-up."""
+    if desk is None or not worker.busy():
+        return
+    try:
+        note = desk.interrupted_fetch()  # clears the note: the next start-up says nothing
+        if note is not None:
+            client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
+    except Exception:  # never stops the shutdown
+        log.warning("lost /fetch note not sent at shutdown", exc_info=True)
+
+
 def create_app(
     s: Settings,
     client: tb.TelegramClient,
@@ -255,9 +309,21 @@ def create_app(
     state: BotState | None = None,
     worker: Worker | None = None,
     verify: Verifier = google_verifier,
+    ping: Callable[[], Any] | None = None,
 ) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     worker = worker or Worker()
+    stop = threading.Event()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if ping is not None:  # FETCH-05
+            threading.Thread(target=keep_awake, args=(worker, ping, stop),
+                             name="jobengine-keep-awake", daemon=True).start()
+        yield
+        stop.set()
+        tell_stopping(s, client, desk, worker)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     recent = RecentUpdates(state or (desk.state if desk is not None else FakeBotState()))
     app.state.worker = worker
 
@@ -270,6 +336,10 @@ def create_app(
     @app.get("/healthz")
     def healthz() -> PlainTextResponse:
         return PlainTextResponse("ok")
+
+    @app.get(AWAKE_PATH)
+    def awake() -> HTMLResponse:  # FETCH-05: the keep-awake request while a job runs
+        return HTMLResponse("<!doctype html><title>ok</title><p>ok</p>")
 
     @app.post("/telegram/webhook")
     async def webhook(request: Request) -> JSONResponse:
@@ -406,4 +476,5 @@ def build_app(s: Settings) -> FastAPI:
             client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
     except Exception:  # never stops the start-up
         log.warning("interrupted run note not sent", exc_info=True)
-    return create_app(s, client, desk, desk_tasks(s, desk, client, fetch), fetch=fetch)
+    return create_app(s, client, desk, desk_tasks(s, desk, client, fetch), fetch=fetch,
+                      ping=self_ping(s))
