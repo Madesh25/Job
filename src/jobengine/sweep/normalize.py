@@ -261,6 +261,33 @@ def index_key(dedupe: str, company: str | None) -> str:
 VARIANT_WORDS = frozenset({"engineer", "inzynier"})
 
 
+# FETCH-15 (16 Dec, /fetch 15:42): Adzuna gave ITDS's "Mid-Level Kubernetes & Cloud DevOps
+# Engineer" as "Mid-Level Kubernetes & Cloud", and Experis's "DevOps Engineer (Python,
+# AI/GenAI, Kubernetes)" as "DevOps Engineer Python": other keys, saved twice. At one company
+# and place, a title whose words are all in the other's is the same job, unless the longer one
+# adds a seniority ("DevOps Engineer" and "Senior DevOps Engineer" stay two) or the shorter is
+# too short to tell (fewer than 3 words).
+SENIORITY_WORDS = frozenset("senior sr junior jr lead principal staff head intern trainee "
+                            "mid medior regular chief expert graduate".split())
+MIN_SHORT_WORDS = 3
+
+
+def same_job_titles(a: str, b: str) -> bool:
+    """Two canonical titles (a Dedupe key's title part) of one job: see SENIORITY_WORDS."""
+    wa, wb = set(a.split()), set(b.split())
+    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    if len(short) < MIN_SHORT_WORDS or short == long_ or not short <= long_:
+        return False
+    return not (long_ - short) & SENIORITY_WORDS
+
+
+def key_parts(key: str) -> tuple[str, str, str]:
+    """(company, title, place) of a Dedupe key."""
+    company, _, rest = key.partition("|")
+    title, _, place = rest.partition("|")
+    return company, title, place
+
+
 def variant_key(key: str) -> str:
     """A Dedupe key with "engineer" left out of its title part: "lepaya|devsecops|amsterdam"
     for both "DevSecOps" and "DevSecOps Engineer". A title of only such words is kept."""

@@ -56,11 +56,13 @@ from jobengine.sweep.normalize import (
     Rules,
     dedupe_key,
     index_key,
+    key_parts,
     normalize,
     parse_active_countries,
     place,
     place_allowed,
     remote_only,
+    same_job_titles,
     senior_in_text,
     title_scope,
     variant_key,
@@ -592,6 +594,19 @@ def run_sweep(
     for key, row in index.items():
         variant = variant_key(key)
         by_variant[variant] = None if variant in by_variant else row
+    # FETCH-15: the same job under a shorter or longer title (normalize.same_job_titles), at
+    # one company and place, when that names exactly one row.
+    by_place: dict[tuple[str, str], list[tuple[str, IndexRow]]] = {}
+    for key, row in index.items():
+        firm, title, where = key_parts(key)
+        by_place.setdefault((firm, where), []).append((title, row))
+
+    def same_titled(key: str) -> IndexRow | None:
+        firm, title, where = key_parts(key)
+        hits = {id(row): row for other, row in by_place.get((firm, where), [])
+                if same_job_titles(other, title)}
+        return next(iter(hits.values())) if len(hits) == 1 else None
+
     # 16 Nov: Motorola renamed a job on its job board ("Junior" added); the new title made a
     # new Dedupe key and a second row, although the old row named the same posting. A posting
     # already on a row is that row (the first row that names it).
@@ -766,7 +781,8 @@ def run_sweep(
             row = (index.get(outcome.dedupe_key)
                    or (by_posting.get(outcome.posting_ref) if _real_ref(outcome.posting_ref)
                        else None)
-                   or by_variant.get(variant_key(outcome.dedupe_key)))
+                   or by_variant.get(variant_key(outcome.dedupe_key))
+                   or same_titled(outcome.dedupe_key))
             old = row is None and too_old(outcome, today,
                                           age_limit(outcome.source, max_age, ats_age))
             if outcome.source == gmail_alerts.SOURCE and row is None:
