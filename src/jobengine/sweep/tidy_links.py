@@ -17,8 +17,12 @@ Management It Infrastructure - <amount> A Month", RevoData "... A Year", TreeHou
 Month" (Adzuna). They get the title without the pay (normalize.without_pay, the rule new rows
 follow) and their Dedupe key built again.
 
+FETCH-14 (16 Dec): rows of every board with the job's own city or country at the end of the
+title (Solas IT Recruitment "Azure Platform Engineer / Dev Ops Engineer \u2013 Dublin") lose it
+the same way (normalize.without_place), and their Dedupe key is built again.
+
 The pass runs until it has gone through every row once (Bot State `sweep.tidy_links`, now
-version 3, so it runs once more on DEV); a row that could not be written is tried at the next
+version 4, so it runs once more on DEV); a row that could not be written is tried at the next
 /fetch.
 """
 
@@ -30,7 +34,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jobengine.notion_repo import JobsRepo, select_filter
-from jobengine.sweep.normalize import dedupe_key, without_cut, without_pay
+from jobengine.sweep.normalize import dedupe_key, without_cut, without_pay, without_place
 from jobengine.sweep.sources.gmail_alerts import (
     SEARCH_PAGES,
     TRACKING_HOSTS,
@@ -41,7 +45,7 @@ from jobengine.sweep.sources.gmail_alerts import (
 log = logging.getLogger("jobengine.sweep")
 
 KEY = "sweep.tidy_links"  # bot_state: {"version": n, "done": true}
-VERSION = 3  # 2: FETCH-09, cut titles; 3: FETCH-10, the pay in old titles
+VERSION = 4  # 2: FETCH-09, cut titles; 3: FETCH-10, the pay in old titles; 4: FETCH-14
 EARLIER = "Earlier link"
 LEFT_OUT = "its mail tracking link, left out (FETCH-07)"
 
@@ -52,6 +56,7 @@ class Result:
     lines: int = 0  # "Earlier link" lines without the tracking link now
     titles: list[str] = field(default_factory=list)  # "Company, Role": cut title made whole
     paid: list[str] = field(default_factory=list)  # "Company, Role": the pay left out (FETCH-10)
+    placed: list[str] = field(default_factory=list)  # "Company, Role": no place (FETCH-14)
     failed: int = 0
 
 
@@ -94,15 +99,16 @@ def _uncut(board: str, values: dict[str, Any], url: str) -> dict[str, Any]:
 
 
 def _unpaid(values: dict[str, Any]) -> dict[str, Any]:
-    """The new Role and Dedupe key of a row whose title still has the pay, or {} (FETCH-10)."""
+    """The new Role and Dedupe key of a row whose title still has the pay (FETCH-10) or the
+    job's own place at its end (FETCH-14), or {}."""
     role = str(values.get("Role") or "")
-    clean = without_pay(role)
+    city = str(values.get("City") or "") or None
+    country = str(values.get("Country") or "")
+    clean = without_place(without_pay(role), city, country)
     if clean == role:
         return {}
-    city = str(values.get("City") or "") or None
     return {"Role": clean,
-            "Dedupe key": dedupe_key(str(values.get("Company") or ""), clean, city,
-                                     str(values.get("Country") or ""))}
+            "Dedupe key": dedupe_key(str(values.get("Company") or ""), clean, city, country)}
 
 
 def run(repo: JobsRepo, state: Any) -> Result:
@@ -135,14 +141,15 @@ def run(repo: JobsRepo, state: Any) -> Result:
             props = _unpaid(values)
             if props:
                 repo.update(page_id, props)
-                result.paid.append(label)
+                role = str(values.get("Role") or "")
+                (result.paid if without_pay(role) != role else result.placed).append(label)
         except Exception as exc:  # tried again at the next /fetch
             result.failed += 1
             log.info("pay in the title of %s not left out: %s", label, exc)
     if state is not None and not result.failed:
         state.set(KEY, {"version": VERSION, "done": True})
-    if result.urls or result.lines or result.titles or result.paid:
+    if result.urls or result.lines or result.titles or result.paid or result.placed:
         log.info("old rows tidied: %d URLs, %d earlier-link lines, %d cut titles, %d titles "
-                 "without the pay", len(result.urls), result.lines, len(result.titles),
-                 len(result.paid))
+                 "without the pay, %d without the place", len(result.urls), result.lines,
+                 len(result.titles), len(result.paid), len(result.placed))
     return result

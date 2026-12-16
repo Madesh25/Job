@@ -190,11 +190,36 @@ def without_cut(title: str) -> str:
     return kept.strip(" -|,/&") or text
 
 
-def saved_role(title: str, company: str | None) -> str:
+# FETCH-14 (16 Dec, Solas IT Recruitment on LinkedIn): "Azure Platform Engineer / Dev Ops
+# Engineer \u2013 Dublin" kept the city in Role, and the Dedupe key had it twice
+# ("...dev ops engineer dublin|dublin"): the same job from a source without "\u2013 Dublin" would
+# be saved again. A last part that is the job's own city or country goes: after " - ", " | ",
+# a comma or in brackets. A dash inside a word ("Dev-Ops") is not a separator.
+_PLACE_TAIL = re.compile(
+    r"(?:\s+[-\u2013\u2014|]\s+|\s*,\s*|\s*\()\s*([^-\u2013\u2014|,()]+?)\s*\)?\s*$")
+
+
+def without_place(title: str, city: str | None, country: str | None) -> str:
+    """The title without its job's own city or country at the end ("\u2013 Dublin",
+    ", Ireland", "(Dublin)"); the title itself when nothing else would be left."""
+    text = title or ""
+    places = {canon_city(city), canon(city), canon(country)} - {""}
+    for _ in range(2):  # "- Dublin, Ireland": the country, then the city
+        found = _PLACE_TAIL.search(text)
+        if not found or not ({canon_city(found.group(1)), canon(found.group(1))} & places):
+            break
+        text = text[:found.start()]
+    return text.strip(" -|,/") or (title or "")
+
+
+def saved_role(title: str, company: str | None, city: str | None = None,
+               country: str | None = None) -> str:
     """The title as the row's Role: without an "@ Company" ending that names the posting's
     company (FETCH-01, 9 Dec: "GCP Platform Engineer (B2B) @ Reply Polska" was saved whole;
-    /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06)."""
-    title = without_cut(without_pay(" ".join((title or "").split())))
+    /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06), and
+    the job's own city or country at the end (FETCH-14)."""
+    title = without_place(without_cut(without_pay(" ".join((title or "").split()))), city,
+                          country)
     found = re.search(r"\s+@\s+(.+)$", title)
     if not found or not company:
         return title
@@ -209,8 +234,8 @@ def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     and a trailing country or generic word of the company are left out, and so is an
     "@ Company" ending of the title)."""
     place = canon_city(city) if city else canon(country)
-    role = _without_company(
-        canon_title(_AT_COMPANY.sub("", without_cut(without_pay(title or "")))), company)
+    role = _without_company(canon_title(without_place(
+        _AT_COMPANY.sub("", without_cut(without_pay(title or ""))), city, country)), company)
     return f"{dedupe_company(company)}|{role}|{place}"
 
 
@@ -587,7 +612,7 @@ def normalize(
         source=raw.source,
         board=raw.board,
         company=raw.company.strip(),
-        role=saved_role(raw.title, raw.company),
+        role=saved_role(raw.title, raw.company, city, country),
         city=city,
         country=country,
         url=raw.url,
