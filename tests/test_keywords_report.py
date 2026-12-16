@@ -39,14 +39,14 @@ def test_keywords_command(desk):  # noqa: F811
     desk.repo.rows["pl-clean"]["Status"] = "Applied"
     text = talk(desk, "/keywords").sent[0][1]
     assert text.startswith("[LOCAL] LinkedIn keywords: the ")
-    assert "kubernetes: 1 job (you have it)" in text
+    assert "Kubernetes: 1 job (you have it)" in text  # F26-09: proper names
     rows = dict(ConfigStore.fake()._rows)
     rows["profile.linkedin_headline"] = ConfigRow(key="profile.linkedin_headline",
                                                   value="DevOps | Kubernetes")
     desk.deps.config = lambda: ConfigStore(rows)
     text = talk(desk, "/keywords").sent[0][1]
-    assert "kubernetes: 1 job (on your profile)" in text
-    assert "terraform: 1 job (you have it, NOT on your profile: add it)" in text
+    assert "Kubernetes: 1 job (on your profile)" in text
+    assert "Terraform: 1 job (you have it, NOT on your profile: add it)" in text
 
 
 def test_first_digest_of_the_month_reminds(desk):  # noqa: F811

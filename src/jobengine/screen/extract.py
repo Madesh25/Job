@@ -7,13 +7,14 @@ treated as "not stated". Nothing is inferred.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
 from pydantic import ValidationError
 
 from jobengine.jdtrim import trim_jd
-from jobengine.llm import LLMClient
+from jobengine.llm import DEFAULT_MODEL, LLMClient, LLMError, use_claude_once
 from jobengine.screen.models import Extraction, Language, Quoted, Requirement
 
 STAGE = "score"
@@ -25,7 +26,17 @@ STOPWORDS = frozenset(
     "you your will using use".split()
 )
 
+log = logging.getLogger(__name__)
+
 MAX_REQUIREMENTS = 10
+# AI-MIX-05 (8 Dec): deepseek-v4-flash once kept no requirement of MongoDB's full
+# description ("no requirements found"). A full description with fewer than
+# tiering.MIN_REQUIREMENTS named requirements is asked again once with this note, then once
+# on Haiku when the stage runs on another model.
+REQUIREMENTS_AGAIN = (
+    "\n\nThis is the full job description. List every requirement it states in "
+    "mandatory_requirements or nice_to_have, each with a quote copied word for word from the "
+    "text above.")
 MAX_NICE = 6
 MAX_OUTPUT_TOKENS = 1500
 
@@ -57,7 +68,9 @@ Rules:
   belong in nice_to_have, never in mandatory_requirements.
 - At most 10 mandatory_requirements and 6 nice_to_have, the most important first.
 - "terms" are the concrete technology or skill names, for example ["Kubernetes"] or
-  ["AWS", "Terraform"]. Kind "tool" is a named technology or product, never a general
+  ["AWS", "Terraform"]. When a requirement names a kind of skill and gives examples
+  ("scripting languages (e.g. Bash, Python)", "CI/CD tools such as Jenkins"), the terms are
+  the examples: ["Bash", "Python"]. Kind "tool" is a named technology or product, never a general
   phrase like "build tooling" or "CI/CD pipelines".
 - years_required_min is the minimum years of experience the candidate must have: when
   several requirements are stated ("5 years in IT, 2 years in a similar role"), the largest
@@ -125,11 +138,52 @@ VISA_WORDS = re.compile(r"visa|sponsor|work(?:ing)? permit|residence permit|perm
                         re.I)
 
 
+# SCREEN-02 (9 Dec, Air Apps): "open to support with relocation" became "Sponsorship
+# stated". A relocation sponsorship or package is moving help, not a visa.
+RELOCATION_ONLY = re.compile(r"relocation\s+(?:sponsor\w*|support\w*|packages?|assistance|"
+                             r"bonus|budget|help)", re.I)
+
+
 def _sponsorship(item: Quoted, dropped: list[str]) -> Quoted:
-    if item.value == "stated_yes" and not VISA_WORDS.search(str(item.quote or "")):
+    quote = RELOCATION_ONLY.sub(" ", str(item.quote or ""))
+    if item.value == "stated_yes" and not VISA_WORDS.search(quote):
         dropped.append("sponsorship")
         return Quoted(value="not_mentioned")
     return item
+
+
+# AI-MIX-07 (8 Dec, retest 2): a requirement's text is its quote, at most 12 words, and
+# MongoDB's came out as "Kubernetes Operators or extending the", a gap cut mid-phrase in the
+# Gaps column and /prep. The text now runs to the end of the phrase in the description.
+CLAUSE_END = re.compile(r"[.;:!?\n\u2022]|\)")
+MAX_TEXT_WORDS = 16
+DANGLING = frozenset("a an the or and of to with for in on by as at from into using such like "
+                     "including via within e.g. i.e.".split())
+
+
+def phrase_text(quote: str, jd: str) -> str:
+    """A quote that looks cut (it ends on "the", "or"... or inside a bracket), completed to
+    the end of its phrase in the description (at most MAX_TEXT_WORDS words), without a
+    dangling word at the end. A complete quote is kept as it is."""
+    words = quote.split()
+    if not words:
+        return quote
+    if words[-1].strip(",").lower() not in DANGLING and quote.count("(") <= quote.count(")"):
+        return quote
+    found = re.search(r"\s+".join(map(re.escape, words)), jd, re.I)
+    if found:
+        rest = jd[found.end():]
+        stop = CLAUSE_END.search(rest)
+        tail = rest[:stop.start() + (1 if stop and stop.group() == ")" else 0)] if stop \
+            else rest
+        words = [*words, *tail.split()]
+    words = words[:MAX_TEXT_WORDS]
+    while len(words) > 1 and words[-1].strip(",").lower() in DANGLING:
+        words.pop()
+    text = " ".join(words).rstrip(",")
+    if text.count("(") > text.count(")"):  # cut inside brackets: drop the open bracket part
+        text = text[:text.rfind("(")].rstrip(" ,")
+    return text or quote
 
 
 def _items(raw: Any, model: type, jd: str, dropped: list[str], name: str,
@@ -140,7 +194,9 @@ def _items(raw: Any, model: type, jd: str, dropped: list[str], name: str,
                 and "value" in entry:
             continue  # "not stated" written out as an item: nothing to keep or drop
         if model is Requirement and isinstance(entry, dict) and not entry.get("text"):
-            entry = {**entry, "text": entry.get("quote") or ", ".join(entry.get("terms") or [])}
+            quote = str(entry.get("quote") or "")
+            entry = {**entry, "text": phrase_text(quote, jd) if quote
+                     else ", ".join(entry.get("terms") or [])}
         try:
             item = model.model_validate(entry)
         except ValidationError:
@@ -195,14 +251,43 @@ def check_quotes(raw: dict[str, Any], jd: str) -> tuple[Extraction, list[str]]:
 
 def extract(
     llm: LLMClient, *, title: str, company: str, country: str, jd: str, key: str | None = None,
+    full: bool = False,
 ) -> tuple[Extraction, list[str]]:
     """One LLM call per job, then the quote check. The LLM gets only the job text: never
-    contacts, emails or phone numbers."""
-    raw = llm.complete_json(
-        STAGE, SYSTEM_PROMPT, request_text(title, company, country, jd), key=key,
-        max_tokens=MAX_OUTPUT_TOKENS,
-    )
-    return check_quotes(raw, jd)
+    contacts, emails or phone numbers. `full` (the whole description, not a snippet,
+    AI-MIX-05): fewer than MIN_REQUIREMENTS named requirements are asked again once, then
+    once on Haiku when the stage runs on another model; the answer naming the most wins."""
+    from jobengine.screen.tiering import MIN_REQUIREMENTS, requirement_count
+
+    def ask(note: str = "") -> tuple[Extraction, list[str]]:
+        raw = llm.complete_json(
+            STAGE, SYSTEM_PROMPT, request_text(title, company, country, jd) + note, key=key,
+            max_tokens=MAX_OUTPUT_TOKENS,
+        )
+        return check_quotes(raw, jd)
+
+    ext, dropped = ask()
+    if not full or requirement_count(ext) >= MIN_REQUIREMENTS:
+        return ext, dropped
+    for attempt in ("again", "claude"):
+        undo = use_claude_once(llm, STAGE) if attempt == "claude" else (lambda: None)
+        if undo is None:
+            break
+        log.info("%s at %s: %d requirements kept (%s dropped), asking %s", title, company,
+                 requirement_count(ext), len(dropped),
+                 "again" if attempt == "again" else DEFAULT_MODEL)
+        try:
+            more, more_dropped = ask(REQUIREMENTS_AGAIN)
+        except LLMError as exc:  # the first answer stands
+            log.warning("requirements asked again for %s failed: %s", company, exc)
+            break
+        finally:
+            undo()
+        if requirement_count(more) > requirement_count(ext):
+            ext, dropped = more, more_dropped
+        if requirement_count(ext) >= MIN_REQUIREMENTS:
+            break
+    return ext, dropped
 
 
 def request_text(title: str, company: str, country: str, jd: str) -> str:

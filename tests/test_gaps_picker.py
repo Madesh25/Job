@@ -18,8 +18,10 @@ def picker(d):
 def test_the_picker_lists_skill_names_that_are_not_yours(desk):  # noqa: F811
     reply = picker(desk)
     assert reply.column  # one button per row
+    # P9 (4 Dec): "Experience designing CI/CD pipelines" is the skill CI/CD pipelines now;
+    # Kubernetes (yours) is still left out.
     assert reply.buttons == [("☐ Istio", "gt:pl-clean:0"), ("☐ Kafka", "gt:pl-clean:1"),
-                             ("Cancel", "gx:pl-clean")]  # a sentence and Kubernetes left out
+                             ("☐ CI/CD pipelines", "gt:pl-clean:2"), ("Cancel", "gx:pl-clean")]
 
 
 def test_ticking_two_and_rebuilding_once_adds_both(desk):  # noqa: F811

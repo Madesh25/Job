@@ -126,8 +126,33 @@ def test_configured_org_and_remembered_none():
                 finder.GITHUB_ORGS: "Vistula Cloud = vistula-cloud"})
     assert finder.github_org_known(d, d.config(), "Vistula Cloud Sp. z o.o.") == "vistula-cloud"
     d = make(**{finder.GITHUB_SWITCH: "on"})
-    d.state.set("github_org:vistula cloud", {"org": ""})
+    d.state.set("github_org:vistula cloud", {"org": "", "at": date.today().isoformat()})
     result = find_contacts(d, PL)
     assert not any(c.source == "GitHub" for c in result.contacts)
-    assert "github: no public organisation on vistula.example.com for Vistula Cloud" in \
-        result.notes
+    assert ("github: no public organisation on vistula.example.com for Vistula Cloud (if it "
+            "has one, add it in Notion Config contacts.github_orgs)") in result.notes
+    # F26-13: a "none found" from before 7 Dec (no date) or a month old is looked up again.
+    d.state.set("github_org:vistula cloud", {"org": ""})
+    assert finder.github_org_known(d, d.config(), "Vistula Cloud") is None
+    d.state.set("github_org:vistula cloud", {"org": "", "at": "2026-01-01"})
+    assert finder.github_org_known(d, d.config(), "Vistula Cloud") is None
+
+
+def test_the_plain_org_name_is_tried_when_the_search_finds_none():
+    """F26-13 (7 Dec, Full test 1 E-01): MongoDB has github.com/mongodb."""
+    asked = []
+
+    def request(method, url, params=None, headers=None, json_body=None):
+        asked.append(url.rsplit("/", 1)[-1])
+        if url.endswith("/search/users"):
+            return {"items": []}
+        if url.endswith("/orgs/mongodb"):
+            return {"blog": "https://www.mongodb.com/"}
+        raise http.HttpError("GET failed", 404)
+
+    deps = ProviderDeps(s=load_settings(), request=request, search_titles={}, patterns=None)
+    assert github.direct_logins("MongoDB", "mongodb.com") == ["mongodb"]
+    assert github.find_org("MongoDB", "mongodb.com", deps, lambda name: None) == ("mongodb", 2)
+    assert github.direct_logins("Vistula Cloud", "vistula.pl") == [
+        "vistula", "vistulacloud", "vistula-cloud"]
+    assert github.find_org("Acme Labs", "acme.example.com", deps, lambda n: None) == (None, 4)

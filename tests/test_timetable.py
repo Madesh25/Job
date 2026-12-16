@@ -73,3 +73,18 @@ def test_timetable_names_the_coming_public_holidays():
     d._track_now = Clock(day=1)  # 1 to 14 Oct: none
     text = d.timetable_command()[0].text
     assert "No public holiday in Poland, the Netherlands or Ireland in the next 14 days." in text
+
+
+def test_every_day_lines_come_in_time_order():
+    """3 Dec (Phase 24): they came in the order of the code (06:30, 07:30, 21:30, 12:30 ...)."""
+    import re
+
+    d = make_desk_tmp()
+    text = d.timetable_command()[0].text
+    day = text.split("Every day:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    starts = [line[:5] for line in day if re.match(r"\d\d:\d\d ", line)]
+    assert starts == sorted(starts) and len(starts) >= 8
+    approvals = day.index(next(line for line in day if "Approvals:" in line))
+    assert day[approvals - 1].startswith("07:00 Autopilot")  # a sub-line stays with its item
+    holidays = next(i for i, line in enumerate(day) if line.startswith("   No "))
+    assert "Mails to Ireland" in day[holidays - 1]

@@ -37,7 +37,10 @@ REF = "Ref DRY-"
 _lock = threading.Lock()  # 3 forms at a time record their runs together
 FORMS = (("greenhouse", "Greenhouse"), ("lever.co", "Lever"), ("ashbyhq", "Ashby"),
          ("workable", "Workable"), ("recruitee", "Recruitee"), ("personio", "Personio"),
-         ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"))
+         ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"),
+         # AUTO-MON-03 E (16 Dec): site types of the /dryrun tests, counted apart too
+         ("myworkdaysite", "Workday"), ("jobvite", "Jobvite"),
+         ("smartrecruiters", "SmartRecruiters"), ("join.com", "JOIN"))
 NUMBERED = re.compile(r"^\s*(\d{1,2})\s*[=:.)-]\s*(.+)$", re.S)
 
 
@@ -83,6 +86,47 @@ def _count_site(state: Any, url: str) -> None:
     state.set(BY_SITE_KEY, {"counts": counts})
 
 
+# AUTO-MON-03 E (16 Dec): how the dry runs of each site type went, to see which types are
+# ready for auto-submit (apply.approvals_per_site). Kept apart from the 50 kept runs, so the
+# counts last. Bot State {"counts": {"Greenhouse": {"complete": 3, "partly": 1, ...}}}.
+TALLY_KEY = "dryrun.site_tally"
+OUTCOMES = ("complete", "partly", "blocked")
+
+
+def outcome(stopped: str, answers: Sequence[Answer]) -> str:
+    """"blocked" (nothing filled: a captcha, a login, a refusal, no form), "partly" (a
+    required question left empty) or "complete" (every required question answered)."""
+    if stopped:
+        return "blocked"
+    open_ = [a for a in answers if a.field.required and (a.value is None or a.note)]
+    return "partly" if open_ else "complete"
+
+
+def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer]) -> str:
+    """Count one dry run for its site type; returns its outcome."""
+    kind = outcome(stopped, answers)
+    if state is None:
+        return kind
+    with _lock:
+        counts = dict(((state.get(TALLY_KEY) or {}).get("counts")) or {})
+        site = dict(counts.get(site_key(url)) or {})
+        site[kind] = int(site.get(kind) or 0) + 1
+        counts[site_key(url)] = site
+        state.set(TALLY_KEY, {"counts": counts})
+    return kind
+
+
+def tally_line(state: Any) -> str:
+    """"Dry runs per site type (complete/partly/blocked): Greenhouse 3/1/0, Workday 0/0/2."""
+    counts = ((state.get(TALLY_KEY) if state is not None else None) or {}).get("counts") or {}
+    if not counts:
+        return "Dry runs per site type: none counted yet."
+    parts = [f"{site} " + "/".join(str(int((c or {}).get(k) or 0)) for k in OUTCOMES)
+             for site, c in sorted(counts.items(),
+                                   key=lambda kv: -sum(int(v or 0) for v in kv[1].values()))]
+    return "Dry runs per site type (complete/partly/blocked): " + ", ".join(parts) + "."
+
+
 def _runs(state: Any) -> list[dict[str, Any]]:
     return list(((state.get(KEY) or {}).get("items")) or []) if state is not None else []
 
@@ -97,12 +141,35 @@ def record(state: Any, *, job: str, job_id: str, url: str, shot: Path | None,
     """Keep a finished dry run for the buttons; returns its id."""
     run_id = secrets.token_hex(4)
     items = [{"q": a.field.label, "a": a.value, "source": a.source} for a in filled(answers)]
+    # FEAT-05: the required questions it had no answer for (the form waits for you).
+    open_ = [a.field.label for a in answers
+             if a.field.required and (a.value is None or a.note)][:MAX_OPEN]
     with _lock:
         _save(state, [*_runs(state), {
             "id": run_id, "at": now.isoformat(timespec="seconds"), "job": job,
             "job_id": job_id, "url": url, "form": form_type(url),
-            "shot": str(shot) if shot else "", "answers": items, "status": "new"}])
+            "shot": str(shot) if shot else "", "answers": items, "open": open_,
+            "status": "new"}])
     return run_id
+
+
+MAX_OPEN = 5
+
+
+def waiting_for_you(state: Any, since: datetime) -> list[dict[str, Any]]:
+    """Dry runs not reviewed yet that stopped on a required question without an answer
+    (FEAT-05), newest first."""
+    out = []
+    for run in reversed(_runs(state)):
+        if run.get("status") != "new" or not run.get("open"):
+            continue
+        try:
+            at = datetime.fromisoformat(str(run.get("at")))
+        except ValueError:
+            continue
+        if at.replace(tzinfo=None) >= since.replace(tzinfo=None):
+            out.append(run)
+    return out
 
 
 def get(state: Any, run_id: str) -> dict[str, Any] | None:

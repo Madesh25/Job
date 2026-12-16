@@ -21,8 +21,9 @@ def test_save_replace_list_and_delete():
                                       "3. Driver license = No")
     assert answers.command(state, "delete 1") == "Deleted: years of terraform"
     assert answers.command(state, "delete 5").startswith("There is no answer 5.")
+    # F26-13 (D-02): the names of one question are one line in the pack.
     assert answers.pack_lines(state) == ["", "Your saved answers (/answers)",
-                                         "- Driving licence No", "- Driver license No"]
+                                         "- Driving licence / Driver license No"]
 
 
 def test_empty_pack_part_says_how_to_add():

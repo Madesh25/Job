@@ -49,8 +49,9 @@ import json
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
@@ -60,7 +61,7 @@ from bs4 import BeautifulSoup
 from jobengine import textblocks
 from jobengine.notion_repo import JobsRepo, select_filter
 from jobengine.safety import SafetyError
-from jobengine.sweep import fulltext, normalize
+from jobengine.sweep import fulltext, normalize, render
 from jobengine.sweep.crossmatch import DESCRIPTION_HEADER, plain_title, title_key
 from jobengine.sweep.dedupe import DESCRIPTION_BLOCK_CHARS, DESCRIPTION_MAX_BLOCKS, link_rank
 from jobengine.sweep.normalize import canon, canon_city, canon_company, without_region
@@ -82,8 +83,9 @@ MAX_BODY_READS = 200  # pages read in one sweep to see whether a description is 
 NO_BOARD_DAYS = 14  # a company without a job board or careers page is asked again after
 # Browser pages for one job: one site never uses the whole budget. 13 Nov: 2 -> 4 (11 jobs
 # stopped at 2 while 63 of the /fetch's pages were unused); a page opened before in the same
-# /fetch costs nothing (render.Renderer keeps it).
-MAX_RENDERS_PER_JOB = 4
+# /fetch costs nothing (render.Renderer keeps it). 17 Nov: 4 -> 6 (16 Nov: Alliander and
+# 1dea stopped at 4 while 56 to 60 of the /fetch's pages were unused).
+MAX_RENDERS_PER_JOB = 6
 THIN_PAGE_CHARS = 3000  # a page with less text than this may fill itself with JavaScript
 THIN_PAGE_LINKS = 30
 MAX_LINE = 160  # longer link texts are whole cards or menus, not titles
@@ -91,6 +93,11 @@ SITE_DAYS = 60  # a careers page found is used this long before it is looked up 
 DEFAULT_MAX_ROWS = 40  # rows looked at in one sweep (sweep.job_links.max_rows)
 DEFAULT_MAX_SEARCHES = 40  # AI web searches in one sweep (sweep.job_links.max_searches)
 DEFAULT_WORKERS = 3  # companies looked up at the same time (sweep.job_links.workers)
+# FETCH-06 (14 Dec): the lookup took more than 4 of the 11 minutes of /fetch for 7 jobs (0
+# found). It stops starting new jobs after this many seconds (sweep.job_links.max_seconds);
+# the jobs not looked up are tried at the next /fetch, like those left when the searches end.
+DEFAULT_MAX_SECONDS = 150
+_clock = time.monotonic  # tests replace it
 MAX_CANDIDATES = 4  # pages read for one AI answer
 MAX_SITE_PAGES = 10  # pages of one company's site read for one row
 MAX_DEPTH = 2  # clicks from the page found: website -> careers page -> job list
@@ -177,6 +184,14 @@ Indeed, Glassdoor, job boards or aggregators. When you cannot find this advert o
 employer's own page at all, answer {"found": false}."""
 GOOGLE_HOW = "Google's copy of the company page"  # its site does not let the bot read it
 MIN_TITLE_SHARE = 0.5  # of the role's words the text must name
+
+
+def google_copy(s: Any) -> bool:
+    """sweep.job_links.google_copy: ask Google's copy of the job when the site could not be
+    checked (4 Nov). Off since 20 Nov, to save money: it is taken only when Google names its
+    sources, and Gemini has given "0 result links" for these searches, so 0 of 26 asked on
+    19 and 20 Nov were found, at about half of each /fetch's Google searches."""
+    return bool((s.sweep.get("job_links") or {}).get("google_copy", False))
 
 
 def copy_model(s: Any) -> str:
@@ -482,11 +497,35 @@ def names_company(url: str, html: str, company: str, site: str = "") -> bool:
 
 # ---------------------------------------------------------------- step 1: job board
 
+# JD-02 (14 Dec): EY's "Junior Cloud Engineer/DevOps" (Katowice) was public on careers.ey.com
+# since 11 Dec and its LinkedIn row waited for /jd. EY's SuccessFactors feed was read with the
+# DevOps words only, newest first, and EY's feed is cut to its newest 50 jobs worldwide (too
+# large otherwise, 11 Oct): a Polish job three days old was not among them. The titles of the
+# company's waiting jobs are searched too, as you would in the site's search box.
+_GROUP = threading.local()  # .roles: the titles of the company's jobs this worker looks up
+
+
+def title_words(role: str) -> str:
+    """A title as search words: "Junior Cloud Engineer/DevOps" -> "Junior Cloud Engineer
+    DevOps" (no brackets, slashes or "@ Company" ending)."""
+    from jobengine.sweep.crossmatch import plain_title
+
+    return " ".join(re.findall(r"[^\W_]+", plain_title(role)))
+
+
+def _search_titles(role: str) -> tuple[str, ...]:
+    roles = list(getattr(_GROUP, "roles", None) or ()) or [role]
+    if role not in roles:
+        roles.insert(0, role)
+    return tuple(dict.fromkeys(w for w in (title_words(r) for r in roles) if w))
+
 
 def _board_postings(deps: Deps, name: str, board: Any, role: str) -> list[Any]:
     """Every posting of a job board. SmartRecruiters lists hundreds of jobs for a big
     company in pages: it is asked for the title instead, as its own search box would be
-    (ALTEN, 30 Oct: the board was found, the Polish job was not on its first pages)."""
+    (ALTEN, 30 Oct: the board was found, the Polish job was not on its first pages). A
+    SuccessFactors feed is also searched for the titles of the company's waiting jobs
+    (JD-02)."""
     from jobengine import http
     from jobengine.parallel import Budget
     from jobengine.sweep.boards import WORKDAY_DETAILS, _keep_all, read_board
@@ -510,14 +549,39 @@ def _board_postings(deps: Deps, name: str, board: Any, role: str) -> list[Any]:
             postings, _, _ = ats.workday(target, board, deps.get, deps.post, _keep_all,
                                          Budget(WORKDAY_DETAILS), deps.today, (role,), 1)
             return postings
-        return read_board(deps.s, target, board, get, deps.post, deps.page, deps.today,
-                          feed=deps.feed)
+        postings = read_board(deps.s, target, board, get, deps.post, deps.page, deps.today,
+                              feed=deps.feed)
+        if board.ats == "successfactors":
+            searched, _, _ = ats.successfactors(target, board, deps.feed or deps.page,
+                                                _keep_all, _search_titles(role))
+            known = {p.url for p in postings}
+            postings += [p for p in searched if p.url not in known]
+        return postings
     except http.HttpError as exc:
         log.info("job board of %s not read: %s", name, exc)
         return []
     except SafetyError as exc:  # 2 Nov: HSBC and Qualcomm (Eightfold) stopped the whole job
         log.info("job board of %s not read: %s", name, exc)
         return []
+
+
+# JD-04 (14 Dec, seen testing JD-02): for two waiting EY jobs EY's feed was read twice in one
+# /fetch, from its careers page (cached by the board) and from the board learned after the
+# first match (cached by the company). A board now has one key wherever it is read, and the
+# company's name points to the same list.
+def board_key(board: Any) -> str:
+    if board.ats == "workday":
+        return f"workday:{board.host}:{board.site}"
+    return f"{board.ats}:{board.token}:{board.host}"
+
+
+def board_postings(deps: Deps, name: str, board: Any, role: str,
+                   boards: dict[str, Any]) -> list[Any]:
+    """The board's postings, read once per lookup run (`boards` is its cache)."""
+    key = board_key(board)
+    if key not in boards:
+        boards[key] = _board_postings(deps, name, board, role)
+    return boards[key]
 
 
 def workday_board(deps: Deps, url: str) -> Any:
@@ -597,7 +661,8 @@ def from_board(deps: Deps, company: str, role: str, city: str | None, country: s
         board = ats.Detector(deps.s, None, deps.get, None, deps.today).guess(target)
         if board is None and no_board is not None:
             no_board[key] = deps.today.isoformat()
-        boards[key] = _board_postings(deps, name, board, role) if board is not None else []
+        boards[key] = (board_postings(deps, name, board, role, boards)
+                       if board is not None else [])
     # A board guessed by the name counts as the company's job list only with jobs in the
     # row's country: another company may have the same name.
     if _in_country(boards[key], city, country):
@@ -942,12 +1007,10 @@ def _on_page(deps: Deps, final: str, html: str, company: str, role: str, city: s
 
     board = ats.board_in_page(final, html)
     if board is not None:
-        key = f"{board.ats}:{board.token}:{board.host}"
-        if key not in boards:
-            boards[key] = _board_postings(deps, without_region(company), board, role)
-        if _in_country(boards[key], city, country):
+        postings = board_postings(deps, without_region(company), board, role, boards)
+        if _in_country(postings, city, country):
             _listed()
-        found = _pick(deps, boards[key], role, city, country, how)
+        found = _pick(deps, postings, role, city, country, how)
         if found is not None:
             return found
     for url in title_links(final, html, role, city, country)[:MAX_JOB_LINKS]:
@@ -980,12 +1043,10 @@ def _from_workday(deps: Deps, url: str, company: str, role: str, city: str | Non
     board = workday_board(deps, url)
     if board is None:
         return None
-    key = f"workday:{board.host}:{board.site}"
-    if key not in boards:
-        boards[key] = _board_postings(deps, without_region(company), board, role)
-    if _in_country(boards[key], city, country):
+    postings = board_postings(deps, without_region(company), board, role, boards)
+    if _in_country(postings, city, country):
         _listed()
-    return _pick(deps, boards[key], role, city, country, how)
+    return _pick(deps, postings, role, city, country, how)
 
 
 def from_site(deps: Deps, careers: str, company: str, role: str, city: str | None,
@@ -1002,21 +1063,19 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                              "careers page")
     board = ats.board_from_url(careers)
     if board is not None:  # a job system's link (HCLTech's job feed, 30 Oct: HTTP 406)
-        key = f"{board.ats}:{board.token}:{board.host}"
-        if key not in boards:
-            boards[key] = _board_postings(deps, without_region(company), board, role)
-        if _in_country(boards[key], city, country):
+        postings = board_postings(deps, without_region(company), board, role, boards)
+        if _in_country(postings, city, country):
             _listed()
-        return _pick(deps, boards[key], role, city, country, "company job board")
+        return _pick(deps, postings, role, city, country, "company job board")
     reads = [MAX_SITE_PAGES]
     renders = [MAX_RENDERS_PER_JOB]
     queue: list[tuple[str, str, int]] = [(careers, "careers page", 0)]
     seen: set[str] = set()
     while queue and reads[0] > 0:
         url, how, depth = queue.pop(0)
-        if url in seen:
+        if render.page_key(url) in seen:
             continue
-        seen.add(url)
+        seen.add(render.page_key(url))
         reads[0] -= 1
         try:
             final, html = deps.page(url)
@@ -1234,6 +1293,11 @@ def _sites(state: Any, today: date) -> dict[str, dict[str, str]]:
     return out
 
 
+# FETCH-03 (10 Dec, Withthegrid): a row skipped here had a Skip and no reason in Notion. The page's
+# note says why; the column's options are added by hand, never from code, so it is "Other".
+SKIPPED = {"Screen verdict": "Skip", "Skip reason": "Other"}
+
+
 def no_company_note(deps: Deps, page_id: str, values: dict[str, Any]) -> None:
     """A row whose alert showed no company ("Hybrid", "1", a job site's name): its company's
     site cannot be checked. Noted once; an Unscreened row is skipped (2 Nov: the same 7 rows
@@ -1242,7 +1306,7 @@ def no_company_note(deps: Deps, page_id: str, values: dict[str, Any]) -> None:
     text = (f"{NOTE} ({deps.today.isoformat()}): the alert showed no company (it showed "
             f"'{company}'), so the company's own site cannot be checked")
     if str(values.get("Screen verdict") or "Unscreened") == "Unscreened":
-        deps.repo.update(page_id, {"Screen verdict": "Skip"})
+        deps.repo.update(page_id, dict(SKIPPED))
         text += ": skipped (Screen verdict Skip). /add the job's company link to bring it back."
     else:
         text += "."
@@ -1352,8 +1416,56 @@ def from_google(deps: Deps, company: str, role: str, city: str | None,
         return None
     url = answer if answer and any(urlsplit(answer).hostname == urlsplit(u).hostname
                                    for u in own) else own[0]
+    gone = _gone(deps, url)
+    if gone:
+        # 18 Nov /fetch: Google gave PwC Polska, Netflix, Rado Bank and Rabobank addresses
+        # that no longer exist (Netflix moved its job site); the closed-job check then found
+        # HTTP 404 there and marked four open jobs Expired. Such an address is never saved.
+        log.info("Google's copy for %s, %s not used: its address no longer opens (%s): %s",
+                 company, role, gone, url)
+        return None
     log.info("Google's copy for %s, %s: %s (%d characters)", company, role, url, len(text))
     return Found(url, text, GOOGLE_HOW)
+
+
+GONE_STATUS = (404, 410)
+
+
+def _gone(deps: Deps, url: str) -> str | None:
+    """"HTTP 404" when the page does not exist (any more), else None: a page that opens, or a
+    site that refuses the bot (403, 429, a timeout) is taken on Google's word."""
+    from jobengine import http
+
+    host = urlsplit(url).hostname or ""
+    if host in getattr(_CHECK, "refused", set()):
+        return None  # 4 Nov, your decision: a site that refused the bot is never opened again
+    try:
+        deps.page(url)
+    except http.HttpError as exc:
+        if exc.status in GONE_STATUS:
+            return f"HTTP {exc.status}"
+    except Exception as exc:  # a refused or unsafe address: not a sign the job is gone
+        log.info("Google's address not checked %s: %s", host, exc)
+    return None
+
+
+REFUSED_STATUS = (401, 403, 429)
+
+
+def _noting_refusals(page: Callable[[str], Any]) -> Callable[[str], Any]:
+    """deps.page that remembers, for the job being looked up, the hosts that refused it."""
+    from jobengine import http
+
+    def read(url: str) -> Any:
+        try:
+            return page(url)
+        except http.HttpError as exc:
+            if exc.status in REFUSED_STATUS:
+                refused = getattr(_CHECK, "refused", None)
+                if refused is not None:
+                    refused.add(urlsplit(url).hostname or "")
+            raise
+    return read
 
 
 def blocks(found: Found, board: str, old_url: str | None) -> list[str]:
@@ -1379,6 +1491,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     cfg = settings(deps.s)
     max_rows = int(cfg.get("max_rows", DEFAULT_MAX_ROWS))
     workers = max(1, int(cfg.get("workers", DEFAULT_WORKERS)))
+    deps = replace(deps, page=_noting_refusals(deps.page))
     result = Result()
     if max_rows <= 0 or not boards:
         return result
@@ -1428,6 +1541,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     job_boards: dict[str, Any] = {}
     allowed = int(cfg.get("max_searches", DEFAULT_MAX_SEARCHES)) if deps.llm else 0
     searches = Budget(allowed)
+    deadline = _clock() + float(cfg.get("max_seconds", DEFAULT_MAX_SECONDS))
     lock = threading.Lock()  # counters and Notion writes
 
     body_reads = 0
@@ -1498,7 +1612,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             return
         board = auto_boards.board_for(deps.state, company)
         if board is not None:
-            job_boards[key] = _board_postings(deps, name, board, role)
+            job_boards[key] = board_postings(deps, name, board, role, job_boards)
             log.info("job board of %s learned before: %s", company, board.ats)
 
     def learn(company: str, urls: list[str]) -> None:
@@ -1518,6 +1632,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 return
             result.boards_learned.extend(learned)
 
+    careers_seen: dict[str, str] = {}  # page id -> the careers page this lookup used (P5)
+
     def lookup(page_id: str, values: dict[str, Any]) -> str | None:
         """One job: its link on the company's site, written to Notion. The label or None."""
         # "DevOps Engineer @ Scalo" (Adzuna) is searched for as "DevOps Engineer"
@@ -1529,6 +1645,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if found is None:
             careers = careers_page(company, country, page_id)
             if careers:
+                careers_seen[page_id] = careers
                 found = from_site(deps, careers, company, role, city, country, job_boards)
         # With a careers page read, a search for the exact job finds no more (30 Oct:
         # 0 of 20), so the searches go to the next companies instead.
@@ -1538,7 +1655,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         # (never when its job list was read without this job: that is a ghost job).
         # 4 Nov: also when its job list needed the browser and no browser page was left for
         # this job (TNO, CGI, SURF: the list was never really read).
-        if (found is None and deps.llm is not None and not getattr(_SHORT, "hit", False)
+        if (found is None and deps.llm is not None and google_copy(deps.s)
+                and not getattr(_SHORT, "hit", False)
                 and (getattr(_CHECK, "seen", False) or not getattr(_CHECK, "read", False)
                      or getattr(_CHECK, "partial", False))
                 and search()):
@@ -1564,7 +1682,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             # /pending. This row is skipped; the other one keeps the job.
             other_id, other_values = other
             with lock:
-                deps.repo.update(page_id, {"Screen verdict": "Skip"})
+                deps.repo.update(page_id, dict(SKIPPED))
                 deps.repo.append_body(page_id, [
                     f"{NOTE} ({deps.today.isoformat()}): the same job as the row "
                     f"\"{other_values.get('Company')}, {other_values.get('Role')}\" (its link "
@@ -1598,7 +1716,12 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if seen:
             why = "the job is on its job list, but its page could not be read"
         elif not getattr(_CHECK, "read", False):
-            why = "no job list found on its site, or the site did not answer"
+            # P5 / F25-12 (4 Dec, Lufthansa Systems from Adzuna): the note did not say which
+            # step failed; now it names the careers page that did not answer, or says none
+            # was found.
+            where = careers_seen.get(page_id, "")
+            why = (f"its careers page {where} did not answer or listed no jobs" if where
+                   else "no careers page found for it")
         elif getattr(_CHECK, "partial", False):  # 2 Nov: Infor's list needs the browser
             why = "its job list needs the browser, and no browser page was left for it"
         elif company_key(company) in incomplete:  # 2 Nov: Capgemini's board, Dutch jobs
@@ -1629,7 +1752,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                     f"{', '.join(days)}). It is only on {board}: likely a ghost job or one the "
                     "company does not publish itself")
             if unscreened:
-                deps.repo.update(page_id, {"Screen verdict": "Skip"})
+                deps.repo.update(page_id, dict(SKIPPED))
                 text += ", so it is skipped (Screen verdict Skip)."
             else:
                 text += "."
@@ -1638,12 +1761,19 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
 
     def company_jobs(group: list[tuple[str, dict[str, Any]]]) -> list[str]:
         labels = []
+        _GROUP.roles = [str(v.get("Role") or "") for _id, v in group]  # JD-02
         for page_id, values in group:
             CONTROL.check()  # after /end a worker stops before its next job
+            if _clock() > deadline:  # FETCH-06: the time is up; the next /fetch goes on
+                with lock:
+                    tried.pop(page_id, None)
+                    result.again += 1
+                continue
             _SHORT.hit = False
             _CHECK.read = False
             _CHECK.seen = False
             _CHECK.partial = False
+            _CHECK.refused = set()
             _SEEN.titles = {}
             try:
                 label = lookup(page_id, values)

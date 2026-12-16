@@ -66,6 +66,9 @@ def account_label(account: str) -> str:
 ConfigWriter = Callable[[str, str, date], None]
 
 
+SIMULATED = " (simulated outside prod, not written; /credits shows the stored counts)"
+
+
 class CreditBook:
     """The providers' counters for one run. `writer` is None outside prod (simulated)."""
 
@@ -74,6 +77,7 @@ class CreditBook:
         self.writer = writer
         self.counters: dict[str, Counter | None] = {}
         self.untracked: set[str] = set()  # second accounts without a Config row
+        self.simulated = False  # credits spent in this run but not written (outside prod)
         for provider in (*PROVIDERS, *SECOND):
             key = f"credits.{provider}"
             counter = parse_counter(config.get(key), config.updated(key))
@@ -105,6 +109,7 @@ class CreditBook:
             check_config_write(key)
             self.writer(key, counter.text(), self.today)
         else:
+            self.simulated = True
             log.info("credits.%s is now %s (simulated, not written)", provider, counter.text())
 
     def used_up(self) -> list[str]:
@@ -125,5 +130,8 @@ class CreditBook:
                 continue
             name = account_label(provider)
             parts.append(f"{name} {counter.short()}" if counter else f"{name} n/a")
-        return "Credits: " + ", ".join(parts)
+        # F25-06 (3 Dec): on DEV /contacts said "Apollo 2/75" while /credits said 0/75: the
+        # spend outside prod is only simulated, so the line says so.
+        tail = SIMULATED if self.simulated else ""
+        return "Credits: " + ", ".join(parts) + tail
 

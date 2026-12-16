@@ -280,12 +280,17 @@ def test_deploy_workflow_uses_wif_and_never_turns_dry_run_off():
     assert "--set-env-vars" not in text and "--update-env-vars" in text
     assert "workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}" in text
     assert "secrets." not in text  # nothing sensitive is needed by the workflow
-    assert flow["permissions"] == {"contents": "read", "id-token": "write"}
+    # DEPLOY-01: "actions: read" lists the CI runs, to find the newest commit that passed.
+    assert flow["permissions"] == {"contents": "read", "actions": "read", "id-token": "write"}
     # "on" is parsed as True by YAML 1.1.
     trigger = flow.get("on") or flow.get(True)
     assert trigger["workflow_run"]["workflows"] == ["CI"]
     condition = flow["jobs"]["deploy"]["if"]
     assert "vars.GCP_WIF_PROVIDER != ''" in condition and "'success'" in condition
+    # P29 (F25-35): a skipped pull-request run must never replace a waiting push deploy.
+    assert flow["concurrency"]["group"] == ("deploy-${{ github.event.workflow_run.event }}-"
+                                            "${{ github.event.workflow_run.head_branch }}")
+    assert flow["concurrency"]["cancel-in-progress"] is False
     # Every action is pinned to a full commit SHA.
     uses = re.findall(r"uses:\s*([^\s#]+)", text)
     assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), uses
@@ -313,9 +318,26 @@ def test_optional_secrets_are_mounted_only_when_they_exist():
     assert "JOOBLE_API_KEY=jooble-api-key" in dev
     for prod_only in ("prospeo", "tomba", "lusha"):
         assert prod_only not in dev, prod_only
+    # Gemini on Vertex AI (3 Dec): without the key Cloud Run has no Gemini at all.
+    assert "VERTEX_API_KEY=vertex-api-key" in prod and "VERTEX_API_KEY=vertex-api-key" in dev
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("JOOBLE_API_KEY=", "GITHUB_TOKEN=", "LUSHA_API_KEY=", "PROSPEO_API_KEY="):
         assert key in example, key
+
+
+def test_every_optional_secret_is_in_terraform_and_the_docs():
+    """8 Dec: healthcheck-url was mounted by the prod deploy but missing from secrets.tf and
+    docs/deploy.md, so a Terraform apply or a new setup would not keep its access (as
+    gmail-mm-token before F27-06)."""
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    names = {pair.split("=", 1)[1] for line in deploy.splitlines() if "OPTIONAL=" in line
+             for pair in line.split('"')[1].split()}
+    secrets_tf = (ROOT / "infra" / "terraform" / "secrets.tf").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    assert "healthcheck-url" in names and "deepseek-api-key" in names
+    for name in sorted(names):
+        assert f'"{name}"' in secrets_tf, name
+        assert f"`{name}`" in docs, name
 
 
 def test_only_the_checked_sender_sends_drafts():
@@ -355,8 +377,10 @@ def test_only_the_form_bot_drives_a_browser():
 
 
 def test_the_page_reader_only_reads():
-    # self._thread.submit( hands a page to the browser thread; it is not a form submit.
-    text = (ROOT / PAGE_READER).read_text(encoding="utf-8").replace("self._thread.submit(", "")
+    # self._threads[n].submit( and thread.submit( hand a page to a browser thread (17 Nov,
+    # FEAT-01: one thread per browser); they are not a form submit.
+    text = (ROOT / PAGE_READER).read_text(encoding="utf-8")
+    text = text.replace("self._threads[n].submit(", "").replace("thread.submit(", "")
     assert FORM_BOT_FORBIDDEN.findall(text) == []
     assert re.findall(r"\.(?:fill|check|select_option|set_input_files)\(", text) == []
     assert 'page.route("**/*", form_bot._guard(self.s, refused))' in text  # no Sending
@@ -371,10 +395,22 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     start = text.index('CHOOSE_JS = r"""')
     end = text.index('"""', start + len('CHOOSE_JS = r"""')) + 3
     choose, rest = text[start:end], text[:start] + text[end:]
+    # APPLY-06 (16 Dec, your OK): the second exception, STEP_JS, presses the one Next button of
+    # a form on several pages, never a button that says submit (or apply, send, finish,
+    # confirm), and nothing when such a button is on the page.
+    start = rest.index('STEP_JS = r"""')
+    end = rest.index('"""', start + len('STEP_JS = r"""')) + 3
+    step, rest = rest[start:end], rest[:start] + rest[end:]
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
     assert re.findall(r"\.click\(", choose) == [".click("]
     assert "opts[i].click()" in choose and "role') === 'option'" in choose
     assert not re.search(r"button|submit|Enter|\.press|keydown", choose, re.I)
+    assert re.findall(r"\.click\(", step) == [".click("]
+    assert "if (press) { next[0].click(); }" in step
+    assert "!SUBMIT.test(words(b))" in step and "if (submit ||" in step
+    for word in ("submit", "apply", "send", "finish", "confirm"):
+        assert word in step.split("const SUBMIT", 1)[1].split(";", 1)[0]
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", step)
     assert 'context.route("**/*", _guard(' in text  # every request goes through the guard
     assert ".on = True" not in text  # only form_submit opens Sending
 

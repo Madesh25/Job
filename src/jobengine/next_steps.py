@@ -51,6 +51,9 @@ def hint(command: str | None, args: str, text: str) -> str | None:
     if command in ("alertcheck", "health", "sources"):
         return "/fetch to save today's jobs."
     if command == "fetchreport":
+        # F26-13 (B-03): with 0 new jobs there is nothing new to screen.
+        if re.search(r"\b0 new\b", text):
+            return "/pending for the jobs already screened."
         return "/screen to screen the new jobs, or /pending if they are screened."
     if command == "applypack":
         return "apply on the company's page, then tap I applied under the resume."

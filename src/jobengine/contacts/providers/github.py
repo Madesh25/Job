@@ -79,7 +79,31 @@ def find_org(company: str, domain: str, deps: ProviderDeps,
         if on_domain(host_of(org.get("blog")), domain) or \
                 on_domain(host_of(org.get("email")), domain):
             return candidate, calls
+    # F26-13 (7 Dec, Full test 1 E-01): "no public organisation on mongodb.com for MongoDB"
+    # though github.com/mongodb is it. The plain names are tried when the search finds none.
+    tried = {str(item.get("login") or "").casefold() for item in (found or {}).get("items")
+             or []}
+    for candidate in direct_logins(company, domain):
+        if candidate in tried:
+            continue
+        calls += 1
+        try:
+            org = get(f"{API}/orgs/{quote(candidate)}", None) or {}
+        except http.HttpError as exc:
+            if exc.status == 404:
+                continue
+            raise
+        if on_domain(host_of(org.get("blog")), domain) or \
+                on_domain(host_of(org.get("email")), domain):
+            return candidate, calls
     return None, calls
+
+
+def direct_logins(company: str, domain: str) -> list[str]:
+    """The org logins a company most likely has: "mongodb" for MongoDB on mongodb.com."""
+    words = re.findall(r"[a-z0-9]+", company.casefold())
+    out = [domain.casefold().split(".")[0], "".join(words), "-".join(words)]
+    return [x for i, x in enumerate(out) if x and x not in out[:i]]
 
 
 def _getter(deps: ProviderDeps) -> Callable[[str, dict[str, Any] | None], Any]:

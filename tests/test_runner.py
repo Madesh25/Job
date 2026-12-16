@@ -275,9 +275,10 @@ def test_progress_lines_are_plain_language():
         "Reading full job descriptions: 5 of 9",
         # the Adzuna snippet row of Tulip Data has the same job on its Lever board (10 Oct)
         "Descriptions from other sites: checking Tulip Data B.V.",
-        # saved rows still waiting for a description (sweep/backfill.py); Odra Systems is a
-        # JustJoin IT row, whose page is never opened since 10 Oct (its terms)
-        "Descriptions for saved jobs: reading Liffey Analytics Ltd",
+        # saved rows still waiting for a description (sweep/backfill.py): none is read. Odra
+        # Systems is a JustJoin IT row, whose page is never opened since 10 Oct (its terms);
+        # Liffey Analytics is an IrishJobs row, whose link is IrishJobs' own search page since
+        # FETCH-04 (14 Dec), and IrishJobs is never opened (before, its mail tracking link was)
         # old descriptions tidied, DEV only (2 Nov)
         "Tidying old descriptions: 1 of 13",
     ]

@@ -4,7 +4,7 @@ import pytest
 
 from jobengine import http
 from jobengine.llm import LLMError
-from jobengine.screen import runner
+from jobengine.screen import runner, visa
 from jobengine.screen.runner import (
     ScreenError,
     description,
@@ -42,8 +42,8 @@ def test_fake_run_summary(s, deps):
     summary = run(s, deps)
     assert summary.text() == (
         "Screening done: 14 screened (4 high, 2 normal, 2 low, 1 needs review, 5 skipped), "
-        "1 waiting for JD. 4 skipped without the AI (free, not counted in the daily limit); "
-        "10 screened by the AI."
+        "1 waiting for JD (all days). 4 skipped without the AI (free, not counted in the daily "
+        "limit); 10 screened by the AI."
     )
 
 
@@ -131,10 +131,11 @@ def test_fabricated_quotes_are_not_written(s, deps):
     assert "Java" not in row["Tech stack"]
 
 
-def test_visa_flags_are_merged_never_removed(s, deps):
+def test_visa_flags_screening_decides_are_replaced_others_kept(s, deps):
+    """SCREEN-03 (9 Dec): before, flags were merged and never removed, so a re-screen kept
+    an old "Sponsorship stated" or salary flag the job no longer has."""
     run(s, deps)
-    assert deps.repo.rows["nl-ind"]["Visa flags"] == ["Salary below visa minimum",
-                                                     "On IND register"]
+    assert deps.repo.rows["nl-ind"]["Visa flags"] == ["On IND register"]
     assert deps.repo.rows["nl-sponsor-yes"]["Visa flags"] == ["On IND register",
                                                              "Sponsorship stated"]
     assert deps.repo.rows["ie-agency"]["Visa flags"] == ["Agency posting (IE)"]
@@ -203,7 +204,7 @@ def test_llm_failure_is_reported_and_row_left_alone(s, deps, tmp_path):
 
     deps.llm = lambda config: FakeLLM(tmp_path)
     summary = run(s, deps)
-    free = {r.page_id for r in summary.results if not r.llm_used}
+    free = {r.page_id for r in summary.results if not r.llm_used and r.verdict == "Skip"}
     assert summary.screened == len(free)  # only the free seniority skips
     assert "Could not screen Vistula Cloud, DevOps Engineer: FakeLLM has no fixture" in (
         summary.text()
@@ -246,7 +247,7 @@ def test_prompts_carry_only_job_text(s, deps):
     llm = FakeLLM()
     deps.llm = lambda config: llm
     summary = run(s, deps)
-    free = [r.page_id for r in summary.results if not r.llm_used]
+    free = [r.page_id for r in summary.results if not r.llm_used and r.verdict == "Skip"]
     assert sorted(free) == ["ie-5-years", "pl-7-years", "pl-b2b", "pl-polish-required"]
     assert len(llm.calls) == 14 - len(free) == 10
     for call in llm.calls:
@@ -436,3 +437,35 @@ def test_a_plain_job_without_a_description_still_waits_for_jd(s, deps):
     [result] = screen_one(s, deps, TODAY, "li-no-jd").results
     assert result.verdict == "Unscreened"
     assert deps.repo.rows["li-no-jd"]["Screen verdict"] == "Unscreened"
+
+
+def test_the_short_screen_message():
+    """23 Nov, your ask: 4 long lines with tokens and the model were hard to read; the full
+    text goes to the Run Log page."""
+    from jobengine.screen.models import ScreenSummary
+
+    s = ScreenSummary(screened=11, by_verdict={"Apply low": 2, "Needs review": 5, "Skip": 4},
+                      waiting_for_jd=12,
+                      usage_line="AI used: 7 calls, 7,825 tokens in, 901 out, about $0.0046 "
+                                 "with gemini-3.5-flash-lite",
+                      errors=["Only the jobs found today: 290 older Unscreened jobs not taken "
+                              "(/screen week or /screen all for those).", "AI failed for X"])
+    assert s.short_text().splitlines() == [
+        "Screening done: 11 screened",
+        "✅ 2 Apply low · 5 Needs review · 4 Skip",
+        "⏳ 12 waiting for JD: /jd",
+        "\U0001F4B0 AI about $0.0046",
+        "ℹ️ 290 older jobs not screened: /screen week",
+        "⚠️ AI failed for X"]
+    assert "7,825 tokens" in s.text()  # the full text keeps it (Run Log page)
+
+
+def test_a_free_skip_clears_the_flags_an_older_screen_decided(s, deps):
+    """SCREEN-04 (9 Dec retest): Air Apps was skipped again for free (gate, no AI) but kept
+    "Sponsorship stated": the free skip wrote only Verdict, Status, Skip reason and Gaps."""
+    row = deps.repo.rows["li-no-jd"]
+    row["City"] = "Remote"
+    row["Visa flags"] = [visa.SPONSORSHIP_STATED, visa.AGENCY]
+    [result] = screen_one(s, deps, TODAY, "li-no-jd").results
+    assert (result.verdict, result.llm_used) == ("Skip", False)
+    assert row["Visa flags"] == [visa.AGENCY]  # a flag screening does not decide stays

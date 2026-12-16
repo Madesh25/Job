@@ -64,7 +64,8 @@ def test_a_fully_remote_description_is_not_saved():
     assert not fit.fully_remote("Remote work 2 days a week.")
     assert fit.cannot_take("Poland", "Fully remote team.", remote_ok=False) == "Fully remote"
     assert fit.cannot_take("Poland", "Fully remote team.") is None  # remote jobs allowed
-    assert fit.skip_reason(fit.FULLY_REMOTE) == "Other"  # no new Notion option needed
+    # SCREEN-02 (9 Dec): the remote reason by name (Notion adds the option on first write)
+    assert fit.skip_reason(fit.FULLY_REMOTE) == "Fully remote"
 
 
 def test_screening_skips_remote_rows_for_free():
@@ -74,7 +75,7 @@ def test_screening_skips_remote_rows_for_free():
     row = JobRow(page_id="p", company="Acme", role="DevOps Engineer", country="Other",
                  city="Remote")
     hit = pre_gate(row, None, 4, "Run Kubernetes.", remote_ok=False)
-    assert (hit.gate, hit.reason, hit.detail) == (8, "Other",
+    assert (hit.gate, hit.reason, hit.detail) == (8, "Fully remote",
                                                   "remote job, you want office or hybrid")
     office = JobRow(page_id="p", company="Acme", role="DevOps Engineer", country="Poland",
                     city="Warszawa")

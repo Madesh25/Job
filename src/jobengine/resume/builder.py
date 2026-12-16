@@ -33,8 +33,8 @@ from jobengine.notion_repo import (
     page_ref,
     resume_log_for,
 )
-from jobengine.reference import Reference
-from jobengine.resume import gate
+from jobengine.reference import PROVIDERS, Reference
+from jobengine.resume import bullet_words, gate
 from jobengine.resume.master import (
     MasterError,
     fake_blocks,
@@ -53,6 +53,7 @@ from jobengine.resume.render import (
     filename,
     fit,
     measure_html,
+    missing_rows,
     render_pdf,
 )
 from jobengine.resume.sections import SectionError, SectionPlan, SectionRow, fake_rows, load_rows
@@ -314,6 +315,18 @@ def owned_removed(existing: str | None, reference: Any, forced: list[str]) -> st
                       or not reference.lookup(g)])
 
 
+def unowned_gaps(gaps: list[str], reference: Reference) -> list[str]:
+    """F26-09 (7 Dec, Full test 1 B-08): the resume said "Not in your skills: Golang (modern
+    programming language requirement; candidate has Python and Bash)" while your Skills
+    Inventory has Go (/keywords: "you have it"): the AI's comment in brackets kept the look-up
+    from finding it. Each gap is looked up by its skill name (Golang is Go) and left out when
+    you have it. F26-10: only skill names are shown, the AI's comment gone, and a line that
+    names no skill ("Experience working with systems in production") is not a gap."""
+    from jobengine.screen.models import clean_gaps
+
+    return [skill for skill in clean_gaps(gaps) if not reference.lookup(skill)]
+
+
 def merge_gaps(existing: str | None, new: list[str]) -> str:
     """The job's Gaps text with the resume's reported gaps added once (case-insensitive)."""
     from jobengine.screen.models import join_gaps, split_gaps
@@ -321,9 +334,35 @@ def merge_gaps(existing: str | None, new: list[str]) -> str:
     return join_gaps([*split_gaps(existing), *new])
 
 
+def order_changes(previous: Plan | None, plan: Plan) -> list[str]:
+    """F27-04 (7 Dec, Full test 2 D-10): "put Kubernetes first in the skills" gave version 2
+    with "Skills: no changes": a new order is no change against the master. What moved since
+    the last version, in a few words ("Kubernetes first in Containers")."""
+    if previous is None:
+        return []
+    out: list[str] = []
+    for table, old_rows in ((plan.skills_main, previous.skills_main),
+                            (plan.skills_also, previous.skills_also)):
+        labels = [r.label.casefold() for r in table]
+        old_labels = [r.label.casefold() for r in old_rows]
+        if labels and old_labels and labels != old_labels and set(labels) == set(old_labels):
+            out.append(f"{table[0].label} row first")
+        before = {r.label.casefold(): r for r in old_rows}
+        for row in table:
+            old = before.get(row.label.casefold())
+            if old is None or not row.items or list(row.items) == list(old.items):
+                continue
+            if row.items[0] != (old.items[0] if old.items else None):
+                out.append(f"{row.items[0]} first in {row.label}")
+            elif set(row.items) == set(old.items):
+                out.append(f"{row.label} reordered")
+    return out
+
+
 def caption(
     revision: int, values: dict[str, Any], fill: float, changes: gate.Changes, plan: Plan,
     log_id: str | None, fill_min: float = 88, fill_max: float = 96, usage: str | None = None,
+    since: list[str] | None = None,
 ) -> str:
     """The preview caption in plain sections (Telegram allows 1024 characters). `usage` is
     the "AI used: ..." line of the build."""
@@ -331,7 +370,10 @@ def caption(
         f"Resume for {values.get('Company')}, {values.get('Role')} (version {revision})",
         f"One page, {fill:.1f}% full (the target is {fill_min:g} to {fill_max:g}%)",
     ]
-    skills = _skill_lines(changes.skills) or ["- no changes"]
+    skills = _skill_lines(changes.skills)
+    if since:  # F27-04: what your correction moved since the last version
+        skills.append(f"- Since version {revision - 1}: {'; '.join(since)}")
+    skills = skills or ["- no changes"]
     words = ("no words added" if not changes.words else
              f"{changes.words} word{'s' if changes.words != 1 else ''} added in "
              f"{changes.bullets} bullet{'s' if changes.bullets != 1 else ''}")
@@ -352,18 +394,69 @@ def caption(
     tail.append("Reply to this message to change something, or tap a button.")
 
     def text(detail: list[str], cut: bool) -> str:
-        more = ["- ... (full list in Resume Log)"] if cut else []
+        more = [CUT_NOTE] if cut else []
         return "\n".join([*head, "", "Skills", *skills, "", f"Experience: {words}", *detail,
                           *more, "", *tail])
 
-    out = text(bullets, False)
-    while len(out) > CAPTION_MAX and bullets:
-        bullets = bullets[:-1]
-        out = text(bullets, True)
-    if len(out) > CAPTION_MAX:
-        skills = skills[:2]
-        out = text(bullets, True)
-    return out[:CAPTION_MAX]
+    # RESUME-07 (14 Dec, McKesson): "using Terraform" was added to a bullet about your work and
+    # the preview only said "full list in Resume Log". The skills give way first.
+    return _fit_caption(text(bullets, False).split("\n"), CAPTION_MAX)[:CAPTION_MAX]
+
+
+CUT_NOTE = "- ... (full list in Resume Log)"
+
+
+def _fit_caption(lines: list[str], limit: int) -> str:
+    """The caption within `limit`: the skills changes are cut first, from their end, then the
+    experience changes, each with the note where the full list is."""
+    lines = list(lines)
+
+    def size() -> int:
+        return len("\n".join(lines))
+
+    def section(name: str) -> list[int]:
+        """The "- " lines under `name`, without the note."""
+        start = next((i for i, line in enumerate(lines) if line.startswith(name)), None)
+        out: list[int] = []
+        for i in range(len(lines) if start is None else start + 1, len(lines)):
+            if not lines[i].startswith("- "):
+                break
+            if lines[i] != CUT_NOTE:
+                out.append(i)
+        return out
+
+    for name in ("Skills", "Experience: "):
+        while size() > limit and (cut := section(name)):
+            at = cut[-1]
+            if lines[at + 1:at + 2] == [CUT_NOTE]:
+                del lines[at]
+            else:
+                lines[at] = CUT_NOTE
+    return "\n".join(lines)
+
+
+LABEL_ROOM = 16  # "[DEV] " or "[LOCAL] " goes before the caption when it is sent
+
+
+def with_lines(text: str, extra: list[str]) -> str:
+    """ATS-05 (14 Dec, Nasdaq): the preview's `extra` lines (ATS check, Resume match) right
+    under its first line, always. They were left out without a word when the list of changes
+    was long; now that list gives way, from its end, and the Ref line stays."""
+    first, *rest = text.split("\n")
+    limit = CAPTION_MAX - LABEL_ROOM
+    lines = _fit_caption([first, *extra, *rest], limit).split("\n")
+
+    def size() -> int:
+        return len("\n".join(lines))
+
+    over = size() - limit
+    if over > 0:  # one very long line ("Not in your skills ..."): shorten that one
+        keep = {first, *extra}
+        long = max((i for i, line in enumerate(lines) if line not in keep),
+                   key=lambda i: len(lines[i]), default=None)
+        if long is not None:
+            lines[long] = lines[long][:max(0, len(lines[long]) - over - 4)] + " ..."
+    return "\n".join(lines)[:CAPTION_MAX]
 
 
 def body_blocks(plan: Plan, changes: gate.Changes) -> list[tuple[str, ...]]:
@@ -410,12 +503,17 @@ def connector_words(deps: ResumeDeps, config: ConfigStore) -> list[str]:
     return words or sorted(gate.CONNECTOR_WORDS)
 
 
-def _gate(deps: ResumeDeps, ctx: _Context, plan: Plan) -> list[str]:
+def _gate(
+    deps: ResumeDeps, ctx: _Context, plan: Plan, allowed: bullet_words.Allowed | None,
+) -> list[str]:
+    """`allowed`: the words you allowed per bullet (RESUME-11). None for a resume you already
+    saw and approve: its words are your decision, only the other rules are checked again."""
     return gate.check(
         ctx.master, plan, ctx.reference, sections=ctx.sections,
         connectors=connector_words(deps, ctx.config),
         max_per_bullet=int(deps.s.resume.get("max_words_per_bullet", 8)),
         max_total=int(deps.s.resume.get("max_words_total", 25)),
+        allowed=allowed,
     )
 
 
@@ -520,7 +618,7 @@ def preview_existing(deps: ResumeDeps, job_id: str) -> BuildOutcome | None:
     html, pdf, fill = _render_checked(deps, ctx, plan)
     # A skill in your Skills Inventory is never a gap (Phase 19 A-02: CloudFormation and
     # Datadog were "added" and "not in your skills" in the same preview).
-    plan.gaps_reported = [g for g in plan.gaps_reported if not ctx.reference.lookup(g)]
+    plan.gaps_reported = unowned_gaps(plan.gaps_reported, ctx.reference)
     changes = gate.summarise(ctx.master, plan)
     revision = int(row.get("Revision") or 1)
     name = (row.get("Resume name") or "").rsplit(" r", 1)[0]
@@ -540,9 +638,12 @@ def build_resume(
     correction: str | None = None,
     force: bool = False,
     force_terms: list[str] | None = None,
+    keywords: list[str] | None = None,
 ) -> BuildOutcome:
-    """Build the next revision. Without `force` (the first Approve), an existing build is
-    shown again instead of building another one.
+    """Build the next revision. `keywords` (ATS-01): the job's keywords you have (Skills
+    Inventory), put in the skills tables when the plan left them out, so the first version
+    already names them; a keyword nothing backs is never added. Without `force` (the first
+    Approve), an existing build is shown again instead of building another one.
 
     `force_terms` is your "Add anyway": [] lists the skills named in `correction` although
     they are not backed; named terms are also added to the skills table if the plan left them
@@ -593,6 +694,23 @@ def build_resume(
         # you asked for keeps what the last version added to your skills tables.
         force_terms = list(dict.fromkeys([*force_terms, *added_skills(previous, ctx)]))
 
+    # RESUME-11: a word goes into a bullet only when the bullet's own text backs it, or when
+    # you said so: in Config, in an earlier correction for this job, or in this one.
+    allowed = bullet_words.merge(
+        bullet_words.from_config(ctx.config.get("resume.bullet_tools")
+                                 or deps.s.resume.get("bullet_tools"), ctx.master),
+        previous.bullet_words if previous is not None else {},
+        bullet_words.from_correction(correction, ctx.master, ctx.reference)
+        if force_terms is None else {})
+    earlier = None
+    if previous is not None:  # a version from before the rule: the AI must not copy its words
+        earlier = previous.model_copy(deep=True)
+        earlier.bullet_edits = [
+            e for e in previous.bullet_edits
+            if not gate.bullet_errors(
+                ctx.master, previous.model_copy(update={"bullet_edits": [e]}), ctx.reference,
+                connector_words(deps, ctx.config), allowed=allowed)]
+
     try:
         llm = deps.llm(ctx.config)
     except LLMError as exc:
@@ -600,6 +718,8 @@ def build_resume(
     retries = int(deps.s.resume.get("gate_retries", 2))
     errors: list[str] = []
     plan: Plan | None = None
+    restored: dict[str, list[str]] = {}
+    singles: dict[str, list[str]] = {}
     resume_tips = tips_mod.pick(deps.tips(), tips_mod.RESUME, values.get("Country"))
     for attempt in range(retries + 1):
         key = f"{job_id}-r{revision}" + (f"-a{attempt}" if attempt else "")
@@ -607,14 +727,27 @@ def build_resume(
             plan = make_plan(llm, ctx.master, job, ctx.reference,
                              correction=(correction or "") + FORCE_NOTE
                              if force_terms is not None else correction,
-                             previous=plan or previous, errors=errors or None, key=key,
-                             tips=resume_tips)
+                             previous=plan or earlier, errors=errors or None, key=key,
+                             tips=resume_tips, job_terms=bullet_words.for_the_job(
+                                 ctx.master, keywords, ctx.reference, allowed))
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
+        plain_names(plan, ctx.master)
+        # An "Add skills" tap writes its own correction; only your words can leave a row out.
+        restored = restore_rows(plan, ctx.master, correction if force_terms is None else None)
+        if not correction:  # a version you change keeps its order
+            lead_cloud(plan, job.jd)
+        if keywords:
+            place_keywords(plan, ctx.reference, keywords)
         if force_terms is not None:
             plan.correction_refused = None
             force_skills(plan, ctx.master, ctx.reference, correction or "", force_terms)
+        rehome(plan, ctx.master, ctx.reference)
         tidy_rows(plan, ctx.master)
+        singles = restore_items(plan, ctx.master, correction if force_terms is None else None,
+                                previous if correction or force_terms is not None else None)
+        if not correction:
+            keep_main(plan, ctx.master, keywords or [])
         if plan.correction_refused and not correction:
             # Nothing was asked: on a retry the model sometimes explains its own earlier
             # attempt here. That is not a refusal; the rule check below decides.
@@ -625,19 +758,26 @@ def build_resume(
             return BuildOutcome(status="correction_refused", job_id=job_id, company=company,
                                 role=role, message=f"Correction not applied: "
                                                    f"{plan.correction_refused}\n{REFUSED_HINT}")
-        errors = _gate(deps, ctx, plan)
+        errors = _gate(deps, ctx, plan, allowed)
         if not errors:
             break
         log.info("gate errors (attempt %d): %s", attempt + 1, errors)
+        if all(gate.NOT_THERE in e for e in errors):
+            break  # RESUME-11: those edits are left out below, no second AI call for them
     left_out: list[str] = []
     if errors and plan is not None:
         # Keep what passed, leave out only what broke a rule (no extra LLM call).
         forced = list(plan.forced_skills)
 
         def keep_forced(p: Plan) -> list[str]:
+            if not correction:
+                lead_cloud(p, job.jd)
+                keep_main(p, ctx.master, keywords or [])
+            if keywords:  # ATS-01: the job's keywords you have, again
+                place_keywords(p, ctx.reference, keywords)
             if forced:  # the master's skills tables are back: list the forced skills again
                 force_skills(p, ctx.master, ctx.reference, correction or "", forced)
-            return _gate(deps, ctx, p)
+            return _gate(deps, ctx, p, allowed)
 
         plan, errors, left_out = salvage(plan, errors, ctx.master, keep_forced)
         if not errors:
@@ -646,9 +786,13 @@ def build_resume(
         return failed(RULES_FAILED.format(errors="; ".join(errors)))
 
     try:
-        fitted = fit(ctx.master, plan, ctx.sections, deps.measure, ctx.fill_min, ctx.fill_max)
+        fitted = fit(ctx.master, plan, ctx.sections, deps.measure, ctx.fill_min, ctx.fill_max,
+                     restored=merged_rows(restored, singles),
+                     needed=rows_naming(plan, keywords or []) - set(singles))
         plan = fitted.plan
-        errors = _gate(deps, ctx, plan)
+        plan.bullet_words = bullet_words.used(
+            ctx.master, ((e.id, e.text) for e in plan.bullet_edits), allowed)
+        errors = _gate(deps, ctx, plan, allowed)
         if errors:
             return failed(RULES_FAILED.format(errors="; ".join(errors)))
         _html, pdf, fill = _render_checked(deps, ctx, plan)
@@ -659,7 +803,7 @@ def build_resume(
 
     # A skill in your Skills Inventory is never a gap (Phase 19 A-02: CloudFormation and
     # Datadog were "added" and "not in your skills" in the same preview).
-    plan.gaps_reported = [g for g in plan.gaps_reported if not ctx.reference.lookup(g)]
+    plan.gaps_reported = unowned_gaps(plan.gaps_reported, ctx.reference)
     changes = gate.summarise(ctx.master, plan)
     if left_out:
         changes.lines.append("Left out (broke a rule): " + "; ".join(left_out))
@@ -703,7 +847,8 @@ def build_resume(
         revision=revision, log_id=log_id, pdf=pdf, filename=name, plan=plan, fill=fill,
         changes=changes.lines,
         caption=caption(revision, values, fill, changes, plan, log_id, ctx.fill_min,
-                        ctx.fill_max, usage=_usage_line(llm)),
+                        ctx.fill_max, usage=_usage_line(llm),
+                        since=order_changes(previous, plan) if correction else None),
         model=_model_of(llm),
     )
 
@@ -740,6 +885,225 @@ def _usage_line(llm: Any) -> str | None:
 
 
 # ---------------------------------------------------------------- forced skills
+
+
+# ATS-01 (9 Dec, final test: ATS 45% on EY, 64% on Online Payment Platform, with "Add
+# keywords" offered after the build): the first version names the job's keywords you have.
+MAX_KEYWORDS = 10
+
+
+def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> list[str]:
+    """Put each of the job's keywords you have (backed by your Skills Inventory or Term Map)
+    that the plan left out in the skills row it belongs to. Returns the ones added."""
+    added: list[str] = []
+    for term in dict.fromkeys(k.strip() for k in keywords if k and k.strip()):
+        if len(added) >= MAX_KEYWORDS or not plan.skills_main:
+            break
+        if not reference.owns_word(term):
+            continue  # never a skill you do not have, nor an unticked Term Map word
+        present = any(gate.item_key(i) == gate.item_key(term)
+                      for r in plan.skills_main + plan.skills_also for i in r.items)
+        if present or _shown_as_label(plan, term) or already_shown(plan, term):
+            continue
+        _place(plan, term, reference)
+        added.append(term)
+    return added
+
+
+# RESUME-06 (14 Dec, Funda): the AI wrote skills as the owned terms list does ("AWS EC2, AWS
+# VPC, ...", "On-call / incident response (Production)"); your own short names came back next to
+# them, so the AWS row said everything twice, and your level stood in the resume.
+_LEVEL = re.compile(r"\s*\((?:production|hands-on|learning)\)\s*$", re.I)
+
+
+def _start_of(part: str, home: Any) -> str | None:
+    """RESUME-08 (14 Dec, Westinghouse): "GitLab CI" stood next to "GitLab CI/CD" and
+    "Kubernetes (kubeadm)" next to "kubeadm self-managed clusters": the start of one item of
+    your row `home` is that item. A cloud's name alone ("Azure") is not."""
+    row = _words(home.label)
+    inner = _inner(part)
+    if inner and _words(part.partition("(")[0]) <= row:
+        part = inner
+    if _words(part) <= row | set(PROVIDERS):
+        return None
+    start = f"{canon(part)} "
+    hits = [own for own in home.items if f"{canon(own)} ".startswith(start)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def plain_names(plan: Plan, master: MasterResume) -> None:
+    """Write the skills as your Golden Master does: without the level, and a Skills Inventory
+    name for an item of the same row ("AWS ELB / Auto Scaling") as that item ("ELB, Auto
+    Scaling"). A name that says more than your item stays."""
+    originals = master.skills_main + master.skills_also
+    mine = {gate.item_key(i) for i in master.all_items()}
+
+    def yours(item: str, label: str) -> list[str]:
+        if gate.item_key(item) in mine:
+            return [item]
+        home = next((o for o in originals if o.label.casefold() in label.casefold()), None)
+        if home is None:
+            return [item]
+        names: dict[str, str] = {}
+        for own in home.items:
+            names[canon(own)] = own
+            names.setdefault(canon(own.partition("(")[0]), own)  # "Linux (RHEL / Ubuntu)"
+        row = _words(home.label)
+        found = []
+        for part in item.split(" / "):
+            inner = _inner(part)
+            if inner and _words(part.partition("(")[0]) <= row:
+                part = inner  # "Kubernetes (EKS)" in the Kubernetes row
+            first, _, rest = part.partition(" ")
+            if rest and canon(part) not in names and canon(first) in PROVIDERS \
+                    and canon(first) in row:
+                part = rest  # "AWS EC2" in "Cloud (AWS)"
+            own = names.get(canon(part)) or _start_of(part, home)
+            if own is None:
+                return [item]
+            found.append(own)
+        return found
+
+    for row in plan.skills_main + plan.skills_also:
+        items: list[str] = []
+        for item in row.items:
+            for name in yours(_LEVEL.sub("", item), row.label):
+                if gate.item_key(name) not in {gate.item_key(i) for i in items}:
+                    items.append(name)
+        row.items[:] = items
+
+
+# RESUME-01 (10 Dec, a resume per country): the skills table said "Linux (RHEL / Ubuntu),
+# ..., Linux", "Cloud (AWS): EC2, VPC, IAM, ..., AWS, AWS IAM, AWS VPC" and put "Azure (VNet,
+# Azure Monitor)" in the CI/CD row next to the Azure row: a keyword went in under its Skills
+# Inventory name although the table already showed it in short form.
+# RESUME-03 (14 Dec, full test): the AI may leave rows out, and Nasdaq lost Cloud (GCP),
+# StepStone and Motorola Cloud (GCP) and Databases, Booking.com GitOps & Registry and every
+# database but Oracle. Your rows come back; fit() takes them out again only for lack of room.
+def restore_rows(plan: Plan, master: MasterResume, correction: str | None = None,
+                 ) -> dict[str, list[str]]:
+    """Put back the Golden Master rows the plan left out, and the items of a row it cut to
+    less than half. A row your correction names ("remove the Databases row") stays as the
+    plan has it. Returns row label -> the items put back."""
+    asked = _words(correction or "")
+    have = {gate.item_key(i) for r in plan.skills_main + plan.skills_also for i in r.items}
+    out: dict[str, list[str]] = {}
+
+    def lost(label: str, items: Any) -> list[str]:
+        if asked & _words(label) or any(_words(i) and _words(i) <= asked for i in items):
+            return []
+        return [i for i in items if gate.item_key(i) not in have]
+
+    def same(label: str) -> Any | None:  # "CI/CD Pipelines" is the "CI/CD" row
+        rows = plan.skills_main + plan.skills_also
+        return next((r for r in rows if r.label.casefold() == label.casefold()), None) or next(
+            (r for r in rows if label.casefold() in r.label.casefold()), None)
+
+    for original in master.skills_main + master.skills_also:
+        row = same(original.label)
+        if row is None:
+            continue
+        back = lost(original.label, original.items)
+        if 2 * len(back) > len(original.items):
+            row.items += back
+            out[row.label] = back
+    for table, index, row in missing_rows(master, plan):
+        back = lost(row.label, row.items)
+        if back and same(row.label) is None:
+            target = plan.skills_main if table == "main" else plan.skills_also
+            row.items = list(back)
+            target.insert(min(index, len(target)), row)
+            out[row.label] = back
+    return out
+
+
+# RESUME-04 (14 Dec, resume test): the AI also leaves out single skills of a row it keeps: EY
+# lost kubeadm, Windows Server, Oracle and MS SQL, IMC Trading Azure DevOps Pipelines, although
+# Just Eat Takeaway's page held every skill.
+def restore_items(plan: Plan, master: MasterResume, correction: str | None = None,
+                  previous: Plan | None = None) -> dict[str, list[str]]:
+    """Put back, at the end of its row, each Golden Master skill the plan left out of a row it
+    has. A skill the table still shows ("IAM" in "AWS IAM") is not said again, a row or skill
+    your correction names stays as the plan has it, and with `previous` (a version you change)
+    a skill that version did not show either stays out. Returns row label -> the skills put
+    back; fit() takes them out first when the page has no room."""
+    asked = _words(correction or "")
+    rows = plan.skills_main + plan.skills_also
+    originals = master.skills_main + master.skills_also
+    out: dict[str, list[str]] = {}
+    for original in originals:
+        row = next((r for r in rows if r.label.casefold() == original.label.casefold()), None) \
+            or next((r for r in rows if gate.identify_row(r, originals) is original), None)
+        if row is None or asked & _words(original.label):
+            continue
+        lost = [i for i in original.items if not already_shown(plan, i)
+                and (previous is None or already_shown(previous, i))]
+        if not lost or any(_words(i) and _words(i) <= asked for i in original.items):
+            continue
+        # RESUME-10 (14 Dec): the plan left GitLab CI/CD out, the job's keyword "GitLab CI"
+        # went in, and your own name came back next to it. Your name takes its place.
+        own_items = {gate.item_key(i) for i in original.items}
+        for n, item in enumerate(row.items):
+            own = None if gate.item_key(item) in own_items else _start_of(item, original)
+            if own in lost:
+                row.items[n] = own
+                lost.remove(own)
+        if not lost:
+            continue
+        row.items += lost
+        out[row.label] = [*out.get(row.label, []), *lost]
+    return out
+
+
+def merged_rows(restored: dict[str, list[str]], singles: dict[str, list[str]],
+                ) -> dict[str, list[str]]:
+    """What fit() may take out again, the single skills last: it starts from the end."""
+    out = {label: list(items) for label, items in restored.items() if label not in singles}
+    out.update({label: [*restored.get(label, []), *items] for label, items in singles.items()})
+    return out
+
+
+# RESUME-09 (14 Dec, resume tests): Funda looks for a Site Reliability Engineer and Prometheus,
+# Grafana and on-call stood last, under "Also worked with"; PwC asks for Linux first of all and
+# got it there too.
+def keep_main(plan: Plan, master: MasterResume, keywords: list[str]) -> None:
+    """A main row of your Golden Master that names one of the job's keywords stays in the main
+    table, at its end when the plan moved it down. "Also worked with" keeps at least a row."""
+    asked = rows_naming(plan, keywords)
+    for original in master.skills_main:
+        row = next((r for r in plan.skills_also
+                    if original.label.casefold() in r.label.casefold()), None)
+        if row is not None and row.label in asked and len(plan.skills_also) > 1:
+            plan.skills_also.remove(row)
+            plan.skills_main.append(row)
+
+
+def rows_naming(plan: Plan, keywords: list[str]) -> set[str]:
+    """The labels of the skills rows that name one of the job's keywords."""
+    from jobengine.apply import cover
+
+    return {row.label for row in plan.skills_main + plan.skills_also
+            if any(cover._names(k, f"{row.label}: {', '.join(row.items)}") for k in keywords)}
+
+
+def already_shown(plan: Plan, term: str, skip: tuple[int, int] | None = None) -> bool:
+    """The skills table already shows `term`, and each name in it ("Kubernetes (AKS)":
+    Kubernetes and AKS), as the ATS check finds them, so leaving it out never lowers the score
+    nor loses a skill. `skip`: (row, item) not to count."""
+    from jobengine.apply import cover
+
+    rows = plan.skills_main + plan.skills_also
+    texts: list[str] = []
+    for r, row in enumerate(rows):
+        items = [item for i, item in enumerate(row.items) if (r, i) != skip]
+        texts.append(f"{row.label}: {', '.join(items)}")
+    text = "\n".join(texts)
+    # RESUME-03: "CI/CD pipelines" is shown by "CI/CD" (its short form is enough), while
+    # "Kubernetes (AKS)" needs both names.
+    head, _, inner = term.partition("(")
+    names = [p.strip(" )") for p in inner.split(",") if p.strip(" )")]
+    return cover._named(term, text) or (cover._names(head.strip(), text)
+                                        and all(cover._named(n, text) for n in names))
 
 
 def force_skills(
@@ -797,6 +1161,14 @@ def _place(plan: Plan, term: str, reference: Reference) -> None:
     "Kubernetes (AKS)"), else the row with an item or a label sharing a word with it, else
     the row named like its Skills Inventory category, else the last row."""
     rows = plan.skills_main
+    # RESUME-01: "AWS IAM" takes the place of "IAM" in "Cloud (AWS)" rather than repeating it
+    # at the end of the row.
+    words = _words(term)
+    for row in rows:
+        for n, item in enumerate(row.items):
+            if _words(item) and _words(item) < words <= _words(row.label) | _words(item):
+                row.items[n] = term
+                return
     inner = _inner(term)
     if inner:
         for row in rows:
@@ -804,18 +1176,129 @@ def _place(plan: Plan, term: str, reference: Reference) -> None:
                 if gate.item_key(item) == gate.item_key(inner):
                     row.items[n] = term
                     return
+    (_row_for(plan, term, reference) or _any_row(rows)).items.append(term)
+
+
+# ATS-04 (14 Dec, full test): the rows a Skills Inventory category belongs to when its name is
+# not in their label ("Dremio, Hadoop" of IMC Trading stood under Systems & Scripting).
+CATEGORY_ROWS = {"Data": {"databases", "database", "data"}, "Databases": {"database", "data"},
+                 "Monitoring": {"observability"}, "Containers": {"kubernetes"},
+                 "IaC": {"infrastructure"}, "OS/Virtualisation": {"systems"}}
+
+
+def _any_row(rows: list[Any]) -> Any:
+    """The row for a skill with no row of its own: Systems & Scripting, else the last one."""
+    return next((r for r in rows if {"systems", "scripting"} <= _words(r.label)), rows[-1])
+
+
+# RESUME-05 (14 Dec, resume test): State Street runs on Microsoft Azure; its resume led with
+# Cloud (GCP) and Cloud (AWS) and kept Azure under "Also worked with".
+CLOUD_NAMES = {"azure": r"\bazure\b(?!\s+(?:devops|pipelines?|boards|repos|artifacts)\b)",
+               "aws": r"\baws\b|\bamazon web services\b",
+               "gcp": r"\bgcp\b|\bgoogle cloud\b"}
+
+
+def main_cloud(jd: str) -> str | None:
+    """The cloud the job names most ("azure"), or None when it names none, or two as often
+    ("AWS, Azure or Google Cloud"). Azure DevOps is a CI/CD tool, not the cloud."""
+    counts = {p: len(re.findall(pattern, jd, re.I)) for p, pattern in CLOUD_NAMES.items()}
+    most = max(counts.values())
+    named = [p for p, n in counts.items() if n == most]
+    return named[0] if most and len(named) == 1 else None
+
+
+def lead_cloud(plan: Plan, jd: str) -> None:
+    """The skills row of the job's main cloud comes before your other clouds, in the main
+    table. Only the order changes, no skill is added; without such a row nothing changes."""
+    cloud = main_cloud(jd)
+    if cloud is None:
+        return
+
+    def is_cloud(row: Any, names: set[str]) -> bool:
+        label = _words(row.label)
+        return bool(label & names) and label <= {"cloud", "microsoft", *PROVIDERS}
+
+    table = next((t for t in (plan.skills_main, plan.skills_also)
+                  if any(is_cloud(r, {cloud}) for r in t)), None)
+    if table is None or (table is plan.skills_also and len(table) < 2):
+        return  # "Also worked with" keeps at least one row
+    row = next(r for r in table if is_cloud(r, {cloud}))
+    others = [i for i, r in enumerate(plan.skills_main)
+              if r is not row and is_cloud(r, set(PROVIDERS))]
+    if table is plan.skills_main and (not others or plan.skills_main.index(row) < others[0]):
+        return
+    table.remove(row)
+    plan.skills_main.insert(others[0] if others else len(plan.skills_main), row)
+
+
+def _other_provider(row: Any, words: set[str]) -> bool:
+    """GCP has no place in "Cloud (AWS)"."""
+    asked, label = words & set(PROVIDERS), _words(row.label) & set(PROVIDERS)
+    return bool(asked and label and not asked & label)
+
+
+def _row_for(plan: Plan, term: str, reference: Reference) -> Any | None:
+    """The row an added skill belongs to, or None when no row is the one."""
     words = _words(term)
+    rows = [r for r in plan.skills_main if not _other_provider(r, words)]
+    row = _kind_row(rows, term, reference)
+    if row is not None:  # ATS-03: "Container orchestration" next to your Kubernetes
+        return row
     skill = next((s for s in reference.skills if gate.item_key(s.name) == gate.item_key(term)),
                  None)
-    category = _words(skill.category or "") if skill is not None else set()
-    for test in (lambda r: any(words & _words(i) for i in r.items),
-                 lambda r: bool(words & _words(r.label)),
-                 lambda r: bool(category & _words(r.label))):
-        row = next((r for r in rows if test(r)), None)
+    name = (skill.category or "") if skill is not None else ""
+    category = _words(name) | CATEGORY_ROWS.get(name, set())
+    also = [r for r in plan.skills_also if not _other_provider(r, words)]
+    for test, where in (
+            (lambda r: any(words & _words(i) for i in r.items if i != term), rows),
+            (lambda r: bool(words & _words(r.label)), rows + also),
+            (lambda r: bool(category & _words(r.label)), rows + also)):
+        row = next((r for r in where if test(r)), None)
         if row is not None:
-            row.items.append(term)
-            return
-    rows[-1].items.append(term)
+            return row
+    return None
+
+
+def rehome(plan: Plan, master: MasterResume, reference: Reference) -> None:
+    """ATS-04: a skill the AI added to Systems & Scripting, or to another cloud's row, goes to
+    the row it belongs to when the table has one. Golden Master items and the skills you asked
+    for stay (tidy_rows sees to the first)."""
+    if not plan.skills_main:
+        return
+    mine = {gate.item_key(i) for i in master.all_items()} | \
+        {gate.item_key(f) for f in plan.forced_skills}
+    general = _any_row(plan.skills_main)
+    for row in plan.skills_main + plan.skills_also:
+        for item in list(row.items):
+            if gate.item_key(item) in mine or len(row.items) < 2 or not (
+                    row is general or _other_provider(row, _words(item))):
+                continue
+            target = _row_for(plan, item, reference)
+            if target is not None and target is not row:
+                row.items.remove(item)
+                target.items.append(item)
+
+
+def _kind_row(rows: list[Any], term: str, reference: Reference) -> Any | None:
+    """The row with most of your skills of the kind `term` names ("container orchestration":
+    the row of Kubernetes, Helm, Docker), or None when it names no kind."""
+    from jobengine.reference import CATEGORY_OF, term_keys
+
+    kind = next((CATEGORY_OF[k] for k in term_keys(term) if k in CATEGORY_OF), None)
+    # ATS-04 (14 Dec): the Term Map has rows for "container orchestration" and "configuration
+    # management" too, so they went to the last row. Only a skill of that name has its own row.
+    backing = reference.lookup(term)
+    if kind is None or (backing is not None and backing.kind == "skill"):
+        return None
+    category = {s.name: s.category for s in reference.skills}
+
+    def count(row: Any) -> int:
+        found = (reference.lookup(item) for item in row.items)
+        return sum(1 for b in found if b is not None and b.kind == "skill"
+                   and category.get(b.name) == kind)
+
+    best = max(rows, key=count, default=None)
+    return best if best is not None and count(best) else None
 
 
 def tidy_rows(plan: Plan, master: MasterResume) -> None:
@@ -841,11 +1324,85 @@ def tidy_rows(plan: Plan, master: MasterResume) -> None:
                 seen.add(gate.item_key(item))
                 kept.append(item)
         row.items[:] = kept
+    # RESUME-01: an added item the rest of the table already shows goes (the model adds them
+    # too); a Golden Master item, a skill you asked for and a row's last item stay.
+    mine = {gate.item_key(i) for i in master.all_items()} | \
+        {gate.item_key(f) for f in plan.forced_skills}
+    for r, row in enumerate(rows):
+        for item in list(row.items):
+            if len(row.items) > 1 and gate.item_key(item) not in mine \
+                    and already_shown(plan, item, skip=(r, row.items.index(item))):
+                row.items.remove(item)
 
 
 # ---------------------------------------------------------------- salvage
 
 BULLET_ERROR = re.compile(r"^(j\d+b\d+):")
+
+
+SKILL_ITEM_ERROR = re.compile(
+    r"^skills: (['\"])(.+)\1 (?:is a known gap|is only a Learning|is not backed|appears twice)")
+SKILL_LABEL_ERROR = re.compile(r"^skills: label (['\"])(.+?)\1 ")
+
+
+def _salvage_skills(plan: Plan, errors: list[str], master: MasterResume,
+                    check: Callable[[Plan], list[str]]) -> tuple[Plan, str]:
+    """P7 / F25-20 (4 Dec, ABN AMRO): one skills rule broken dropped every skills change, so
+    the Azure job led with AWS and GCP. Now, in this order, the first that passes the rules:
+    (1) the plan's table without the items and labels that broke a rule; (2) the master's rows
+    in the plan's order; (3) the master's table as it is. The note names the rule."""
+    from jobengine.resume import gate
+
+    why = errors[0].removeprefix("skills: ")
+    bad_items = {gate.item_key(m.group(2)) for e in errors if (m := SKILL_ITEM_ERROR.match(e))}
+    bad_labels = {m.group(2).casefold() for e in errors if (m := SKILL_LABEL_ERROR.match(e))}
+    originals = master.skills_main + master.skills_also
+
+    def repaired(rows: list[Any]) -> list[Any]:
+        out, seen = [], set()
+        for row in rows:
+            row = row.model_copy(deep=True)
+            if row.label.casefold() in bad_labels:
+                original = gate.identify_row(row, originals)
+                if original is not None:
+                    row.label = original.label
+            items = []
+            for item in row.items:
+                key = gate.item_key(item)
+                if key in bad_items and key not in {gate.item_key(i) for i in master.all_items()}:
+                    continue
+                if key in seen:
+                    continue
+                seen.add(key)
+                items.append(item)
+            row.items = items
+            if items:
+                out.append(row)
+        return out
+
+    first = plan.model_copy(deep=True)
+    first.skills_main, first.skills_also = repaired(plan.skills_main), repaired(plan.skills_also)
+    if not any(e.startswith("skills:") for e in check(first)):
+        return first, f"skills items that broke a rule ({why})"
+
+    unchanged = Plan.unchanged(master)
+
+    def in_plan_order(master_rows: list[Any], plan_rows: list[Any]) -> list[Any]:
+        place: dict[str, int] = {}
+        for i, row in enumerate(plan_rows):
+            original = gate.identify_row(row, originals)
+            if original is not None:
+                place.setdefault(original.label.casefold(), i)
+        return sorted(master_rows, key=lambda r: place.get(r.label.casefold(), len(plan_rows)))
+
+    second = plan.model_copy(deep=True)
+    second.skills_main = in_plan_order(unchanged.skills_main, plan.skills_main)
+    second.skills_also = in_plan_order(unchanged.skills_also, plan.skills_also)
+    if not any(e.startswith("skills:") for e in check(second)):
+        return second, f"skills changes except the row order ({why})"
+    third = plan.model_copy(deep=True)
+    third.skills_main, third.skills_also = unchanged.skills_main, unchanged.skills_also
+    return third, f"skills changes ({why})"
 
 
 def salvage(
@@ -859,10 +1416,10 @@ def salvage(
     Returns the plan, its remaining errors and what was left out."""
     left_out: list[str] = []
     fixed = plan.model_copy(deep=True)
-    if any(e.startswith("skills:") for e in errors):
-        unchanged = Plan.unchanged(master)
-        fixed.skills_main, fixed.skills_also = unchanged.skills_main, unchanged.skills_also
-        left_out.append("skills changes")
+    skill_errors = [e for e in errors if e.startswith("skills:")]
+    if skill_errors:
+        fixed, note = _salvage_skills(fixed, skill_errors, master, check)
+        left_out.append(note)
     bad = {m.group(1) for e in errors if (m := BULLET_ERROR.match(e))}
     if bad:
         fixed.bullet_edits = [e for e in fixed.bullet_edits if e.id not in bad]
@@ -910,7 +1467,7 @@ def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
         log.info("approve resume %s: reading the job and the plan", log_id)
         ctx = _context(deps, job_id, values)
         plan = stored_plan(deps, log_id, ctx.master)
-        errors = _gate(deps, ctx, plan)
+        errors = _gate(deps, ctx, plan, None)
         if errors:
             return FinaliseOutcome(status="failed", job_id=job_id,
                                    message=RULES_FAILED.format(errors="; ".join(errors)))
@@ -948,6 +1505,8 @@ def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
             file_value = f"DRY RUN: {Path(rel).as_posix()}"
             log.warning("DRY RUN: would upload %s to Drive, saved to %s instead", name, rel)
     deps.resume_log.update(log_id, {"Approved": True, "File": file_value})
+    if values.get("Status") == "Approved":  # F26-01: an approved resume means Resume built
+        deps.jobs.update(job_id, {"Status": "Resume built"})
     log.info("approve resume %s: saved and marked approved (%.1f s)", log_id,
              time.monotonic() - started)
     on_resume_approved(job_id, log_id)
@@ -955,16 +1514,27 @@ def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
                            message=note + APPLY_TEXT.format(url=url), pdf=pdf)
 
 
+def has_approved_resume(deps: ResumeDeps, job_id: str) -> bool:
+    if deps.resume_log is None:
+        return False
+    return any(v.get("Approved") for _, v in deps.resume_log.rows_for_job(job_id))
+
+
 def mark_applied(deps: ResumeDeps, job_id: str) -> str:
-    """"I applied": Status Applied, only from Resume built."""
+    """"I applied": Status Applied, from Resume built, or from Approved when the job has an
+    approved resume (F26-01, 7 Dec: /add on a row with a resume set it back to Approved, and
+    I applied answered "Already handled (Status is Approved)")."""
     job_id = notion_id(job_id)
     if deps.jobs is None:
         return "DRY RUN: no Job Opportunities target here."
     values = deps.jobs.get_values(job_id)
     if not values:
         return "That job is no longer in Job Opportunities."
-    if values.get("Status") != "Resume built":
-        return f"Already handled (Status is {values.get('Status') or 'empty'})."
+    status = values.get("Status")
+    if status == "Approved" and not has_approved_resume(deps, job_id):
+        return "No approved resume for this job yet: tap Approve resume under it first."
+    if status not in ("Resume built", "Approved"):
+        return f"Already handled (Status is {status or 'empty'})."
     today = deps.today()
     deps.jobs.update(job_id, {"Status": "Applied", "Applied date": today,
                               "Last activity date": today})

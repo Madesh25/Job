@@ -139,9 +139,12 @@ def test_new_stages_inherit_tailor_but_replies_stay_on_haiku():
     assert model_for("reply", config, s) == DEFAULT_MODEL
 
 
-def test_local_and_dev_still_use_haiku():
+def test_a_forced_haiku_still_wins_and_dev_runs_the_mix():
     config = ConfigStore.from_values({"model.score": "gemini-3.5-flash-lite"})
-    assert model_for("score", config, settings("dev")) == DEFAULT_MODEL
+    forced = settings("dev").model_copy(update={"force_model": DEFAULT_MODEL})
+    assert model_for("score", config, forced) == DEFAULT_MODEL
+    # AI-MIX-01: DEV's config/dev.yaml map wins over the Config row
+    assert model_for("score", config, settings("dev")) == "deepseek-v4-flash"
 
 
 class Recorder:

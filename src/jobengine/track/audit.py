@@ -87,6 +87,8 @@ class AuditInput:
     form_issues: list[dict[str, Any]] = field(default_factory=list)
     fetch: Mapping[str, Any] = field(default_factory=dict)  # sweep/filter_watch.py, the week
     boards: Mapping[str, Any] | None = None  # sweep/board_watch.py, the last board check
+    # F26-13: Error Log rows of the week by Level (None: no Error Log here)
+    error_rows: Mapping[str, int] | None = None
 
 
 @dataclass
@@ -387,6 +389,18 @@ def what_works(data: AuditInput, sunday: date) -> list[str]:
                      f"applied {SETTLED[0]} to {SETTLED[1]} days ago)."]
 
 
+def logged_line(rows: Mapping[str, int] | None, counted: int) -> str:
+    """F26-13 (7 Dec, Full test 1 G-02): "0 errors logged" while the Error Log had 2 Error
+    rows and 46 warning or site rows that week (the in-memory counts are lost when Cloud Run
+    stops). The Error Log rows are named when the table is here."""
+    if rows is None:
+        return f"{counted} errors logged"
+    errors = rows.get("Error", 0)
+    others = sum(n for level, n in rows.items() if level != "Error")
+    return (f"Error Log: {errors} error row{'s' if errors != 1 else ''}, {others} warning or "
+            f"site row{'s' if others != 1 else ''}")
+
+
 def reliability(data: AuditInput, monday: date, sunday: date) -> tuple[list[Finding], int]:
     out: list[Finding] = []
     days_run = sum(1 for d in data.ledger if _between(d, monday, sunday))
@@ -561,6 +575,6 @@ def build(data: AuditInput, monday: date) -> Audit:
     ]
     summary = (f"🧭 Weekly audit {title}: {result}. {props['Applied']} applied, settled reply "
                f"rate {pct(group.rate)} ({group.replied}/{group.applied}), {high} serious "
-               f"problem(s), {errors} errors logged. Read it in Notion (Weekly Audit), give it "
-               "to Opus, then write your Actions there.")
+               f"problem(s), {logged_line(data.error_rows, errors)}. Read it in Notion (Weekly "
+               "Audit), give it to Opus, then write your Actions there.")
     return Audit(monday, sunday, title, props, sections, summary)
