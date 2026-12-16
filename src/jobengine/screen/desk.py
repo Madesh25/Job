@@ -376,6 +376,43 @@ def gap_key(gap: str) -> str:
     return " ".join(words)
 
 
+CLOSED_STOP = "the job looks closed"  # form_bot's stop reason for a closed posting
+MAX_LEFT_NAMES = 4  # fields left for you named in a Run Log job line
+
+
+def job_line(job: str, result: Any) -> str:
+    """AUTO-MON-03 C: a dry run in one line for the Run Log ("Acme, DevOps: filled 7 of 12;
+    left: Salary, Notice period"; "...: stopped: the page asks for a captcha")."""
+    from jobengine.apply import form_bot, form_submit
+
+    if result.submitted == form_submit.CONFIRMED_STATE:
+        return f"{job}: applied by the bot (confirmed)"
+    if result.stopped:
+        return f"{job}: stopped: {result.stopped}"
+    done = form_bot.filled(result.answers)
+    line = f"{job}: filled {len(done)} of {len(result.answers)}"
+    left = [form_bot.question(a.field.label) for a in result.answers if a not in done]
+    if left:
+        more = f" and {len(left) - MAX_LEFT_NAMES} more" if len(left) > MAX_LEFT_NAMES else ""
+        line += f"; left: {', '.join(left[:MAX_LEFT_NAMES])}{more}"
+    if result.submitted == form_submit.UNCLEAR:
+        line += "; Submit pressed, no confirmation"
+    elif result.submitted.startswith("not submitted"):
+        line += f"; Apply by hand: {result.submitted.removeprefix('not submitted: ')}"
+    return line
+# AUTO-MON-03 A: job sites that refuse a browser from Cloud Run (15 Dec /dryrun: Aptiv on
+# Workday, Bosch on SmartRecruiters). You apply there yourself; no workaround.
+REFUSING_SITES = (("myworkdayjobs.com", "Workday"), ("myworkdaysite.com", "Workday"),
+                  ("smartrecruiters.com", "SmartRecruiters"))
+
+
+def refusing_site(url: str) -> str:
+    """The name of a job site that refuses Cloud Run, or "" (any other site)."""
+    host = (urlsplit(url).hostname or "").lower()
+    return next((name for part, name in REFUSING_SITES
+                 if host == part or host.endswith("." + part)), "")
+
+
 def owned_gap(ref: Any, gap: str) -> bool:
     """True when Skills Inventory or Term Map backs the gap, also without its trailing
     general words ("Azure Cloud" is your Azure)."""
@@ -1827,6 +1864,10 @@ class Desk:
         if "://" not in url:
             return [Reply(f"No Job Opportunities row found for {ref}")]
         job = f"{values.get('Company') or ''}, {values.get('Role') or ''}".strip(", ")
+        if submit and row is not None:  # the auto-apply queue (AUTO-MON-03 A)
+            early = self._queue_skip(row.page_id, job or url, url)
+            if early is not None:
+                return early
         if started:  # /dryrun by hand: say at once that it runs (LOG-01)
             self.say(Reply(f"🧪 Dry run started{f': {job}' if job else ''}. The bot opens the "
                            "form in a browser and fills it; it never submits. About 1 to 3 "
@@ -1868,8 +1909,14 @@ class Desk:
                                       finish=finish, stop=stop)
         finally:
             self.state.set(DRYRUN_RUNNING_KEY, {})
+        from jobengine.track import run_log
+
+        run_log.job(job_line(job or url, result))  # AUTO-MON-03 C
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
+        if submit and row is not None and result.stopped.startswith(CLOSED_STOP):
+            return self._queue_expired(row.page_id, job or url, url,
+                                       result.stopped.removeprefix(CLOSED_STOP).strip(" :."))
         replies = []
         if result.submitted:  # pressed but not confirmed, or not ready: yours to check
             replies.append(Reply(form_submit.report(result, job or url)))
@@ -1882,6 +1929,10 @@ class Desk:
             if self.s.app_env != "local":  # P1: Cloud Run's disk is memory; the bytes are sent
                 result.screenshot.unlink(missing_ok=True)
                 result.screenshot = None
+        try:  # AUTO-MON-03 E: how each site type does
+            form_review.tally(self.state, result.opened or url, result.stopped, result.answers)
+        except Exception as exc:  # a count never stops the dry run's report
+            log.info("dry run: site tally not counted: %s", exc)
         buttons: list[tuple[str, str]] = []
         if not result.stopped and result.submitted != form_submit.UNCLEAR:
             run_id = form_review.record(self.state, job=job, job_id=row.page_id if row else "",
@@ -1894,6 +1945,40 @@ class Desk:
         text = run_log.brief(form_bot.report(result, job), form_bot.report(result, job, True))
         replies.append(Reply(text[:MAX_TEXT], buttons))
         return replies
+
+    def _queue_skip(self, page_id: str, job: str, url: str) -> list[Reply] | None:
+        """AUTO-MON-03 A (16 Dec, from the /dryrun tests of 15 Dec): before the queue opens a
+        browser. A closed job goes to Expired; on Cloud Run, a Workday or SmartRecruiters form
+        goes straight to Apply by hand (both refuse Cloud Run: "Access is temporarily
+        restricted"), no browser opened. None: fill it as usual."""
+        from jobengine.apply import link
+
+        try:
+            closed = link.closed_reason(url, self.get_page, self.today(),
+                                        lambda api: http.get_json(api, s=self.s))
+        except Exception as exc:  # not checked: the dry run still sees a closed page
+            log.info("auto-apply: open check of %s failed: %s", url, exc)
+            closed = None
+        if closed:
+            return self._queue_expired(page_id, job, url, closed)
+        site = refusing_site(url)
+        if site and self.s.app_env != "local":
+            from jobengine.track import run_log
+
+            run_log.job(f"{job}: Apply by hand, {site} refuses the bot from Cloud Run")
+            return [Reply(f"📝 Apply by hand: {job}\n{url}\nWhy not by the bot: {site} refuses "
+                          "the bot from Cloud Run (no browser opened).")]
+        return None
+
+    def _queue_expired(self, page_id: str, job: str, url: str, why: str) -> list[Reply]:
+        """A queued job whose posting is closed: Expired, as "Skip as expired" sets it."""
+        from jobengine.track import run_log
+
+        run_log.job(f"{job}: marked expired, the posting looks closed ({why})")
+        if self.repo is not None:
+            self.repo.update(page_id, {"Status": "Expired", "Skip reason": "Expired",
+                                       "Last activity date": self.today()})
+        return [Reply(f"Marked expired: {job}\n{url}\nThe posting looks closed ({why}).")]
 
     def interrupted_dry_run(self) -> Reply | None:
         """At start-up: the dry run that was running when the bot stopped (P1, F25-10: on
@@ -2034,6 +2119,8 @@ class Desk:
         waiting = len(queue.waiting(self.state, now))
         where = ("the bot on this machine fills them, 3 at a time" if self.s.bot_mode != "webhook"
                  else "your laptop if it is on, else Cloud Run, 3 at a time")
+        if self.s.bot_mode == "webhook" and queue.cloud_only(config):  # AUTO-MON-03 B
+            where = "Cloud Run fills them, one at a time (Config apply.worker = cloud)"
         return [Reply(f"{head}\n{waiting} waiting: {where}. Each result comes with Answers OK "
                       f"and Something is wrong.\n{self._submit_status()}")]
 
@@ -2057,7 +2144,8 @@ class Desk:
         return (queue.submit_status(
             config, form_review.approved_count(self.state), wrong, self.s,
             queue.submitted_today(self.state, self.tracking_now().date().isoformat()))
-            + "\n" + queue.site_line(config, form_review.approved_by_site(self.state)))
+            + "\n" + queue.site_line(config, form_review.approved_by_site(self.state))
+            + "\n" + form_review.tally_line(self.state))
 
     def autoapply_tick(self) -> list[Reply]:
         """Every few minutes: fill up to 3 queued forms here, or ask where (Cloud Run)."""
@@ -2082,7 +2170,7 @@ class Desk:
         if self.s.bot_mode != "webhook":  # the bot on your laptop is the laptop worker
             queue.laptop_seen(self.state, now)
             return self._fill_queued("laptop", now)
-        decision = queue.cloud_decision(self.state, now)
+        decision = queue.cloud_decision(self.state, now, config)
         if decision == "ask":
             queue.asked(self.state, now)
             count = len(queue.waiting(self.state, now))
@@ -2113,6 +2201,7 @@ class Desk:
         for job, got in zip(jobs, queue.run_parallel(jobs, fill, parallel), strict=True):
             queue.finish(self.state, job, gate_open=gate)
             if isinstance(got, Exception):
+                run_log.job(f"{job}: the dry run failed ({got})")  # AUTO-MON-03 C
                 replies.append(Reply(f"Dry run of {job} failed: {got}"))
             else:
                 replies.extend(got)

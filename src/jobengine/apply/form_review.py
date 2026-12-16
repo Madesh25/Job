@@ -37,7 +37,10 @@ REF = "Ref DRY-"
 _lock = threading.Lock()  # 3 forms at a time record their runs together
 FORMS = (("greenhouse", "Greenhouse"), ("lever.co", "Lever"), ("ashbyhq", "Ashby"),
          ("workable", "Workable"), ("recruitee", "Recruitee"), ("personio", "Personio"),
-         ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"))
+         ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"),
+         # AUTO-MON-03 E (16 Dec): site types of the /dryrun tests, counted apart too
+         ("myworkdaysite", "Workday"), ("jobvite", "Jobvite"),
+         ("smartrecruiters", "SmartRecruiters"), ("join.com", "JOIN"))
 NUMBERED = re.compile(r"^\s*(\d{1,2})\s*[=:.)-]\s*(.+)$", re.S)
 
 
@@ -81,6 +84,47 @@ def _count_site(state: Any, url: str) -> None:
     counts = dict(((state.get(BY_SITE_KEY) or {}).get("counts")) or {})
     counts[key] = approved_for(state, key) + 1
     state.set(BY_SITE_KEY, {"counts": counts})
+
+
+# AUTO-MON-03 E (16 Dec): how the dry runs of each site type went, to see which types are
+# ready for auto-submit (apply.approvals_per_site). Kept apart from the 50 kept runs, so the
+# counts last. Bot State {"counts": {"Greenhouse": {"complete": 3, "partly": 1, ...}}}.
+TALLY_KEY = "dryrun.site_tally"
+OUTCOMES = ("complete", "partly", "blocked")
+
+
+def outcome(stopped: str, answers: Sequence[Answer]) -> str:
+    """"blocked" (nothing filled: a captcha, a login, a refusal, no form), "partly" (a
+    required question left empty) or "complete" (every required question answered)."""
+    if stopped:
+        return "blocked"
+    open_ = [a for a in answers if a.field.required and (a.value is None or a.note)]
+    return "partly" if open_ else "complete"
+
+
+def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer]) -> str:
+    """Count one dry run for its site type; returns its outcome."""
+    kind = outcome(stopped, answers)
+    if state is None:
+        return kind
+    with _lock:
+        counts = dict(((state.get(TALLY_KEY) or {}).get("counts")) or {})
+        site = dict(counts.get(site_key(url)) or {})
+        site[kind] = int(site.get(kind) or 0) + 1
+        counts[site_key(url)] = site
+        state.set(TALLY_KEY, {"counts": counts})
+    return kind
+
+
+def tally_line(state: Any) -> str:
+    """"Dry runs per site type (complete/partly/blocked): Greenhouse 3/1/0, Workday 0/0/2."""
+    counts = ((state.get(TALLY_KEY) if state is not None else None) or {}).get("counts") or {}
+    if not counts:
+        return "Dry runs per site type: none counted yet."
+    parts = [f"{site} " + "/".join(str(int((c or {}).get(k) or 0)) for k in OUTCOMES)
+             for site, c in sorted(counts.items(),
+                                   key=lambda kv: -sum(int(v or 0) for v in kv[1].values()))]
+    return "Dry runs per site type (complete/partly/blocked): " + ", ".join(parts) + "."
 
 
 def _runs(state: Any) -> list[dict[str, Any]]:

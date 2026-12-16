@@ -85,6 +85,9 @@ class Run:
     blocked: set[str] = field(default_factory=set)
     blocked_fixed: bool = False
     cost: float = 0.0
+    # AUTO-MON-03 D (16 Dec): how the run started, so "came at its time, and once" can be
+    # checked in the table (RL-03, RL-04): SCHEDULER, TICK, or "by hand: /runnow apply".
+    trigger: str = ""
     errors: int = 0
     warnings: int = 0
     texts: list[str] = field(default_factory=list)
@@ -93,6 +96,9 @@ class Run:
     details: list[str] = field(default_factory=list)
     failure: str = ""
     logged: bool = False  # its row will be written (a Run Log table is set for it)
+    # AUTO-MON-03 C (16 Dec): one line per job a dry run filled (or left to you), first in
+    # the Summary and the page, so the autopilot watch reads each job in Notion.
+    jobs: list[str] = field(default_factory=list)
 
     def note(self, replies: Sequence[Any] | None) -> None:
         """What the run reported (Reply objects or plain text)."""
@@ -106,7 +112,7 @@ class Run:
 
     def did_something(self) -> bool:
         return bool(self.failure or self.errors or self.texts or self.details or self.new_jobs
-                    or self.screened
+                    or self.jobs or self.screened
                     or self.applied or self.mails_sent or self.sites_blocked or self.cost)
 
     def result(self) -> str:
@@ -117,15 +123,20 @@ class Run:
     def summary(self) -> str:
         lines = [line.strip() for text in self.texts for line in text.splitlines()
                  if line.strip() and REPORT_MARK not in line]
-        return redact("\n".join(lines[:SUMMARY_LINES]))[:SUMMARY_CHARS]
+        if self.jobs:  # AUTO-MON-03 C: each job's line before what was sent
+            lines = [*self.jobs, *lines]
+        return redact("\n".join(lines[:max(SUMMARY_LINES, len(self.jobs))]))[:SUMMARY_CHARS]
 
     def body(self) -> list[str]:
         """The row's page text: the full reports, then what was sent that has no full report
         here (S10: a short message naming this page is left out), one line per paragraph,
         keys and emails blanked."""
         texts = [*self.details, *(t for t in self.texts if REPORT_MARK not in t)]
-        return [redact(line.rstrip()) for text in texts
-                for line in text.splitlines() if line.strip()]
+        head = ([f"Jobs in this run ({len(self.jobs)}):", *(f"- {j}" for j in self.jobs)]
+                if self.jobs else [])
+        return [redact(line.rstrip()) for line in head] + [
+            redact(line.rstrip()) for text in texts for line in text.splitlines()
+            if line.strip()]
 
     def row(self, ended: float | None = None) -> dict[str, Any]:
         seconds = round((ended if ended is not None else time.monotonic()) - self.clock)
@@ -137,8 +148,15 @@ class Run:
             "Applied": self.applied, "Mails sent": self.mails_sent,
             "Sites blocked": self.sites_blocked,
             "AI cost": round(self.cost, 4), "Errors": self.errors, "Warnings": self.warnings,
-            "Summary": self.summary(), "Failure": self.failure,
+            "Summary": self.headed_summary(), "Failure": self.failure,
         }
+
+    def started_by(self) -> str:
+        return f"Started by: {self.trigger}" if self.trigger else ""
+
+    def headed_summary(self) -> str:
+        """The Summary with the "Started by" line first (AUTO-MON-03 D)."""
+        return "\n".join(filter(None, (self.started_by(), self.summary())))[:SUMMARY_CHARS]
 
 
 _lock = threading.Lock()
@@ -194,6 +212,14 @@ def note(replies: Sequence[Any] | None) -> None:
         run.note(replies)
 
 
+def job(line: str) -> None:
+    """AUTO-MON-03 C: one job's line in the run on this thread ("Acme, DevOps: filled 7 of
+    12; left: ..."), with the 3 browsers' threads joined to it (`joined`)."""
+    run = getattr(_local, "run", None)
+    if run is not None and line.strip():
+        run.jobs.append(" ".join(line.split()))
+
+
 def details(texts: Sequence[str]) -> None:
     """The full report of the run on this thread, for its Run Log page (not sent)."""
     run = getattr(_local, "run", None)
@@ -207,6 +233,13 @@ def name(run: Run) -> str:
 
 
 REPORT_MARK = "Full report in Notion: Run Log"
+SCHEDULER = "the schedule (Cloud Scheduler called the task)"
+TICK = "the schedule (the bot's own timer)"
+
+
+def by_hand(command: str) -> str:
+    """The trigger of a command you (or Claude Code on your Telegram) sent."""
+    return f"by hand: {command}"
 
 
 def report_line(run: Run) -> str:
@@ -276,6 +309,8 @@ def write(table: Any, run: Run) -> None:
         return
     try:
         lines = run.body()
+        if lines and run.trigger:
+            lines = [run.started_by(), *lines]
         if lines:
             table.create(run.row(), lines)
         else:
@@ -285,14 +320,15 @@ def write(table: Any, run: Run) -> None:
 
 
 @contextmanager
-def recorded(step: str, table: Any, now: Callable[[], datetime]) -> Iterator[Run]:
+def recorded(step: str, table: Any, now: Callable[[], datetime],
+             trigger: str = "") -> Iterator[Run]:
     """Record one run: its numbers while it runs, its row when it ends. An exception is
-    recorded as Failed and raised again."""
+    recorded as Failed and raised again. `trigger`: how it started (Run.trigger)."""
     try:
         started = now()
     except Exception:  # a clock that needs Notion must not stop the run
         started = datetime.now().astimezone()
-    run = Run(step, started, logged=table is not None)
+    run = Run(step, started, logged=table is not None, trigger=trigger)
     outer = getattr(_local, "run", None)
     _local.run = run
     with _lock:
@@ -335,9 +371,10 @@ def flush_errors() -> None:
 
 def wrap(step: str, body: Callable[[], Any], table: Any,
          now: Callable[[], datetime]) -> Callable[[], Any]:
-    """`body` recorded as one run each time it is called (Cloud Run task bodies)."""
+    """`body` recorded as one run each time it is called (Cloud Run task bodies, called by
+    Cloud Scheduler)."""
     def run_body() -> Any:
-        with recorded(step, table, now) as run:
+        with recorded(step, table, now, SCHEDULER) as run:
             result = body()
             if isinstance(result, dict) and result.get("ok") is False and result.get("error"):
                 run.fail(str(result["error"]))  # a task that caught its own failure
