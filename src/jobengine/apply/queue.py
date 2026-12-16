@@ -109,6 +109,19 @@ def parallel_for(s: Any) -> int:
     return PARALLEL if getattr(s, "app_env", "local") == "local" else 1
 
 
+TICK_MINUTES = 15  # the auto-apply task runs every 15 minutes (Cloud Scheduler)
+
+
+def cloud_time(waiting_jobs: int) -> str:
+    """AUTO-MON-04 (16 Dec): how long Cloud Run takes for the waiting jobs, one form per
+    15-minute run ("about 1 h 30 min")."""
+    minutes = max(waiting_jobs, 0) * TICK_MINUTES
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"about {rest} min"
+    return f"about {hours} h" + (f" {rest} min" if rest else "")
+
+
 def take(state: Any, by: str, now: datetime, n: int = PARALLEL) -> list[str]:
     """Claim up to n jobs for this worker ("laptop" or "cloud")."""
     free = waiting(state, now)[:n]

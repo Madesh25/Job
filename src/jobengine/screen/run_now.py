@@ -31,8 +31,9 @@ Fetch = Callable[[Callable[[str], None]], str]
 STEPS: dict[str, tuple[str, str]] = {
     "morning": ("Morning check", "Notion, Gmail tokens, credits, what would stop the run"),
     "autopilot": ("Autopilot", "fetch, screen, approve the best, resumes, contacts, drafts"),
-    "apply": ("Auto-apply", "the Apply today card, then the queue fills up to 3 forms "
-              "(dry run unless apply.submit is on)"),
+    "apply": ("Auto-apply", "the Apply today card, then the queue fills the next form (1 "
+              "per run on Cloud Run, up to 3 on your laptop; dry run unless apply.submit is "
+              "on)"),
     "check": ("Afternoon check", "/fetch and /screen of the new jobs"),
     "daily": ("Daily check", "sent mails, replies, Applied from thank-you mails, follow-ups"),
     "report": ("Daily report", "the evening report, Telegram and email"),
