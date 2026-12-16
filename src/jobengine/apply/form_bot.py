@@ -335,6 +335,30 @@ def rule_for(label: str, values: Mapping[str, str], kind: str) -> str | None:
     return None
 
 
+# APPLY-06 (15 Dec, Egnyte on Jobvite): the form starts with "Location of Residence and
+# Language": your country (the last part of your city answer, "Chennai, India") and the
+# application's language.
+RESIDENCE = re.compile(r"\bresidence\b|\bcountry (you live in|of living)\b|\bwhere do you live\b")
+APP_LANGUAGE = re.compile(r"^(preferred |application |your )?language\b|\blanguage of (the |your )?"
+                          r"application\b")
+
+
+def step_answer(f: Field, values: Mapping[str, str]) -> str | None:
+    """The answer to a residence or language question, or None (another question)."""
+    label = norm(f.label)
+    if "english" in label:
+        return None  # "English level": the "english" rule answers it
+    choices = f.kind in ("select", "radio", "combobox")
+    if choices and any(norm(o) == "english" for o in f.options) and (
+            RESIDENCE.search(label) or "language" in label):
+        return "English"  # one box under the heading "Residence and Language": the language
+    if RESIDENCE.search(label) and values.get("city"):
+        return str(values["city"]).split(",")[-1].strip()
+    if APP_LANGUAGE.search(label):
+        return "English"
+    return None
+
+
 WORKED = re.compile(r"\b(worked|employed|employee|intern)\b")
 NOT_WORKED_QUESTION = re.compile(r"\b(why|how|what|when|where|which|who)\b")
 LEGAL_FORM = re.compile(r"( (b ?v|n ?v|gmbh|inc|ltd|llc|plc|ag|sa|sp z o ?o|group|ab|as|oy|"
@@ -564,6 +588,8 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
                 and NOTICE_FIELD.search(norm(f.label)):
             value, source = NOTICE_ANSWERS[0], "notice"  # APPLY-02: you acknowledge it
         if value is None:
+            value, source = step_answer(f, values), "profile"
+        if value is None:
             value, source = rule_for(f.label, values, f.kind), "profile"
         if value is None:
             value, source = worked_here(f.label, values.get("company") or "", f.kind), "company"
@@ -684,6 +710,11 @@ def prune(folder: Path = OUT_DIR, now: float | None = None, keep_days: int = KEE
 # data-je-field, and says whether a captcha or a login is in the way. It reads only.
 READ_JS = r"""
 () => {
+  // APPLY-06: a form on several pages keeps an earlier page's fields hidden in the page; their
+  // marks go, so each field of this page has its own.
+  for (const old of document.querySelectorAll('[data-je-field]')) {
+    old.removeAttribute('data-je-field');
+  }
   // Phase 19 (3 Nov): a field hidden with CSS (class "invisible", visibility, opacity) is not
   // one you can fill, even when it takes up room on the page.
   const shown = el => {
@@ -999,6 +1030,50 @@ async ({ref, value, permit}) => {
   return null;
 }
 """
+
+
+# APPLY-06 (16 Dec, your OK): a form on several pages (Jobvite starts with "Location of
+# Residence and Language") is filled page by page: the bot presses the page's Next button.
+# The second exception to "no click" (tests/test_repo_rules.py): one button whose words are
+# Next, Continue or Proceed (in English, Dutch, Polish, German, French or Spanish), never one
+# that says submit, apply, send, finish or confirm, and nothing at all when such a button is
+# on the page. The guard still refuses every request that would send something.
+STEP_JS = r"""
+(press) => {
+  const words = n => (n.innerText || n.value || n.getAttribute('aria-label') || '')
+    .replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const NEXT = new RegExp('^(next|next step|next page|continue|proceed|save and continue|' +
+    'save & continue|go to next step|weiter|volgende|dalej|suivant|siguiente|continuar)' +
+    '[^a-z]*$', 'i');
+  const SUBMIT = new RegExp('submit|apply|send|finish|complete|confirm|wy[sś]lij|verzend|' +
+    'versturen|absenden|aplikuj|solliciteer|postuler|bewerb|enviar', 'i');
+  const buttons = [...document.querySelectorAll(
+    'button, input[type=button], input[type=submit], [role=button]')].filter(shown);
+  const submit = buttons.some(b => SUBMIT.test(words(b)));
+  const next = buttons.filter(b => NEXT.test(words(b)) && !SUBMIT.test(words(b)) && !b.disabled);
+  if (submit || !next.length || new Set(next.map(words)).size !== 1) {
+    return {next: next.length, submit: submit, text: ''};
+  }
+  if (press) { next[0].click(); }
+  return {next: 1, submit: false, text: words(next[0])};
+}
+"""
+MAX_PAGES = 5  # pages after the first a dry run goes through
+
+
+def _next_button(page: Any, fields: Sequence[Field], press: bool = False) -> str:
+    """The words of the page's one Next button ("" when there is none, or a Submit button
+    is shown); `press`: press it (APPLY-06)."""
+    index = fields[0].frame if fields else 0
+    try:
+        frame = page.frames[index] if index < len(page.frames) else page.main_frame
+        found = frame.evaluate(STEP_JS, press)
+    except Exception as exc:  # a page that went away: no next page
+        log.info("dry run: next button not read: %s", exc)
+        return ""
+    return str(found.get("text") or "") if found.get("next") == 1 and not found.get(
+        "submit") else ""
 
 
 # The answer a custom dropdown shows (reads only): Greenhouse sets "Country" from the phone
@@ -1380,6 +1455,58 @@ def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer]
     return sum(1 for a in again if not a.note)
 
 
+NOT_MOVED = ("the form's Next button did not open the next page (it may need to send what "
+             "was typed, which a dry run never does): apply on this one yourself.")
+
+
+def _labels(fields: Sequence[Field]) -> tuple[str, ...]:
+    return tuple(f"{f.kind}:{f.label}" for f in fields)
+
+
+def _next_page(page: Any, fields: Sequence[Field], step: Callable[[str], None]
+               ) -> tuple[list[Field], list[str], str, bool]:
+    """Press the page's Next button and read the page it opens; the last value is False
+    when the same fields are still shown (the page did not change)."""
+    words = _next_button(page, fields, press=True)
+    step(f"pressed \"{words}\" for the next page")
+    page.wait_for_timeout(SETTLE_MS)
+    found, blockers, title = _read_settled(page)
+    return found, blockers, title, _labels(found) != _labels(fields)
+
+
+def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
+                 saved: Sequence[Mapping[str, str]], resume_path: Path | None,
+                 ai: Callable[[list[Answer]], int] | None, step: Callable[[str], None],
+                 result: Result) -> list[Answer]:
+    """APPLY-06: the next pages of a form on several pages, each filled as the first one,
+    until a page shows a Submit button (or no Next button): the dry run stops there."""
+    out: list[Answer] = []
+    attached = any(a.source == "resume" for a in result.answers)
+    for number in range(2, MAX_PAGES + 2):
+        if not _next_button(page, fields):
+            break
+        found, blockers, _title, moved = _next_page(page, fields, step)
+        if blockers:
+            result.stopped = (f"page {number} of the form asks for a "
+                              f"{' and a '.join(blockers)}: the dry run stops there.")
+            break
+        if not moved or not found:
+            break
+        answers = plan(found, values, saved,
+                       None if attached else (resume_path.name if resume_path else None))
+        if ai is not None:
+            ai(answers)
+        _fill(page, answers, None if attached else resume_path)
+        page.wait_for_timeout(READBACK_MS)
+        _read_back(page, answers)
+        _refill_cleared(page, answers)
+        attached = attached or any(a.source == "resume" for a in answers)
+        out += answers
+        fields = found
+        step(f"page {number}: {len(found)} field(s) read")
+    return out
+
+
 def dry_run(s: Settings, url: str, values: Mapping[str, str],
             saved: Sequence[Mapping[str, str]], *, name: str = "form",
             folder: Path = OUT_DIR, prepare: Callable[[Any], None] | None = None,
@@ -1484,11 +1611,25 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     fields, blockers, result.title = _read_settled(page)
                 except safety.SafetyError as exc:
                     log.info("dry run: apply link %s not opened: %s", target, exc)
+            first: list[Answer] = []  # APPLY-06: a step before the form (Jobvite)
+            for _ in range(MAX_PAGES):
+                if blockers or not fields or application_form(fields) or \
+                        not _next_button(page, fields):
+                    break
+                step_answers = plan(fields, values, saved, None)
+                _fill(page, step_answers, None)
+                first += step_answers
+                fields, blockers, result.title, moved = _next_page(page, fields, step)
+                if not moved:
+                    result.stopped = NOT_MOVED
+                    break
             seen = "" if application_form(fields) else _seen(page)
             why_refused = "" if application_form(fields) else \
                 refused(page.url, status, seen, s.app_env)
             why_gone = "" if application_form(fields) else gone(url, landed, status, seen)
-            if blockers:
+            if result.stopped:
+                result.answers = first
+            elif blockers:
                 result.stopped = (f"the page asks for a {' and a '.join(blockers)}. The bot does "
                                   "not go past it: apply on this one yourself.")
             elif why_refused or why_gone:  # a refusal first: then nothing could be seen
@@ -1518,6 +1659,15 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 _read_back(page, result.answers)
                 _refill_cleared(page, result.answers)  # P31: a field a later one reset
                 step("form filled")
+                one_page = len(result.answers)
+                result.answers = first + result.answers + _later_pages(
+                    page, fields, values, saved, resume_path, ai, step, result)
+                if len(result.answers) != one_page and finish is not None:
+                    # APPLY-06: auto-submit finds the boxes and the Submit button by the
+                    # fields' marks, and those of an earlier page are gone: never submitted.
+                    result.submitted = ("not submitted: a form on several pages: the bot "
+                                        "fills it, you check it and press Submit")
+                    finish = None
                 if check is not None:
                     check(page)
                 if finish is not None:  # auto-submit (apply/form_submit.py); never a dry run

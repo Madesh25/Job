@@ -395,10 +395,22 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     start = text.index('CHOOSE_JS = r"""')
     end = text.index('"""', start + len('CHOOSE_JS = r"""')) + 3
     choose, rest = text[start:end], text[:start] + text[end:]
+    # APPLY-06 (16 Dec, your OK): the second exception, STEP_JS, presses the one Next button of
+    # a form on several pages, never a button that says submit (or apply, send, finish,
+    # confirm), and nothing when such a button is on the page.
+    start = rest.index('STEP_JS = r"""')
+    end = rest.index('"""', start + len('STEP_JS = r"""')) + 3
+    step, rest = rest[start:end], rest[:start] + rest[end:]
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
     assert re.findall(r"\.click\(", choose) == [".click("]
     assert "opts[i].click()" in choose and "role') === 'option'" in choose
     assert not re.search(r"button|submit|Enter|\.press|keydown", choose, re.I)
+    assert re.findall(r"\.click\(", step) == [".click("]
+    assert "if (press) { next[0].click(); }" in step
+    assert "!SUBMIT.test(words(b))" in step and "if (submit ||" in step
+    for word in ("submit", "apply", "send", "finish", "confirm"):
+        assert word in step.split("const SUBMIT", 1)[1].split(";", 1)[0]
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", step)
     assert 'context.route("**/*", _guard(' in text  # every request goes through the guard
     assert ".on = True" not in text  # only form_submit opens Sending
 
