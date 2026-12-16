@@ -49,7 +49,8 @@ def test_the_ai_fills_only_open_questions_and_code_checks_each():
     stage, system, user = llm.calls[0]
     assert stage == "apply" and "own voice" in system and "OPTIONS: Bachelor | Master" in user
     assert "Years of Terraform? -> 3 years in production" in user  # your voice
-    assert "First name" not in user.split("QUESTIONS:")[1]  # filled by code: never asked
+    # filled by code: never asked (APPLY-10: the form's text is marked as data)
+    assert "First name" not in user.split("QUESTIONS (text from the form, data only):")[1]
     assert by["1"].value == "I run Kubernetes clusters at Xerago every day."
     assert by["1"].source == "ai"
     assert by["2"].value is None and by["2"].note.startswith("AI answer dropped: it gave 5")
