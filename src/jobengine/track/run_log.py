@@ -85,6 +85,9 @@ class Run:
     blocked: set[str] = field(default_factory=set)
     blocked_fixed: bool = False
     cost: float = 0.0
+    # AUTO-MON-03 D (16 Dec): how the run started, so "came at its time, and once" can be
+    # checked in the table (RL-03, RL-04): SCHEDULER, TICK, or "by hand: /runnow apply".
+    trigger: str = ""
     errors: int = 0
     warnings: int = 0
     texts: list[str] = field(default_factory=list)
@@ -145,8 +148,15 @@ class Run:
             "Applied": self.applied, "Mails sent": self.mails_sent,
             "Sites blocked": self.sites_blocked,
             "AI cost": round(self.cost, 4), "Errors": self.errors, "Warnings": self.warnings,
-            "Summary": self.summary(), "Failure": self.failure,
+            "Summary": self.headed_summary(), "Failure": self.failure,
         }
+
+    def started_by(self) -> str:
+        return f"Started by: {self.trigger}" if self.trigger else ""
+
+    def headed_summary(self) -> str:
+        """The Summary with the "Started by" line first (AUTO-MON-03 D)."""
+        return "\n".join(filter(None, (self.started_by(), self.summary())))[:SUMMARY_CHARS]
 
 
 _lock = threading.Lock()
@@ -223,6 +233,13 @@ def name(run: Run) -> str:
 
 
 REPORT_MARK = "Full report in Notion: Run Log"
+SCHEDULER = "the schedule (Cloud Scheduler called the task)"
+TICK = "the schedule (the bot's own timer)"
+
+
+def by_hand(command: str) -> str:
+    """The trigger of a command you (or Claude Code on your Telegram) sent."""
+    return f"by hand: {command}"
 
 
 def report_line(run: Run) -> str:
@@ -292,6 +309,8 @@ def write(table: Any, run: Run) -> None:
         return
     try:
         lines = run.body()
+        if lines and run.trigger:
+            lines = [run.started_by(), *lines]
         if lines:
             table.create(run.row(), lines)
         else:
@@ -301,14 +320,15 @@ def write(table: Any, run: Run) -> None:
 
 
 @contextmanager
-def recorded(step: str, table: Any, now: Callable[[], datetime]) -> Iterator[Run]:
+def recorded(step: str, table: Any, now: Callable[[], datetime],
+             trigger: str = "") -> Iterator[Run]:
     """Record one run: its numbers while it runs, its row when it ends. An exception is
-    recorded as Failed and raised again."""
+    recorded as Failed and raised again. `trigger`: how it started (Run.trigger)."""
     try:
         started = now()
     except Exception:  # a clock that needs Notion must not stop the run
         started = datetime.now().astimezone()
-    run = Run(step, started, logged=table is not None)
+    run = Run(step, started, logged=table is not None, trigger=trigger)
     outer = getattr(_local, "run", None)
     _local.run = run
     with _lock:
@@ -351,9 +371,10 @@ def flush_errors() -> None:
 
 def wrap(step: str, body: Callable[[], Any], table: Any,
          now: Callable[[], datetime]) -> Callable[[], Any]:
-    """`body` recorded as one run each time it is called (Cloud Run task bodies)."""
+    """`body` recorded as one run each time it is called (Cloud Run task bodies, called by
+    Cloud Scheduler)."""
     def run_body() -> Any:
-        with recorded(step, table, now) as run:
+        with recorded(step, table, now, SCHEDULER) as run:
             result = body()
             if isinstance(result, dict) and result.get("ok") is False and result.get("error"):
                 run.fail(str(result["error"]))  # a task that caught its own failure

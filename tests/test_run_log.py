@@ -152,7 +152,8 @@ def test_a_scheduled_step_writes_one_row():
     tb._scheduled("Reply check", broken, d)
     first, second = d.run_log_table.created
     assert first["Step"] == "Autopilot" and first["Result"] == "OK"
-    assert first["Summary"] == "Autopilot: 2 jobs screened" and first["Run"] == "Autopilot 07:05"
+    assert first["Summary"] == ("Started by: the schedule (the bot's own timer)\n"  # AUTO-MON-03 D
+                                "Autopilot: 2 jobs screened") and first["Run"] == "Autopilot 07:05"
     assert second["Step"] == "Reply check" and second["Result"] == "Failed"
     assert "Token has been expired" in second["Failure"]
 
@@ -196,7 +197,8 @@ def test_a_fetch_by_hand_gets_its_row_and_a_stopped_one_too(monkeypatch):
     done, stopped = d.run_log_table.created
     assert done["Step"] == "/fetch" and done["Run"] == "/fetch 10:11"
     assert done["Result"] == "OK" and done["New jobs"] == 4
-    assert done["Summary"] == "Job search finished\nNew jobs added to Notion: 4"
+    assert done["Summary"] == ("Started by: by hand: /fetch\n"  # AUTO-MON-03 D
+                               "Job search finished\nNew jobs added to Notion: 4")
     assert stopped["Result"] == "Failed" and stopped["Failure"] == "stopped by /end"
 
 
@@ -233,8 +235,10 @@ def test_the_full_fetch_report_goes_to_its_run_log_page():
     tb.run_fetch(client, settings(), "1", fetch, desk=d)
     [row] = d.run_log_table.created
     [page] = d.run_log_table.bodies
-    assert page == ["Job search finished", "Blocked us: LSEG (HTTP 429)", "mail <email>"]
-    assert row["Summary"] == "✅ Job search finished\n\U0001F195 New jobs: 19"
+    assert page == ["Started by: by hand: /fetch",  # AUTO-MON-03 D
+                    "Job search finished", "Blocked us: LSEG (HTTP 429)", "mail <email>"]
+    assert row["Summary"] == ("Started by: by hand: /fetch\n"
+                              "✅ Job search finished\n\U0001F195 New jobs: 19")
     sent = fake.sent[-1][1]
     assert "Blocked us" not in sent
     assert ("\U0001F4DD Full report in Notion: Run Log, row \"/fetch 10:18\"\n\n"
