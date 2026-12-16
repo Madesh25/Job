@@ -188,12 +188,85 @@ class Sending:
 JOB_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{5,}", re.I)
 
 
+WORKABLE_JOB = re.compile(r"/j/([0-9a-f]{10})(?:/|$)", re.I)  # apply.workable.com/<co>/j/<id>
+
+
 def closed(asked: str, opened: str) -> bool:
     """The job's link now opens another page: the job's own id is gone from the address
     (16 Nov, real Greenhouse jobs: a closed job goes to "<board>?error=true", the company's
-    job list)."""
-    ids = JOB_ID.findall(urlsplit(asked).path)
+    job list; APPLY-08, 15 Dec: a closed Workable job opens the company's openings)."""
+    parts = urlsplit(asked)
+    ids = JOB_ID.findall(parts.path)
+    if (parts.hostname or "").lower().endswith("workable.com"):
+        ids += WORKABLE_JOB.findall(parts.path)
     return bool(ids) and not any(i.lower() in opened.lower() for i in ids)
+
+
+# APPLY-08 (15 Dec, /dryrun on Bosch, Aptiv, Keylane, New10): "no form fields found ... send
+# its own link" when the site refused the bot or the job had closed sent you looking for a
+# link that would not help. No way around a refusal: you apply on those yourself.
+REFUSED_STATUS = (401, 403, 429)
+REFUSED_WORDS = ("access is temporarily restricted", "access denied", "you have been blocked",
+                 "request blocked", "unusual traffic", "are you a robot",
+                 "verify you are human", "attention required", "too many requests")
+WORKDAY_HOST = re.compile(r"(?:^|\.)(?:myworkdayjobs|myworkdaysite|workday)\.com$")
+GONE_STATUS = (404, 410)
+
+
+def refused(url: str, status: int, text: str, app_env: str = "local") -> str:
+    """Why the site did not show the bot its form, or "" (no sign of a refusal). `text` is
+    the page's visible text in small letters."""
+    host = (urlsplit(url).hostname or "").lower()
+    if WORKDAY_HOST.search(host):
+        return ("Workday does not show its form to the bot (it refuses Cloud Run, and the "
+                "form needs your own Workday account): apply on this one yourself.")
+    if status in REFUSED_STATUS or any(w in text for w in REFUSED_WORDS):
+        where = " from Cloud Run" if app_env != "local" else ""
+        return f"the site refused the bot{where}: apply on this one yourself."
+    return ""
+
+
+def gone(asked: str, landed: str, status: int, text: str) -> str:
+    """Why the job looks closed, or "" (no sign of it)."""
+    from jobengine.apply.link import CLOSED_WORDS
+
+    if closed(asked, landed):
+        return (f"the job looks closed: its link now opens {landed} (not this job's page). "
+                "Nothing to fill.")
+    if status in GONE_STATUS:
+        return (f"the job looks closed: its page answers HTTP {status} (not found). "
+                "Nothing to fill.")
+    said = next((w for w in CLOSED_WORDS if w in text), None)
+    if said:
+        return f'the job looks closed: the page says "{said}". Nothing to fill.'
+    if (urlsplit(landed).hostname or "").lower().endswith("workable.com") and \
+            "current openings" in text:
+        return ("the job looks closed: Workable shows the company's current openings instead "
+                "of this job. Nothing to fill.")
+    return ""
+
+
+NOT_RESOLVED = re.compile(r"ERR_NAME_NOT_RESOLVED(?: at (\S+))?")
+
+
+def plain_error(exc: Exception, url: str) -> str:
+    """One plain line for a page that could not be opened, without Playwright's call log."""
+    raw = str(exc)
+    missing = NOT_RESOLVED.search(raw)
+    if missing:
+        host = urlsplit(missing.group(1) or url).hostname or url
+        return (f"the link's address {host} does not exist (host not found): the link is "
+                "wrong or old.")
+    first = raw.split("Call log:")[0].strip().splitlines()
+    return f"the page could not be read ({_short(first[0] if first else type(exc).__name__, 160)})"
+
+
+def _seen(page: Any) -> str:
+    """The page's visible text in small letters ("" when it cannot be read)."""
+    try:
+        return " ".join(str(page.inner_text("body", timeout=2_000)).split()).lower()
+    except Exception:
+        return ""
 
 
 def _words(text: str) -> list[str]:
@@ -1359,7 +1432,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 prepare(context)
             page = context.new_page()
             step("opening the page")
-            page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
+            response = page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
+            status = response.status if response is not None else 0
             page.wait_for_timeout(SETTLE_MS)
             step("page opened")
             links: list[str] = []
@@ -1382,18 +1456,23 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 try:
                     safety.assert_page_fetch_allowed(target, s)
                     step("opening its Apply link")
-                    page.goto(target, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
+                    response = page.goto(target, wait_until="domcontentloaded",
+                                         timeout=LOAD_TIMEOUT_MS)
+                    status = response.status if response is not None else status
                     page.wait_for_timeout(SETTLE_MS)
                     result.opened = target
                     fields, blockers, result.title = _read_settled(page)
                 except safety.SafetyError as exc:
                     log.info("dry run: apply link %s not opened: %s", target, exc)
+            seen = "" if application_form(fields) else _seen(page)
+            why_refused = "" if application_form(fields) else \
+                refused(page.url, status, seen, s.app_env)
+            why_gone = "" if application_form(fields) else gone(url, landed, status, seen)
             if blockers:
                 result.stopped = (f"the page asks for a {' and a '.join(blockers)}. The bot does "
                                   "not go past it: apply on this one yourself.")
-            elif not application_form(fields) and closed(url, landed):
-                result.stopped = (f"the job looks closed: its link now opens {landed} (not "
-                                  "this job's page). Nothing to fill.")
+            elif why_refused or why_gone:  # a refusal first: then nothing could be seen
+                result.stopped = why_refused or why_gone
             elif not fields:
                 result.stopped = ("no form fields found on this page (the form may be behind an "
                                   "Apply button or on another page: send its own link).")
@@ -1434,7 +1513,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
             result.screenshot = path
         except Exception as exc:
             log.warning("dry run of %s failed: %s", url, exc)
-            result.stopped = result.stopped or f"the page could not be read ({exc})"
+            result.stopped = result.stopped or plain_error(exc, url)
         finally:
             browser.close()
     return result
