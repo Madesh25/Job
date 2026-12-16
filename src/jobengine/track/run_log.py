@@ -93,6 +93,9 @@ class Run:
     details: list[str] = field(default_factory=list)
     failure: str = ""
     logged: bool = False  # its row will be written (a Run Log table is set for it)
+    # AUTO-MON-03 C (16 Dec): one line per job a dry run filled (or left to you), first in
+    # the Summary and the page, so the autopilot watch reads each job in Notion.
+    jobs: list[str] = field(default_factory=list)
 
     def note(self, replies: Sequence[Any] | None) -> None:
         """What the run reported (Reply objects or plain text)."""
@@ -106,7 +109,7 @@ class Run:
 
     def did_something(self) -> bool:
         return bool(self.failure or self.errors or self.texts or self.details or self.new_jobs
-                    or self.screened
+                    or self.jobs or self.screened
                     or self.applied or self.mails_sent or self.sites_blocked or self.cost)
 
     def result(self) -> str:
@@ -117,15 +120,20 @@ class Run:
     def summary(self) -> str:
         lines = [line.strip() for text in self.texts for line in text.splitlines()
                  if line.strip() and REPORT_MARK not in line]
-        return redact("\n".join(lines[:SUMMARY_LINES]))[:SUMMARY_CHARS]
+        if self.jobs:  # AUTO-MON-03 C: each job's line before what was sent
+            lines = [*self.jobs, *lines]
+        return redact("\n".join(lines[:max(SUMMARY_LINES, len(self.jobs))]))[:SUMMARY_CHARS]
 
     def body(self) -> list[str]:
         """The row's page text: the full reports, then what was sent that has no full report
         here (S10: a short message naming this page is left out), one line per paragraph,
         keys and emails blanked."""
         texts = [*self.details, *(t for t in self.texts if REPORT_MARK not in t)]
-        return [redact(line.rstrip()) for text in texts
-                for line in text.splitlines() if line.strip()]
+        head = ([f"Jobs in this run ({len(self.jobs)}):", *(f"- {j}" for j in self.jobs)]
+                if self.jobs else [])
+        return [redact(line.rstrip()) for line in head] + [
+            redact(line.rstrip()) for text in texts for line in text.splitlines()
+            if line.strip()]
 
     def row(self, ended: float | None = None) -> dict[str, Any]:
         seconds = round((ended if ended is not None else time.monotonic()) - self.clock)
@@ -192,6 +200,14 @@ def note(replies: Sequence[Any] | None) -> None:
     run = getattr(_local, "run", None)
     if run is not None:
         run.note(replies)
+
+
+def job(line: str) -> None:
+    """AUTO-MON-03 C: one job's line in the run on this thread ("Acme, DevOps: filled 7 of
+    12; left: ..."), with the 3 browsers' threads joined to it (`joined`)."""
+    run = getattr(_local, "run", None)
+    if run is not None and line.strip():
+        run.jobs.append(" ".join(line.split()))
 
 
 def details(texts: Sequence[str]) -> None:

@@ -377,6 +377,29 @@ def gap_key(gap: str) -> str:
 
 
 CLOSED_STOP = "the job looks closed"  # form_bot's stop reason for a closed posting
+MAX_LEFT_NAMES = 4  # fields left for you named in a Run Log job line
+
+
+def job_line(job: str, result: Any) -> str:
+    """AUTO-MON-03 C: a dry run in one line for the Run Log ("Acme, DevOps: filled 7 of 12;
+    left: Salary, Notice period"; "...: stopped: the page asks for a captcha")."""
+    from jobengine.apply import form_bot, form_submit
+
+    if result.submitted == form_submit.CONFIRMED_STATE:
+        return f"{job}: applied by the bot (confirmed)"
+    if result.stopped:
+        return f"{job}: stopped: {result.stopped}"
+    done = form_bot.filled(result.answers)
+    line = f"{job}: filled {len(done)} of {len(result.answers)}"
+    left = [form_bot.question(a.field.label) for a in result.answers if a not in done]
+    if left:
+        more = f" and {len(left) - MAX_LEFT_NAMES} more" if len(left) > MAX_LEFT_NAMES else ""
+        line += f"; left: {', '.join(left[:MAX_LEFT_NAMES])}{more}"
+    if result.submitted == form_submit.UNCLEAR:
+        line += "; Submit pressed, no confirmation"
+    elif result.submitted.startswith("not submitted"):
+        line += f"; Apply by hand: {result.submitted.removeprefix('not submitted: ')}"
+    return line
 # AUTO-MON-03 A: job sites that refuse a browser from Cloud Run (15 Dec /dryrun: Aptiv on
 # Workday, Bosch on SmartRecruiters). You apply there yourself; no workaround.
 REFUSING_SITES = (("myworkdayjobs.com", "Workday"), ("myworkdaysite.com", "Workday"),
@@ -1886,6 +1909,9 @@ class Desk:
                                       finish=finish, stop=stop)
         finally:
             self.state.set(DRYRUN_RUNNING_KEY, {})
+        from jobengine.track import run_log
+
+        run_log.job(job_line(job or url, result))  # AUTO-MON-03 C
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
         if submit and row is not None and result.stopped.startswith(CLOSED_STOP):
@@ -1933,12 +1959,18 @@ class Desk:
             return self._queue_expired(page_id, job, url, closed)
         site = refusing_site(url)
         if site and self.s.app_env != "local":
+            from jobengine.track import run_log
+
+            run_log.job(f"{job}: Apply by hand, {site} refuses the bot from Cloud Run")
             return [Reply(f"📝 Apply by hand: {job}\n{url}\nWhy not by the bot: {site} refuses "
                           "the bot from Cloud Run (no browser opened).")]
         return None
 
     def _queue_expired(self, page_id: str, job: str, url: str, why: str) -> list[Reply]:
         """A queued job whose posting is closed: Expired, as "Skip as expired" sets it."""
+        from jobengine.track import run_log
+
+        run_log.job(f"{job}: marked expired, the posting looks closed ({why})")
         if self.repo is not None:
             self.repo.update(page_id, {"Status": "Expired", "Skip reason": "Expired",
                                        "Last activity date": self.today()})
@@ -2162,6 +2194,7 @@ class Desk:
         for job, got in zip(jobs, queue.run_parallel(jobs, fill, parallel), strict=True):
             queue.finish(self.state, job, gate_open=gate)
             if isinstance(got, Exception):
+                run_log.job(f"{job}: the dry run failed ({got})")  # AUTO-MON-03 C
                 replies.append(Reply(f"Dry run of {job} failed: {got}"))
             else:
                 replies.extend(got)
