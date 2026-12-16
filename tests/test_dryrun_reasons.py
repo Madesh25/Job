@@ -28,7 +28,20 @@ def test_workday_says_why_and_that_you_apply_yourself():
 
 
 def test_an_ordinary_page_is_not_a_refusal():
-    assert form_bot.refused(SR, 200, "devops engineer in krakow", "dev") == ""
+    assert form_bot.refused("https://jobs.example.com/job/1", 200, "devops engineer in krakow",
+                            "dev") == ""
+
+
+def test_a_smartrecruiters_job_page_says_apply_yourself():
+    """APPLY-08 retest (16 Dec): the job page link saved in Notion said "no form fields found
+    ... send its own link", and the form's own link is refused too."""
+    page = "https://jobs.smartrecruiters.com/BoschGroup/744000157445049"
+    assert form_bot.refused(page, 200, "devops engineer in krakow", "dev") == (
+        "SmartRecruiters does not show its form to the bot (its form refuses Cloud Run): apply "
+        "on this one yourself.")
+    assert form_bot.refused(page, 200, "devops engineer", "local").startswith(
+        "SmartRecruiters did not show its form to the bot")
+    assert form_bot.refused("https://notsmartrecruiters.com/x", 200, "", "dev") == ""
 
 
 def test_a_closed_workable_job_is_known_by_its_address():
@@ -114,3 +127,16 @@ def test_a_host_that_does_not_exist_is_one_line(tmp_path, monkeypatch):
     assert result.stopped == ("the link's address egnyte.jobvite.com does not exist (host not "
                               "found): the link is wrong or old.")
     assert "Call log" not in result.stopped
+
+
+@browser
+def test_a_smartrecruiters_job_page_in_a_dry_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 100)
+    monkeypatch.setattr(form_bot, "READ_MORE", 0)
+    page = "https://jobs.smartrecruiters.com/BoschGroup/744000157445049"
+    body = ("<html><body><h1>DevOps Engineer</h1><p>Krakow</p>"
+            "<button>I'm interested</button></body></html>")
+    s = settings().model_copy(update={"app_env": "dev"})
+    result = form_bot.dry_run(s, page, VALUES, [], folder=tmp_path,
+                              prepare=_serve({page: (200, body)}))
+    assert result.stopped.startswith("SmartRecruiters does not show its form to the bot")
