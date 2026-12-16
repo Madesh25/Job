@@ -223,6 +223,15 @@ def refused(url: str, status: int, text: str, app_env: str = "local") -> str:
     if status in REFUSED_STATUS or any(w in text for w in REFUSED_WORDS):
         where = " from Cloud Run" if app_env != "local" else ""
         return f"the site refused the bot{where}: apply on this one yourself."
+    if host == "smartrecruiters.com" or host.endswith(".smartrecruiters.com"):
+        # APPLY-08 retest (16 Dec, Bosch): the job page link saved in Notion opens fine, but
+        # its form (oneclick-ui) refuses Cloud Run: "no form fields found ... send its own
+        # link" sent you looking for a link that is refused too.
+        if app_env != "local":
+            return ("SmartRecruiters does not show its form to the bot (its form refuses Cloud "
+                    "Run): apply on this one yourself.")
+        return ("SmartRecruiters did not show its form to the bot (the form opens behind the "
+                "job page's button): apply on this one yourself.")
     return ""
 
 
