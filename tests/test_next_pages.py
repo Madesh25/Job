@@ -138,7 +138,8 @@ def test_a_button_that_also_submits_is_never_pressed(tmp_path, monkeypatch):
         seen["pressed"] = page.evaluate("() => !!window.pressed")
 
     result = run(tmp_path, monkeypatch, SAVE_AND_SUBMIT, check)
-    assert result.stopped.startswith("this page has no application form")
+    # The residence choice is made (a choice, not a press); nothing loads, so it stops there.
+    assert result.stopped == form_bot.NOT_LOADED
     assert seen == {} or seen == {"pressed": False}
 
 

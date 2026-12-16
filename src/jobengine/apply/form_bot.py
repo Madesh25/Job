@@ -353,10 +353,26 @@ def step_answer(f: Field, values: Mapping[str, str]) -> str | None:
             RESIDENCE.search(label) or "language" in label):
         return "English"  # one box under the heading "Residence and Language": the language
     if RESIDENCE.search(label) and values.get("city"):
-        return str(values["city"]).split(",")[-1].strip()
+        country = str(values["city"]).split(",")[-1].strip()
+        # APPLY-06 retest (16 Dec, Egnyte): the choices are groups, "US / UK / India" and
+        # "Poland": the one choice that names your country.
+        hits = [o for o in f.options if norm(country) in norm(o).split()]
+        return hits[0] if choices and len(hits) == 1 else country
+    return _language_answer(label)
+
+
+def _language_answer(label: str) -> str | None:
     if APP_LANGUAGE.search(label):
         return "English"
     return None
+
+
+def residence_step(fields: Sequence[Field]) -> bool:
+    """A first step that is only a residence choice (Jobvite: one dropdown, no Next button;
+    choosing loads the form on the same page)."""
+    return 0 < len(fields) <= 3 and any(
+        f.kind in ("select", "radio", "combobox") and RESIDENCE.search(norm(f.label))
+        for f in fields)
 
 
 WORKED = re.compile(r"\b(worked|employed|employee|intern)\b")
@@ -1455,6 +1471,10 @@ def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer]
     return sum(1 for a in again if not a.note)
 
 
+NOT_LOADED = ("choosing your country of residence did not load the form (it may need to send "
+              "the choice, which a dry run never does): apply on this one yourself.")
+NO_RESIDENCE = ("the form's first step asks for your country of residence, and none of its "
+                "choices fits yours: apply on this one yourself.")
 NOT_MOVED = ("the form's Next button did not open the next page (it may need to send what "
              "was typed, which a dry run never does): apply on this one yourself.")
 
@@ -1613,16 +1633,29 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     log.info("dry run: apply link %s not opened: %s", target, exc)
             first: list[Answer] = []  # APPLY-06: a step before the form (Jobvite)
             for _ in range(MAX_PAGES):
-                if blockers or not fields or application_form(fields) or \
-                        not _next_button(page, fields):
+                if blockers or not fields or application_form(fields):
+                    break
+                pressable = bool(_next_button(page, fields))
+                if not pressable and not residence_step(fields):
                     break
                 step_answers = plan(fields, values, saved, None)
+                if not pressable and not filled(step_answers):
+                    result.stopped = NO_RESIDENCE
+                    first += step_answers
+                    break
                 _fill(page, step_answers, None)
                 first += step_answers
-                fields, blockers, result.title, moved = _next_page(page, fields, step)
+                if pressable:
+                    fields, blockers, result.title, moved = _next_page(page, fields, step)
+                else:  # APPLY-06 retest: the choice itself loads the form, no button
+                    step("chose the residence option, waiting for the form")
+                    page.wait_for_timeout(SETTLE_MS)
+                    found, blockers, result.title = _read_settled(page)
+                    moved, fields = _labels(found) != _labels(fields), found
                 if not moved:
-                    result.stopped = NOT_MOVED
+                    result.stopped = NOT_MOVED if pressable else NOT_LOADED
                     break
+            done_before = {(a.field.kind, a.field.label) for a in filled(first)}
             seen = "" if application_form(fields) else _seen(page)
             why_refused = "" if application_form(fields) else \
                 refused(page.url, status, seen, s.app_env)
@@ -1644,8 +1677,11 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                                   "It may be the job description: send the form's own link, "
                                   "/dryrun <job> <form link>.")
             else:
-                result.answers = plan(fields, values, saved,
-                                      resume_path.name if resume_path else None)
+                # A first-step choice the form still shows is not chosen again (choosing it
+                # again could load the form again and clear it).
+                result.answers = [a for a in plan(fields, values, saved,
+                                                  resume_path.name if resume_path else None)
+                                  if (a.field.kind, a.field.label) not in done_before]
                 step(f"{len(fields)} field(s) read")
                 if ai is not None:
                     ai(result.answers)
