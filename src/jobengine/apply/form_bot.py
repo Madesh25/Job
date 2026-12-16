@@ -375,6 +375,20 @@ def choice(options: Sequence[str], value: str) -> int | None:
                 return hits[0]
     if CAREERS.search(want):
         return _careers_pick(texts)
+    return place_part(texts, value)
+
+
+def place_part(texts: Sequence[str], value: str) -> int | None:
+    """APPLY-09 (16 Dec, Patrianna on Ashby): a list of countries only offers "India" for
+    "Chennai, India". The option that is one part of the answer, the country first, then the
+    region; only when exactly one option is that part, word for word. `texts` are norm()ed."""
+    parts = [norm(p) for p in str(value or "").split(",")]
+    if len(parts) < 2:
+        return None
+    for part in reversed(parts):
+        hits = [i for i, text in enumerate(texts) if part and text == part]
+        if len(hits) == 1:
+            return hits[0]
     return None
 
 
@@ -825,6 +839,12 @@ async ({ref, value, permit}) => {
           .filter(k => k >= 0);
         if (hits.length === 1) { i = hits[0]; }
       }
+    }
+    // APPLY-09 (place_part): a list of countries only, "India" for "Chennai, India".
+    const parts = String(v || '').split(',').map(norm);
+    for (let k = parts.length - 1; i < 0 && parts.length > 1 && k >= 0; k--) {
+      const hits = texts.map((t, n) => parts[k] && t === parts[k] ? n : -1).filter(n => n >= 0);
+      if (hits.length === 1) { i = hits[0]; }
     }
     return i;
   };
