@@ -326,7 +326,8 @@ SCREEN_FLAGS = frozenset({visa.ON_IND, visa.NOT_ON_IND, visa.SALARY_LOW, visa.IE
 
 
 def plan_props(
-    result: ScreenResult, row: JobRow, status_from: tuple[str, ...] = ("New",)
+    result: ScreenResult, row: JobRow, status_from: tuple[str, ...] = ("New",),
+    ref: Reference | None = None,
 ) -> dict[str, Any]:
     """Section 8 properties. Status becomes Screened only when it is in `status_from`."""
     ext = result.extraction or Extraction()
@@ -358,7 +359,15 @@ def plan_props(
         props["Tech stack"] = terms
     # SCREEN-07 (Nasdaq): when no gap was a skill the raw text was kept, a degree too.
     raw = [g for g in result.gaps if not is_education(g)]
-    gaps = join_gaps(clean_gaps(result.gaps) or raw)  # P9: skills, short
+    skills = clean_gaps(result.gaps)
+    if ref is not None and skills:
+        # SCREEN-11 (16 Dec, Riot Games): "Site Reliability Engineering (SRE)" was a gap while
+        # the same card said "Use their word: SRE (your ...)". A gap you have goes.
+        from jobengine.screen.desk import owned_gap
+
+        skills = [g for g in skills if not owned_gap(ref, g)]
+        raw = [] if not skills else raw
+    gaps = join_gaps(skills or raw)  # P9: skills, short
     if gaps:
         props["Gaps"] = gaps
     elif row.gaps:  # SCREEN-02 (9 Dec, Dot Collective): a gate Skip kept the old Gaps
@@ -454,7 +463,8 @@ class _Run:
             if self.deps.write:
                 # SCREEN-04 (9 Dec retest): "Visa flags" too, so a free skip clears the flags
                 # an older screen decided (Air Apps kept "Sponsorship stated" after SCREEN-03).
-                props = {key: value for key, value in plan_props(result, row, status_from).items()
+                planned = plan_props(result, row, status_from, self.ref)
+                props = {key: value for key, value in planned.items()
                          if key in ("Screen verdict", "Status", "Skip reason", "Gaps",
                                     "Visa flags")} \
                     | years_fix
@@ -507,7 +517,7 @@ class _Run:
                                      self.deps.connections_at)
             extra = {"Contacts to find": found} if found else {}
             repo.update(row.page_id,
-                        plan_props(result, row, status_from) | prepared.years_fix | extra)
+                        plan_props(result, row, status_from, self.ref) | prepared.years_fix | extra)
             repo.append_body(row.page_id, body_section(result, self.today))
             day_ledger.count(f"screened.{result.verdict}")
         return result
