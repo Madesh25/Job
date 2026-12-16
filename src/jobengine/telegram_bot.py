@@ -1148,7 +1148,7 @@ def _scheduled(name: str, action: Callable[[], list[Reply]], desk: Desk) -> list
     from jobengine.track import run_log
 
     with run_log.recorded(name, getattr(desk, "run_log_table", None),
-                          desk.tracking_now) as run:
+                          desk.tracking_now, run_log.TICK) as run:
         try:
             replies = action()
         except Exception as exc:  # report the failure instead of stopping the bot
@@ -1431,7 +1431,8 @@ def _command_run(name: str, desk: Desk | None) -> Iterator[Any]:
         except Exception:  # a clock that needs Notion must not stop the command
             return datetime.now().astimezone()
 
-    with run_log.recorded(name, getattr(desk, "run_log_table", None), now) as run:
+    with run_log.recorded(name, getattr(desk, "run_log_table", None), now,
+                          run_log.by_hand(name)) as run:
         yield run
 
 
