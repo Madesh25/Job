@@ -1,0 +1,56 @@
+"""AUTO-MON-03 E (16 Dec): a tally of dry runs per site type (complete, partly, blocked), to see
+which types are ready for auto-submit (apply.approvals_per_site = 3), in /autoapply status."""
+
+from test_telegram_bot import Clock, settings
+
+from jobengine.apply import form_bot, form_review
+from jobengine.apply.form_bot import Answer, Field
+from jobengine.screen.desk import fake_desk
+from jobengine.sweep.fakes import FAKE_TODAY
+
+GH = "https://job-boards.greenhouse.io/acme/jobs/123456"
+
+
+class State(dict):
+    def set(self, key, value):
+        self[key] = value
+
+
+def answers(required_left=0):
+    done = [Answer(Field(ref="0", kind="text", label="Email*", required=True), value="x",
+                   source="profile")]
+    left = [Answer(Field(ref=f"l{i}", kind="text", label=f"Q{i}*", required=True),
+                   note="no answer yet") for i in range(required_left)]
+    optional = [Answer(Field(ref="o", kind="text", label="Website"), note="no answer yet")]
+    return done + left + optional
+
+
+def test_the_outcome_of_a_dry_run():
+    assert form_review.outcome("", answers()) == "complete"  # an optional field may stay empty
+    assert form_review.outcome("", answers(1)) == "partly"
+    assert form_review.outcome("the page asks for a captcha.", []) == "blocked"
+
+
+def test_the_tally_per_site_type():
+    state = State()
+    assert form_review.tally_line(state) == "Dry runs per site type: none counted yet."
+    form_review.tally(state, GH, "", answers())
+    form_review.tally(state, GH, "", answers(2))
+    form_review.tally(state, "https://jobs.jobvite.com/egnyte/job/okF0Afwj/apply",
+                      "this page has no application form", [])
+    form_review.tally(state, "https://aptiv.wd5.myworkdayjobs.com/x", "refused", [])
+    form_review.tally(state, "https://aptiv.wd5.myworkdayjobs.com/y", "refused", [])
+    assert form_review.tally_line(state) == (
+        "Dry runs per site type (complete/partly/blocked): Greenhouse 1/1/0, Workday 0/0/2, "
+        "Jobvite 0/0/1.")
+
+
+def test_each_dry_run_is_counted_and_shown_in_autoapply_status(monkeypatch):
+    d = fake_desk(settings(), FAKE_TODAY, now=Clock())
+    page_id = next(iter(d.repo.rows))
+    d.repo.rows[page_id]["URL"] = "https://jobs.example.com/job/1"
+    monkeypatch.setattr(form_bot, "dry_run", lambda *a, **k: form_bot.Result(
+        url=a[1], opened=GH, answers=answers(1)))
+    d.dry_run_job(page_id)
+    [status] = d.autoapply_command("status")
+    assert "Dry runs per site type (complete/partly/blocked): Greenhouse 0/1/0." in status.text
