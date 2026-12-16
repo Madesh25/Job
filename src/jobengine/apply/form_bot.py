@@ -381,6 +381,8 @@ def choice(options: Sequence[str], value: str) -> int | None:
 # A question that only applies after a certain answer to the one before it.
 FOLLOW_UP = re.compile(r"^\s*if (?:you )?(?:answered|selected|chose|picked)\b|"
                        r"\bplease specify\b|^\s*if (?:yes|other|so)\b", re.I)
+ID_ONLY = re.compile(r"^[A-Za-z]{1,4}_\d+$")  # a field named only by its id ("CA_56753")
+UNREAD_NOTE = "a question the bot could not read: answer it on the form yourself"
 FOLLOW_UP_NOTE = "a follow-up to another question: left empty (answer it if it applies)"
 
 
@@ -457,6 +459,10 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             continue
         if f.kind == "checkbox" and CONSENT.search(norm(f.label)):
             out.append(Answer(f, note="a consent box: you tick it yourself"))
+            continue
+        if not f.label.strip() or ID_ONLY.match(f.label.strip()):
+            # APPLY-07 (15 Dec, BETBY on Workable): "/answer CA_56753 = ..." helps nobody.
+            out.append(Answer(f, note=UNREAD_NOTE))
             continue
         if FOLLOW_UP.search(f.label):
             # P3 / F25-18 (4 Dec, MongoDB): "If you answered MongoDB Employee, MongoDB Event,
@@ -609,7 +615,13 @@ READ_JS = r"""
       el.form.getAttribute('action') || '')) ||
     /search (for )?jobs?|search job|keyword/i.test(el.getAttribute('aria-label') || '') ||
     /search (for )?jobs?|search job|keyword/i.test(el.getAttribute('placeholder') || '');
-  const text = n => (n && (n.innerText || n.textContent) || '').replace(/\s+/g, ' ').trim();
+  // APPLY-07 (15 Dec, BETBY on Workable): an icon's fallback text ("SVGs not supported by
+  // this browser.") is not a question; a field named only by its id ("CA_56753") is not
+  // named at all.
+  const ICON_TEXT = /\bsvgs? (?:are )?not supported(?: by (?:this|your) browser)?\.?/gi;
+  const ID_ONLY = /^[A-Za-z]{1,4}_\d+$/;
+  const text = n => (n && (n.innerText || n.textContent) || '').replace(ICON_TEXT, ' ')
+    .replace(/\s+/g, ' ').trim();
   const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   // 17 Nov, Keylane (Workable): the question of YES / NO buttons sits outside their group,
   // so "the first label in the box" was the YES option itself. The question of a radio group:
@@ -632,11 +644,27 @@ READ_JS = r"""
       if (mates.some(r => !p.contains(r))) { continue; }
       if (p.querySelectorAll('input:not([type=hidden]), textarea, select').length >
         mates.length) { break; }
-      const line = (p.innerText || '').split('\n').map(s => s.trim()).find(s => {
+      const line = (p.innerText || '').replace(ICON_TEXT, ' ').split('\n')
+        .map(s => s.replace(/\s+/g, ' ').trim()).find(s => {
         let rest = ' ' + norm(s) + ' ';
         for (const o of options) { if (o) { rest = rest.split(' ' + o + ' ').join(' '); } }
         return rest.trim();
       });
+      if (line) { return line; }
+    }
+    return '';
+  };
+  // APPLY-07: the question of a field with no label of its own (Workable's custom questions):
+  // the first line of the nearest box around this field and no other one.
+  const boxQuestion = el => {
+    const fillable = 'input:not([type=hidden]):not([type=submit]):not([type=button]), ' +
+      'textarea, select';
+    for (let p = el.parentElement, d = 0; p && d < 6; p = p.parentElement, d++) {
+      const others = [...p.querySelectorAll(fillable)]
+        .filter(o => o !== el && !(el.name && o.name === el.name));
+      if (others.length) { break; }
+      const line = (p.innerText || '').replace(ICON_TEXT, ' ').split('\n')
+        .map(s => s.replace(/\s+/g, ' ').trim()).find(s => s && !ID_ONLY.test(s));
       if (line) { return line; }
     }
     return '';
@@ -661,7 +689,9 @@ READ_JS = r"""
       const legend = box && !many && box.querySelector('legend, label, .application-label, .text');
       if (legend && text(legend)) { label = text(legend); }
     }
+    if (ID_ONLY.test(label)) { label = ''; }
     if (!label) { label = el.getAttribute('placeholder') || ''; }
+    if (!label) { label = boxQuestion(el); }
     if (!label && el.type === 'file') {  // an upload with no name: the first line of its box
       const near = el.closest('div');
       const lines = near ? (near.innerText || '').split('\n').map(s => s.trim()).filter(Boolean)
