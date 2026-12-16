@@ -2034,6 +2034,8 @@ class Desk:
         waiting = len(queue.waiting(self.state, now))
         where = ("the bot on this machine fills them, 3 at a time" if self.s.bot_mode != "webhook"
                  else "your laptop if it is on, else Cloud Run, 3 at a time")
+        if self.s.bot_mode == "webhook" and queue.cloud_only(config):  # AUTO-MON-03 B
+            where = "Cloud Run fills them, one at a time (Config apply.worker = cloud)"
         return [Reply(f"{head}\n{waiting} waiting: {where}. Each result comes with Answers OK "
                       f"and Something is wrong.\n{self._submit_status()}")]
 
@@ -2082,7 +2084,7 @@ class Desk:
         if self.s.bot_mode != "webhook":  # the bot on your laptop is the laptop worker
             queue.laptop_seen(self.state, now)
             return self._fill_queued("laptop", now)
-        decision = queue.cloud_decision(self.state, now)
+        decision = queue.cloud_decision(self.state, now, config)
         if decision == "ask":
             queue.asked(self.state, now)
             count = len(queue.waiting(self.state, now))

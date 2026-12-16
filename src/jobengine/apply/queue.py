@@ -9,6 +9,8 @@ browser runs, and how many forms at once.
   takes the queue for free. The bot on Cloud Run asks "Is your laptop on?" when jobs wait
   and the laptop was not seen lately: Yes leaves them to the laptop for LAPTOP_WAIT (15
   minutes); No, no answer, or the laptop not taking them in time: Cloud Run fills them.
+  AUTO-MON-03 B (16 Dec): Notion Config `apply.worker` = cloud skips the question, and Cloud
+  Run fills them at once (for the DEV autopilot watch, when no laptop runs the bot).
 - One worker fills PARALLEL (3) forms at a time (one browser each), never more.
 - Each job is a dry run: filled, never submitted, until the auto-submit gate opens
   (`submit_block`, step 5, 27 Oct: prod with DRY_RUN false, Config `apply.submit` = true,
@@ -162,12 +164,25 @@ def _since(value: dict[str, Any], key: str, now: datetime) -> timedelta | None:
         return None
 
 
-def cloud_decision(state: Any, now: datetime) -> str:
+WORKER_KEY = "apply.worker"  # Notion Config: "cloud" = Cloud Run fills at once, no question
+
+
+def cloud_only(config: Any) -> bool:
+    """Config `apply.worker` is "cloud" (any other value or none: ask about the laptop)."""
+    try:
+        return str(config.get(WORKER_KEY) or "").strip().lower() == "cloud"
+    except Exception:  # a Config that cannot be read keeps the question
+        return False
+
+
+def cloud_decision(state: Any, now: datetime, config: Any = None) -> str:
     """What the Cloud Run bot does with waiting jobs: "none" (nothing waits), "laptop" (the
     laptop takes them), "ask" (send "Is your laptop on?"), "wait" (asked, waiting for the
-    answer or the laptop), "cloud" (fill them here)."""
+    answer or the laptop), "cloud" (fill them here; at once with `apply.worker` = cloud)."""
     if not waiting(state, now):
         return "none"
+    if config is not None and cloud_only(config):
+        return "cloud"
     value = _get(state)
     seen = _since(value, "laptop", now)
     if seen is not None and seen <= LAPTOP_SEEN:
