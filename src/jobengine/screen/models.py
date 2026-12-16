@@ -273,7 +273,8 @@ _QUALIFIER = re.compile(r"^(?:particularly|especially|ideally|preferably|mainly|
 _DUTY = re.compile(r"^(?:responsible|accountable|responsibility)\s+for\b|^(?:ensure|"
                    r"ensuring)\b", re.I)
 _FIELD_END = frozenset({"tools", "solutions", "technologies", "practices", "concepts",
-                        "principles", "processes", "systems", "platforms", "frameworks"})
+                        "principles", "processes", "systems", "platforms", "frameworks",
+                        "testing", "reviews"})  # SCREEN-11: "code reviews and testing"
 # F26-10 (7 Dec, Full test 1 B-08, F-03): what every engineering job asks for, naming no tool:
 # /prep's Gaps listed "systems in production", "command line" and "modern programming language".
 _GENERIC = re.compile(
@@ -301,7 +302,9 @@ def _skill_piece(piece: str) -> str:
 # practical experience" was saved as a gap although you have an engineering degree. A degree
 # is not a skill gap ("Scrum Master" is no degree).
 EDUCATION = re.compile(r"\b(?:bachelor'?s?|master'?s\b|masters?\s+degree|b\.?\s?sc\b|m\.?\s?sc\b"
-                       r"|ph\.?\s?d\b|degree|diploma|university|graduate\s+in)", re.I)
+                       r"|ph\.?\s?d\b|degree|diploma|university|graduate\s+in"
+                       # SCREEN-11 (16 Dec, Riot Games): "BS in Computer Science"
+                       r"|(?:b\.?s|b\.?a|m\.?s|b\.?e|m\.?e)\.?\s+(?:in|of)\s)", re.I)
 
 
 def is_education(text: str | None) -> bool:
@@ -365,17 +368,46 @@ def _tool_run(piece: str) -> list[str]:
     return []
 
 
+# SCREEN-11 (16 Dec, /screen 10:31): Vattenfall's gaps ended "OneView is advantageous" and
+# "IBM) is advantageous", HCLTech's "certification is preferred." A nice-to-have ending says
+# how much the job wants it, not what it is.
+_WANTED_TAIL = re.compile(
+    r"\s*,?\s+(?:(?:is|are|would\s+be|will\s+be)\s+)?(?:(?:highly|strongly|very)\s+)?"
+    r"(?:advantageous|preferred|desired|desirable|beneficial|a\s+plus|an\s+advantage|"
+    r"an\s+asset|a\s+bonus|nice[\s-]to[\s-]have)\s*\.?$", re.I)
+# "server hardware (Dell, HPE, IBM)": the list in the brackets names the skills.
+_BRACKET_LIST = re.compile(r"^[^()]*\(([^()]*,[^()]*)\)$")
+
+
+def _until_unmatched(text: str) -> str:
+    """The text up to a closing bracket it never opened: an "e.g." list that was inside
+    brackets ("ITSM frameworks (e.g. ServiceNow, ITIL)" gave "ServiceNow, ITIL)")."""
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            if not depth:
+                return text[:i]
+            depth -= 1
+    return text
+
+
 def requirement_skills(text: str | None, pairs: bool = False) -> list[str]:
     """P9: the skills a requirement names, short ("Istio or Linkerd" -> Istio, Linkerd;
     "Certifications such as AZ-400, AZ-104" -> AZ-400, AZ-104), or [] when it names none
     (a field, a soft skill, a sentence)."""
     raw = " ".join(str(text or "").split()).strip(" .;:-")
-    raw = _no_comment(raw)
+    raw = _WANTED_TAIL.sub("", _no_comment(raw)).strip(" .;:-")
     if SOFT_SKILLS.search(raw):
         return []
     example = re.search(r"\b(?:such as|like|e\.g\.?|for example)\s+(.+)$", raw, re.I)
     if example and not raw.lower().startswith(("including", "such as")):
         raw = example.group(1)  # "Azure security solutions such as Sentinel, Defender" -> them
+        raw = _until_unmatched(raw).strip(" .;:-")
+    listed = _BRACKET_LIST.match(_GAP_LEAD_IN.sub("", raw).strip(" .;:-"))
+    if listed:
+        raw = listed.group(1)
     raw = _GAP_LEAD_IN.sub("", raw).strip(" .;:-")
     raw = _MORE_LEAD_INS.sub("", raw).strip(" .;:-")
     raw = _TAILS.sub("", raw).strip(" .;:-")
