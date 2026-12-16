@@ -549,11 +549,37 @@ NOTICE_ANSWERS = ("Acknowledge", "I acknowledge", "I have read", "I agree", "Yes
 CONSENT_NOTE = "a consent question: you choose it yourself"
 
 
+# APPLY-07 retest (16 Dec, BETBY on Workable): "Select your English language proficiency" lists
+# No knowledge, Beginner, Intermediate, Upper-intermediate, Fluent; your answer is a CEFR level.
+CEFR = re.compile(r"\b([ABCabc][12])\b")
+LEVEL_FIELD = re.compile(r"\b(english|language|proficien\w*|fluency|level)\b")
+LEVEL_WORDS = {
+    "C2": ["Native", "Fluent", "Proficient", "Advanced", "Expert"],
+    "C1": ["Fluent", "Advanced", "Proficient"],
+    "B2": ["Upper-intermediate", "Upper intermediate", "Good"],
+    "B1": ["Intermediate"],
+    "A2": ["Beginner", "Basic", "Elementary"],
+    "A1": ["Beginner", "Basic", "Elementary"],
+}
+
+
+def without_note(value: str) -> str:
+    """An answer without its note in brackets at the end ("C1 (only where the form requires
+    a level)" -> "C1"); the answer itself when nothing else would be left."""
+    return re.sub(r"\s*\([^()]*\)\s*$", "", value or "").strip() or (value or "")
+
+
 def alternatives(label: str, value: str) -> list[str]:
     """Other ways to say `value` for a fixed list: a bachelor's degree as "Bachelor's
     Degree", a school not on the list as "Other", a data notice as "Acknowledge"."""
     text, want = norm(label), norm(value)
     out: list[str] = []
+    bare = without_note(value)
+    if bare != value:  # APPLY-07 retest: "C1 (only where the form requires a level)"
+        out.append(bare)
+    level = CEFR.search(bare)
+    if level and LEVEL_FIELD.search(text):
+        out += LEVEL_WORDS[level.group(1).upper()]
     if NOTICE_FIELD.search(text):
         out += list(NOTICE_ANSWERS)
     elif DEGREE_FIELD.search(text) and not SCHOOL_FIELD.search(text):
@@ -644,6 +670,8 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             out.append(Answer(f, note=PERSONAL_NOTE if PERSONAL.search(norm(f.label))
                               else "no answer yet"))
             continue
+        if source == "profile" and value == values.get("english"):
+            value = without_note(value)  # the note is for you, not the form
         if f.kind == "number" and not re.search(r"\d", value):
             # 16 Nov, real Teamtailor form: a salary box that takes only a number got the
             # words of your salary answer, and "the form did not take the answer".
@@ -902,6 +930,14 @@ READ_JS = r"""
   for (const el of document.querySelectorAll('input, textarea, select')) {
     const type = (el.type || '').toLowerCase();
     if (el.disabled || /^(hidden|submit|button|reset|image|password|search)$/.test(type)) {
+      continue;
+    }
+    // APPLY-07 retest (16 Dec, BETBY on Workable): each dropdown keeps its value in a 1x1 box
+    // hidden from screen readers (aria-hidden, clipped to nothing, name CA_56753): not a
+    // question of its own.
+    if (!/^(file|radio|checkbox)$/.test(type) && (el.getAttribute('aria-hidden') === 'true' ||
+        (el.offsetWidth <= 1 && el.offsetHeight <= 1 &&
+         /rect\(0(px)?,? ?0(px)?,? ?0(px)?,? ?0(px)?\)/.test(getComputedStyle(el).clip)))) {
       continue;
     }
     // 17 Nov: a radio button drawn by its label (the input itself invisible) is a choice.
