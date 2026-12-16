@@ -1882,6 +1882,10 @@ class Desk:
             if self.s.app_env != "local":  # P1: Cloud Run's disk is memory; the bytes are sent
                 result.screenshot.unlink(missing_ok=True)
                 result.screenshot = None
+        try:  # AUTO-MON-03 E: how each site type does
+            form_review.tally(self.state, result.opened or url, result.stopped, result.answers)
+        except Exception as exc:  # a count never stops the dry run's report
+            log.info("dry run: site tally not counted: %s", exc)
         buttons: list[tuple[str, str]] = []
         if not result.stopped and result.submitted != form_submit.UNCLEAR:
             run_id = form_review.record(self.state, job=job, job_id=row.page_id if row else "",
@@ -2057,7 +2061,8 @@ class Desk:
         return (queue.submit_status(
             config, form_review.approved_count(self.state), wrong, self.s,
             queue.submitted_today(self.state, self.tracking_now().date().isoformat()))
-            + "\n" + queue.site_line(config, form_review.approved_by_site(self.state)))
+            + "\n" + queue.site_line(config, form_review.approved_by_site(self.state))
+            + "\n" + form_review.tally_line(self.state))
 
     def autoapply_tick(self) -> list[Reply]:
         """Every few minutes: fill up to 3 queued forms here, or ask where (Cloud Run)."""
