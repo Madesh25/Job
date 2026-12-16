@@ -1902,16 +1902,21 @@ class Desk:
                 finish = form_submit.finisher(form_submit.tick_privacy(config), verify)
         self.state.set(DRYRUN_RUNNING_KEY, {"job": job or url, "started": now.isoformat(
             timespec="minutes")})  # P1: if the instance dies, the next start says so
+        resume, cv_missing = self._resume_for(row.page_id) if row else (None, "")
         try:
             result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
                                       ai=self._form_ai(values, body, profile, saved),
-                                      resume=self._approved_resume(row.page_id) if row else None,
-                                      finish=finish, stop=stop)
+                                      resume=resume, finish=finish, stop=stop)
         finally:
             self.state.set(DRYRUN_RUNNING_KEY, {})
+        if cv_missing:
+            for a in result.answers:
+                if a.note == form_bot.NO_APPROVED_RESUME:
+                    a.note = cv_missing
         from jobengine.track import run_log
 
-        run_log.job(job_line(job or url, result))  # AUTO-MON-03 C
+        run_log.job(job_line(job or url, result)  # AUTO-MON-03 C
+                    + ("; CV missing: no PDF" if cv_missing else ""))
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
         if submit and row is not None and result.stopped.startswith(CLOSED_STOP):
@@ -2059,20 +2064,28 @@ class Desk:
 
     def _approved_resume(self, job_id: str) -> tuple[str, bytes] | None:
         """The job's approved resume PDF (file name, bytes), or None."""
-        from jobengine.mail.drafter import resume_name, resume_pdf
+        return self._resume_for(job_id)[0]
+
+    def _resume_for(self, job_id: str) -> tuple[tuple[str, bytes] | None, str]:
+        """(the approved resume PDF or None, why it could not be opened or "")."""
+        from jobengine.mail.drafter import pdf_missing, resume_name, resume_pdf
 
         log_repo = self.resume.resume_log if self.resume is not None else None
         if log_repo is None or self.mail is None:
-            return None
+            return None, ""
         rows = [row for _, row in log_repo.rows_for_job(job_id) if row.get("Approved")]
         if not rows:
-            return None
+            return None, ""
         row = max(rows, key=lambda r: r.get("Revision") or 0)
         try:
-            return resume_name(dict(row)), resume_pdf(self.mail, dict(row))
+            return (resume_name(dict(row)), resume_pdf(self.mail, dict(row))), ""
         except Exception as exc:  # the dry run still fills the rest
             log.info("dry run: no resume PDF for %s: %s", job_id, exc)
-            return None
+            why = pdf_missing(self.mail, dict(row)) or f"it could not be read ({exc})"
+            # APPLY-11: the truth, not "no approved resume for this job".
+            return None, (f"your resume: the approved resume (r{row.get('Revision') or '?'}) "
+                          f"has no file the bot can open: {why}. Tap Rebuild on its card and "
+                          "approve it again")
 
     # ------------------------------------------------------------ auto-apply queue (H8)
 
@@ -2083,18 +2096,36 @@ class Desk:
         was filled without its CV ("no approved resume for this job")."""
         ready = self._ready()
         log_repo = self.resume.resume_log if self.resume is not None else None
+        self._no_pdf = 0
         if not ready or log_repo is None:
             return [], len(ready)
-        approved = {str(job).replace("-", "").lower() for _, row in log_repo.approved_rows()
-                    for job in row.get("Job") or []}
-        queued = [job for job in ready if job.replace("-", "").lower() in approved]
-        return queued, len(ready) - len(queued)
+        newest: dict[str, dict[str, Any]] = {}
+        for _, row in log_repo.approved_rows():
+            for job in row.get("Job") or []:
+                key = str(job).replace("-", "").lower()
+                if (row.get("Revision") or 0) >= (newest.get(key, {}).get("Revision") or 0):
+                    newest[key] = dict(row)
+        queued = [job for job in ready if job.replace("-", "").lower() in newest]
+        if self.mail is not None:
+            # APPLY-11: a resume the bot cannot open would be a form without its CV.
+            from jobengine.mail.drafter import pdf_missing
+
+            openable = [job for job in queued
+                        if not pdf_missing(self.mail, newest[job.replace("-", "").lower()])]
+            self._no_pdf = len(queued) - len(openable)
+            queued = openable
+        return queued, len(ready) - len(queued) - self._no_pdf
 
     def _approval_line(self, unapproved: int) -> str:
-        if not unapproved:
-            return ""
-        return (f"\n{unapproved} built resume(s) wait for your Approve resume: not queued (a "
-                "form is filled only with the resume you approved).")
+        line = ""
+        if unapproved:
+            line = (f"\n{unapproved} built resume(s) wait for your Approve resume: not queued "
+                    "(a form is filled only with the resume you approved).")
+        if getattr(self, "_no_pdf", 0):  # APPLY-11
+            line += (f"\n{self._no_pdf} approved resume(s) have no file the bot can open "
+                     "(built in a dry run, or only on your laptop): not queued. Tap Rebuild "
+                     "on their cards and approve them again.")
+        return line
 
     def autoapply_command(self, args: str) -> list[Reply]:
         """/autoapply: queue the jobs whose resume is built (50 a day since 27 Oct);

@@ -91,7 +91,8 @@ def make_desk(webhook=False, approved=4):
     for n, page_id in enumerate(list(d.repo.rows)[:4]):
         d.repo.rows[page_id]["Status"] = "Resume built"
         # APPLY-03: only a job whose resume you approved is queued
-        d.resume.resume_log.create({"Job": [page_id], "Revision": 1,
+        # APPLY-11: an approved resume has a file the bot can open (a Drive file here)
+        d.resume.resume_log.create({"Job": [page_id], "Revision": 1, "File": f"drive-{n}",
                                     "Approved": n < approved}, [])
     d.dry_run_job = lambda ref, form_url=None, submit=False: [Reply(f"dry run {ref}")]
     return d
