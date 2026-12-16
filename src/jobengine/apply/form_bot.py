@@ -537,6 +537,7 @@ PERSONAL_NOTE = "no answer yet (a personal question: the bot never makes one up)
 # A question that only applies after a certain answer to the one before it.
 FOLLOW_UP = re.compile(r"^\s*if (?:you )?(?:answered|selected|chose|picked)\b|"
                        r"\bplease specify\b|^\s*if (?:yes|other|so)\b", re.I)
+NO_APPROVED_RESUME = "your resume: no approved resume for this job"
 ID_ONLY = re.compile(r"^[A-Za-z]{1,4}_\d+$")  # a field named only by its id ("CA_56753")
 UNREAD_NOTE = "a question the bot could not read: answer it on the form yourself"
 FOLLOW_UP_NOTE = "a follow-up to another question: left empty (answer it if it applies)"
@@ -631,7 +632,7 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             if not RESUME.search(words_of(f)):
                 note = "a file: you attach it"
             elif not resume:
-                note = "your resume: no approved resume for this job"
+                note = NO_APPROVED_RESUME
             elif real and f not in real:  # 16 Nov: was "no approved resume" on Ashby forms
                 note = "an upload that fills the form from a resume: left empty (the resume " \
                        "goes to the resume field)"
