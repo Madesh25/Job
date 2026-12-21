@@ -335,6 +335,8 @@ def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | 
     return values.get("expected_salary"), ""
 
 
+NO_SALARY_SET = ("no answer yet (no salary figure for this job's country: your Config "
+                 "apply.salary row for it is empty)")
 NO_SALARY_FIGURE = ("no answer yet (a number-only salary box, and no salary figure for this "
                     "job's country: your Config apply.salary row for it is empty)")
 SALARY_WORDS = re.compile(r"\b(salary|compensation|remuneration|pay)\b")
@@ -377,6 +379,13 @@ def visa_status(label: str, options: Sequence[str], values: Mapping[str, str],
         return index, "profile"
     hits = [i for i, t in enumerate(texts) if OTHER_OPTION.match(t)]
     return (hits[0], "status") if len(hits) == 1 else (None, "")
+
+
+def _rule_key(label: str) -> str | None:
+    """The answer key a label's rule names ("expected_salary"), or None."""
+    text = re.sub(r"( required)+$", "", norm(label))
+    return next((key for pattern, key, unless in RULES if pattern.search(text)
+                 and not (unless is not None and unless.search(text))), None)
 
 
 def rule_for(label: str, values: Mapping[str, str], kind: str) -> str | None:
@@ -730,6 +739,11 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             if index is not None:  # APPLY-12: a visa status list (Zinkworks on Teamtailor)
                 out.append(Answer(f, value=f.options[index], option=index, source=source))
                 continue
+        if value is None and _rule_key(f.label) == "expected_salary":
+            # APPLY-07 retest (21 Dec, BETBY on Workable): with no salary figure the AI typed
+            # an answer the box cleared ("the form cleared it"). The reason, never the AI.
+            out.append(Answer(f, note=NO_SALARY_SET))
+            continue
         if value is None:
             out.append(Answer(f, note=PERSONAL_NOTE if PERSONAL.search(norm(f.label))
                               else "no answer yet"))
@@ -941,6 +955,14 @@ READ_JS = r"""
     if (by) { for (const id of by.split(/\s+/)) { parts.push(text(document.getElementById(id))); } }
     parts.push(el.getAttribute('aria-label') || '');
     let label = parts.filter(Boolean)[0] || '';
+    // APPLY-07 retest (21 Dec, BETBY on Workable): the resume upload's own label is the
+    // button text "Choose file"; its name ("Resume") is another of its labels.
+    const GENERIC_FILE =
+      /^(choose|select|browse|upload|attach|add|drop)( an?| your)?( files?)?( here)?$/i;
+    if (el.type === 'file' && GENERIC_FILE.test(label)) {
+      label = parts.filter(Boolean).find(p => !GENERIC_FILE.test(p)) || boxQuestion(el) ||
+        label;
+    }
     const asked = el.type === 'radio' ? groupQuestion(el) : '';
     if (asked) {
       label = asked;
@@ -1077,7 +1099,7 @@ READ_JS = r"""
 # role="option" of this dropdown's own list; never a button, never a key, never Submit.
 # Greenhouse opens its list on key-up only, so a key-up event is sent to the text box.
 CHOOSE_JS = r"""
-async ({ref, value, permit}) => {
+async ({ref, value, permit, alts}) => {
   const el = document.querySelector('[data-je-field="' + ref + '"]');
   if (!el) { return null; }
   const norm = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
@@ -1161,6 +1183,18 @@ async ({ref, value, permit}) => {
   const NO_NEED = new RegExp('\\b(not|don t|doesn t|no longer|never)\\s+(need|require)\\w*\\b' +
     '|\\b(need|require)\\w*\\s+no\\b');
   el.focus();
+  /* APPLY-07 retest (21 Dec, BETBY on Workable): the list (No knowledge ... Fluent) is in the
+     page only once the box is opened, and typing "C1" did not open it. A mouse-down on this
+     dropdown box itself opens it, as your mouse would; nothing else is pressed. */
+  const open = () => el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+  /* The other ways to say the answer (C1: Fluent, Advanced, Proficient), from alternatives(). */
+  const pick = texts => {
+    for (const v of [value, ...(alts || [])]) {
+      const i = choice(texts, v);
+      if (i >= 0) { return i; }
+    }
+    return -1;
+  };
   /* 17 Nov, InterSystems: the list shows only options with the typed text, and "Prefer not
      to say" is "Decline To Self Identify" there: then the whole list is looked at. */
   /* 17 Nov, InterSystems "Location (City)": its places come from a search site, slower than
@@ -1176,8 +1210,9 @@ async ({ref, value, permit}) => {
     for (let n = 0; n < 40; n++) {
       await sleep(150);
       const opts = options();
+      if (!opts.length && n === 3) { open(); }
       if (!opts.length) { if (n >= 11 && !loading()) { break; } continue; }
-      const i = choice(opts.map(o => norm(o.innerText)), value);
+      const i = pick(opts.map(o => norm(o.innerText)));
       if (i < 0) { break; }
       const chosen = opts[i].innerText.trim();
       opts[i].click();
@@ -1543,11 +1578,12 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                 # APPLY-05: a permit question with sentences for options gets the one that
                 # says a permit or sponsorship is needed, as in a plain list.
                 permit = a.source == "profile" and permit_wanted(f.label, a.value or "")
-                chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": a.value or "",
-                                                    "permit": permit})
+                chosen = frame.evaluate(CHOOSE_JS, {
+                    "ref": f.ref, "value": a.value or "", "permit": permit,
+                    "alts": alternatives(f.label, a.value or "")})
                 for other in alternatives(f.label, a.value or "") if not chosen else []:
                     chosen = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": other,
-                                                        "permit": False})
+                                                        "permit": False, "alts": []})
                     if chosen:  # APPLY-02: "Bachelor's Degree", "Other", "Acknowledge"
                         break
                 if chosen:
