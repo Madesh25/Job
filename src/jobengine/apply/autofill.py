@@ -79,6 +79,8 @@ def fields(s: Settings, config: ConfigStore, values: dict[str, Any], *,
     for name, key in PROFILE.items():
         if config.get(key):
             out[name] = " ".join(str(config.get(key)).split())
+    if values.get("Country"):  # APPLY-06: a residence step names the job's country only
+        out["job_country"] = " ".join(str(values["Country"]).split())
     if values.get("Company"):  # 17 Nov: "Have you worked for <company> before?"
         out["company"] = " ".join(str(values["Company"]).split())
     if why:
