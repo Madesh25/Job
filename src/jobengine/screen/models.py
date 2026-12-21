@@ -280,7 +280,15 @@ _DUTY = re.compile(r"^(?:responsible|accountable|responsibility)\s+for\b|^(?:ens
                    r"ensuring)\b", re.I)
 _FIELD_END = frozenset({"tools", "solutions", "technologies", "practices", "concepts",
                         "principles", "processes", "systems", "platforms", "frameworks",
-                        "testing", "reviews"})  # SCREEN-11: "code reviews and testing"
+                        "testing", "reviews",  # SCREEN-11: "code reviews and testing"
+                        # RESUME-12 (21 Dec, Volta): "multi-region production services"
+                        "services", "environments", "workloads", "applications"})
+# RESUME-12: "high-throughput" alone (a piece of "high-throughput, multi-region production
+# services") describes a skill, it is none.
+_ADJECTIVE = re.compile(r"^(?:high|low|large|small|multi|mission|highly|fault|real|cross|self|"
+                        r"well|fast|hyper|ultra|long|short|full|near)-[a-z]+$"
+                        r"|^(?:scalable|distributed|resilient|reliable|robust|performant|"
+                        r"available|critical|secure|fast|efficient)$")
 # F26-10 (7 Dec, Full test 1 B-08, F-03): what every engineering job asks for, naming no tool:
 # /prep's Gaps listed "systems in production", "command line" and "modern programming language".
 _GENERIC = re.compile(
@@ -327,7 +335,7 @@ def _not_a_skill(piece: str) -> bool:
     ("command line", F26-10), a degree (SCREEN-07), a fragment ("any other languages") or a
     field in plain words ("cloud compliance/auditing/monitoring tools")."""
     if piece.casefold() in _FILLERS or _DUTY.match(piece) or _GENERIC.match(piece) \
-            or is_education(piece) or _FRAGMENT.match(piece):
+            or is_education(piece) or _FRAGMENT.match(piece) or _ADJECTIVE.match(piece):
         return True
     words = piece.split()
     return (len(words) > 1 and not re.search(r"[A-Z0-9]", piece)
