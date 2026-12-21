@@ -435,8 +435,10 @@ def owned_gap(ref: Any, gap: str) -> bool:
     return len(words) < len(gap.split()) and ref.lookup(" ".join(words)) is not None
 
 
-def gaps_line(row: JobRow) -> str:
-    gaps = clean_gaps(split_gaps(row.gaps))  # P9: each skill a gap names, short
+def gaps_line(row: JobRow, body: list[str] | None = None) -> str:
+    # P9: each skill a gap names, short; SCREEN-13: not one the Why line calls a strength
+    strong = [req for kind, req, _skill in match_rows_with_skill(body or []) if kind == "Strong"]
+    gaps = clean_gaps(split_gaps(row.gaps), strong)
     if not gaps:
         return "Gaps: none"
     more = f" and {len(gaps) - TOP_GAPS} more" if len(gaps) > TOP_GAPS else ""
@@ -1102,7 +1104,7 @@ class Desk:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:
-            match = [gaps_line(row), why_line(row, body, self.irish_permits(row))]
+            match = [gaps_line(row, body), why_line(row, body, self.irish_permits(row))]
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
                  f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
                  *([ADZUNA_ONLY] if adzuna else [])]
