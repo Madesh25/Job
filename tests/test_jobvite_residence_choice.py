@@ -23,6 +23,9 @@ def jobvite(choices, load="show"):
         # APPLY-06 third retest (21 Dec, Egnyte): the form shows about 4 s after the choice
         "late": "setTimeout(() => { document.getElementById('form').style.display = 'block'; }, "
                 "2500);",
+        # APPLY-06 fourth retest (21 Dec 21:00 IST, Egnyte): the choice shows a notice with
+        # "I Accept"; the form loads only once it is accepted.
+        "notice": "document.getElementById('notice').style.display = 'block';",
         "post": "fetch('/apply/consent', {method: 'POST', body: 'c=' + this.value})"
                 ".then(() => { document.getElementById('form').style.display = 'block'; })"
                 ".catch(() => {});",
@@ -33,6 +36,10 @@ def jobvite(choices, load="show"):
 Language:</label>
 <select id="jv-country-select" onchange="window.changes++; {loads}">
 <option value="">Select</option>{options}</select></div>
+<div id="notice" style="display:none"><p>Egnyte Poland processes your personal data ...</p>
+<button type="button" onclick="window.accepted = (window.accepted || 0) + 1;
+document.getElementById('notice').remove();
+document.getElementById('form').style.display = 'block'">I Accept</button></div>
 <form id="form" style="display:none">
 <label for="fn">First Name*</label><input id="fn" name="first_name" required>
 <label for="ln">Last Name*</label><input id="ln" name="last_name" required>
@@ -183,3 +190,34 @@ def test_on_the_residence_step_only_the_jobs_target_country():
     assert form_bot.step_answer(field, {**step, "job_country": "Ireland"}) is None
     assert form_bot.step_answer(field, {**step, "job_country": "India"}) is None
     assert form_bot.step_answer(field, step) is None
+
+
+@browser
+def test_a_mandatory_notice_is_accepted_then_the_form_filled(tmp_path, monkeypatch):
+    """Your rule APPLY-16: Egnyte's "I Accept" is mandatory (no form without it): pressed
+    once, named in the report; the application itself is not sent."""
+    seen = {}
+
+    def check(page):
+        seen.update(page.evaluate("() => ({accepted: window.accepted, sent: window.sent})"))
+
+    result = run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Poland"], load="notice"),
+                 check)
+    assert not result.stopped, result.stopped
+    got = {a.field.label: a.value for a in result.answers}
+    assert got["First Name*"] == "Madeshwaran"
+    assert seen == {"accepted": 1, "sent": False}
+    assert ('accepted the data-processing notice ("I Accept", required to open the form)'
+            in result.first_step)
+
+
+@browser
+def test_no_accept_button_on_the_form_itself(tmp_path, monkeypatch):
+    seen = {}
+
+    def check(page):
+        seen["accepted"] = page.evaluate("() => window.accepted || 0")
+
+    result = run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Poland"], load="late"),
+                 check)
+    assert not result.stopped and seen == {"accepted": 0}
