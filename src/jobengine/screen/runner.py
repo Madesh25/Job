@@ -673,8 +673,10 @@ def screen_pending(
                     # SCREEN-08: "120 of 44 jobs checked": 44 was what was left of the daily
                     # limit, which counts AI calls only; a free skip or a job that waits for
                     # /jd uses none. The total is the jobs this run looks at.
-                    progress(f"Screening: {done} of {len(rows)} jobs checked "
-                             f"({sent} of {room} AI screenings)")
+                    # SCREEN-15 (21 Dec): "(1 of 37 AI screenings)" read as if 36 more were
+                    # coming; 37 was only what is left of today's AI limit.
+                    progress(f"Screening: {done} of {len(rows)} jobs checked, {sent} sent to "
+                             f"the AI so far ({room - sent} left of today's AI limit)")
                 # Every other job would fail the same way (a refused key, the month's cap,
                 # no credit: P21, one line instead of one error per job).
                 if isinstance(exc, LLMCreditError):

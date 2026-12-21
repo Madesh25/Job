@@ -44,7 +44,8 @@ def test_the_older_jobs_note_counts_what_status_counts():
 
 def test_the_progress_line_counts_the_jobs_it_looks_at():
     """20 LinkedIn jobs without a description use no AI; with 1 AI screening left the line
-    said "10 of 1 jobs checked"."""
+    said "10 of 1 jobs checked". SCREEN-15 (21 Dec): "(1 of 37 AI screenings)" became "1 sent
+    to the AI so far (36 left of today's AI limit)"."""
     s, deps = setup()
     for n in range(20):
         add(deps, f"li-{n}", "LinkedIn", f"https://www.linkedin.com/jobs/view/41000000{n:02d}/",
@@ -55,4 +56,5 @@ def test_the_progress_line_counts_the_jobs_it_looks_at():
     for line in lines:
         done, _, rest = line.removeprefix("Screening: ").partition(" of ")
         assert int(done) <= int(rest.split()[0]), line
-        assert line.endswith("of 1 AI screenings)"), line
+        assert " sent to the AI so far (" in line and line.endswith(
+            " left of today's AI limit)"), line
