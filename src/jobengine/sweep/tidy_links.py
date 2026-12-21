@@ -21,8 +21,12 @@ FETCH-14 (16 Dec): rows of every board with the job's own city or country at the
 title (Solas IT Recruitment "Azure Platform Engineer / Dev Ops Engineer \u2013 Dublin") lose it
 the same way (normalize.without_place), and their Dedupe key is built again.
 
+FETCH-16 (21 Dec): rows whose title starts with a lead-in ("De Rijksoverheid zoekt:
+Privacy Infrastructure Engineer") lose it (normalize.without_lead_in), and their Dedupe key is
+built again.
+
 The pass runs until it has gone through every row once (Bot State `sweep.tidy_links`, now
-version 4, so it runs once more on DEV); a row that could not be written is tried at the next
+version 5, so it runs once more on DEV); a row that could not be written is tried at the next
 /fetch.
 """
 
@@ -34,7 +38,13 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jobengine.notion_repo import JobsRepo, select_filter
-from jobengine.sweep.normalize import dedupe_key, without_cut, without_pay, without_place
+from jobengine.sweep.normalize import (
+    dedupe_key,
+    without_cut,
+    without_lead_in,
+    without_pay,
+    without_place,
+)
 from jobengine.sweep.sources.gmail_alerts import (
     SEARCH_PAGES,
     TRACKING_HOSTS,
@@ -45,7 +55,7 @@ from jobengine.sweep.sources.gmail_alerts import (
 log = logging.getLogger("jobengine.sweep")
 
 KEY = "sweep.tidy_links"  # bot_state: {"version": n, "done": true}
-VERSION = 4  # 2: FETCH-09, cut titles; 3: FETCH-10, the pay in old titles; 4: FETCH-14
+VERSION = 5  # 2: FETCH-09, cut titles; 3: FETCH-10, the pay; 4: FETCH-14; 5: FETCH-16
 EARLIER = "Earlier link"
 LEFT_OUT = "its mail tracking link, left out (FETCH-07)"
 
@@ -57,6 +67,7 @@ class Result:
     titles: list[str] = field(default_factory=list)  # "Company, Role": cut title made whole
     paid: list[str] = field(default_factory=list)  # "Company, Role": the pay left out (FETCH-10)
     placed: list[str] = field(default_factory=list)  # "Company, Role": no place (FETCH-14)
+    led: list[str] = field(default_factory=list)  # "Company, Role": no lead-in (FETCH-16)
     failed: int = 0
 
 
@@ -100,11 +111,11 @@ def _uncut(board: str, values: dict[str, Any], url: str) -> dict[str, Any]:
 
 def _unpaid(values: dict[str, Any]) -> dict[str, Any]:
     """The new Role and Dedupe key of a row whose title still has the pay (FETCH-10) or the
-    job's own place at its end (FETCH-14), or {}."""
+    job's own place at its end (FETCH-14) or a lead-in at its start (FETCH-16), or {}."""
     role = str(values.get("Role") or "")
     city = str(values.get("City") or "") or None
     country = str(values.get("Country") or "")
-    clean = without_place(without_pay(role), city, country)
+    clean = without_place(without_lead_in(without_pay(role)), city, country)
     if clean == role:
         return {}
     return {"Role": clean,
@@ -142,14 +153,17 @@ def run(repo: JobsRepo, state: Any) -> Result:
             if props:
                 repo.update(page_id, props)
                 role = str(values.get("Role") or "")
-                (result.paid if without_pay(role) != role else result.placed).append(label)
+                (result.paid if without_pay(role) != role else result.led
+                 if without_lead_in(role) != role else result.placed).append(label)
         except Exception as exc:  # tried again at the next /fetch
             result.failed += 1
             log.info("pay in the title of %s not left out: %s", label, exc)
     if state is not None and not result.failed:
         state.set(KEY, {"version": VERSION, "done": True})
-    if result.urls or result.lines or result.titles or result.paid or result.placed:
+    if result.urls or result.lines or result.titles or result.paid or result.placed \
+            or result.led:
         log.info("old rows tidied: %d URLs, %d earlier-link lines, %d cut titles, %d titles "
-                 "without the pay, %d without the place", len(result.urls), result.lines,
-                 len(result.titles), len(result.paid), len(result.placed))
+                 "without the pay, %d without the place, %d without a lead-in",
+                 len(result.urls), result.lines, len(result.titles), len(result.paid),
+                 len(result.placed), len(result.led))
     return result
