@@ -764,8 +764,8 @@ def test_a_number_field_never_gets_words():
     saved = [{"q": "Years of experience with Kubernetes", "a": "4"}]
     values = {**VALUES, "expected_salary": "Open, any range at or above the visa minimum"}
     first, second = form_bot.plan(fields, values, saved)
-    assert (first.value, first.note) == (None, 'no answer yet (a number field: "Open, any '
-                                               'range at or above the visa..." has no number)')
+    # APPLY-12: no figure in the words, so a plain reason (the Config salary row is empty)
+    assert first.value is None and "your Config apply.salary row" in first.note
     assert (second.value, second.source) == ("4", "saved")
 
 

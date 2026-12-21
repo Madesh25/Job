@@ -124,6 +124,7 @@ SOURCES = {"profile": "your profile and Apply pack", "saved": "your saved answer
            "form": "shown on the form already",
            "resume": "the approved resume for this job",
            "ai": "🤖 AI from your facts: check it",
+           "status": "none of the listed statuses is yours",
            "company": "you have not worked for the company you apply to: check it",
            "notice": "a data protection notice: acknowledged"}
 
@@ -323,11 +324,54 @@ def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | 
             return None, f"no answer yet (it asks in {code}, your figure is in {ours})"
     if kind == "number":
         number = values.get(f"expected_salary_{period or 'year'}_number")
-        # no figure: the words, which the number check below names (16 Nov, Teamtailor)
-        return number or values.get("expected_salary"), ""
+        # APPLY-12 (16 Dec, Zinkworks on Teamtailor): a number-only box got your salary words
+        # ("the form did not take the answer"): the first figure in them, else a plain reason.
+        number = number or figure(values.get("expected_salary") or "")
+        if number:
+            return number, ""
+        return None, ("no answer yet (a number-only salary box, and no salary figure for this "
+                      "job's country: your Config apply.salary row for it is empty)")
     if period and values.get(f"expected_salary_{period}"):
         return values[f"expected_salary_{period}"], ""
     return values.get("expected_salary"), ""
+
+
+_FIGURE = re.compile(r"(\d{1,3}(?:[ ,.]\d{3})+|\d+)(?:\s*(k)\b)?", re.I)
+
+
+def figure(text: str) -> str:
+    """The first amount in a salary answer as digits ("EUR 60,000 to 70,000" -> "60000",
+    "60k" -> "60000"), or ""."""
+    found = _FIGURE.search(text or "")
+    if not found:
+        return ""
+    digits = re.sub(r"\D", "", found.group(1))
+    return digits + "000" if found.group(2) else digits
+
+
+# APPLY-12: "What is your current Visa Status?" lists Irish Citizen, EU Passport, 1G, Stamp 4,
+# Other, UK Citizen. None is yours, so "Other" is the true answer; a status you do not hold is
+# never chosen, and a list that offers "requires sponsorship" gets that (permit_choice) first.
+VISA_STATUS = re.compile(r"\b(visa|immigration|residency|residence|work permit|right to work)\b"
+                         r".*\bstatus\b|\bstatus\b.*\b(visa|immigration|permit)\b")
+OTHER_OPTION = re.compile(r"^(other|none of the above|none of these|not listed)$")
+
+
+def visa_status(label: str, options: Sequence[str],
+                values: Mapping[str, str]) -> tuple[int | None, str]:
+    """Your choice on a visa status list when you need sponsorship: the one option that says a
+    permit or sponsorship is needed, else the one "Other" ("none of the listed statuses is
+    yours"), else none (a status you do not hold is never chosen)."""
+    needs = (norm(values.get("sponsorship_needed")).startswith("yes")
+             or norm(values.get("authorized_without_sponsorship")).startswith("no"))
+    if not needs or not VISA_STATUS.search(norm(label)):
+        return None, ""
+    texts = [norm(o) for o in options]
+    index = permit_pick(texts)
+    if index is not None:
+        return index, "profile"
+    hits = [i for i, t in enumerate(texts) if OTHER_OPTION.match(t)]
+    return (hits[0], "status") if len(hits) == 1 else (None, "")
 
 
 def rule_for(label: str, values: Mapping[str, str], kind: str) -> str | None:
@@ -675,6 +719,11 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             value, why_not = salary_for(f.label, f.kind, values)
             if value is None:
                 out.append(Answer(f, note=why_not))
+                continue
+        if value is None and f.kind in ("select", "radio"):
+            index, source = visa_status(f.label, f.options, values)
+            if index is not None:  # APPLY-12: a visa status list (Zinkworks on Teamtailor)
+                out.append(Answer(f, value=f.options[index], option=index, source=source))
                 continue
         if value is None:
             out.append(Answer(f, note=PERSONAL_NOTE if PERSONAL.search(norm(f.label))
