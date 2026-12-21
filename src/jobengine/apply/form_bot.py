@@ -69,9 +69,13 @@ NEEDS_SPONSOR = r"\b(requir|need)\w*\b.*\bsponsor"
 NOT_PAY = r"\b(currency|bonus|deferred|claw ?back|equity|stock|commission)\b"
 RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
     (re.compile(p), key, re.compile(n) if n else None) for p, key, n in (
-        (r"\b(first|given) ?name\b|\bforename\b", "first_name", OTHER_PERSON),
-        (r"\b(last|family) ?name\b|\bsurname\b", "last_name", OTHER_PERSON),
+        (r"\b(first|given) ?name\b|\bforename\b", "first_name",
+         OTHER_PERSON + r"|\bfirst and last name\b"),
+        (r"\b(last|family) ?name\b|\bsurname\b", "last_name",
+         OTHER_PERSON + r"|\bfirst and last name\b|\bname and surname\b"),
         (r"^(full |your |legal )?name$|\bfull name\b", "full_name", OTHER_PERSON),
+        # APPLY-15 (21 Dec, JustJoin IT): "First and last name" is one box
+        (r"\bfirst and last name\b|\bname and surname\b", "full_name", OTHER_PERSON),
         (r"\be ?mail\b", "email", None),
         (r"\b(phone|mobile|telephone)\b", "phone", r"\b(type|code|extension|device)\b"),
         (r"\blinked ?in\b", "linkedin", None),
@@ -112,12 +116,14 @@ RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
          "why", None),
         (r"\bwhy you (are|would be) interested\b|\bwhy are you applying\b", "why", None),
         (r"\bcover ?letter\b|\badditional information\b|\banything else\b"
-         r"|\bmessage to (the )?hiring\b", "cover_letter", None),
+         r"|\bmessage to (the )?hiring\b|\bmessage (for|to) the employer\b", "cover_letter",
+         None),
     ))
 CONSENT = re.compile(r"\b(consent|privacy|gdpr|terms|agree|policy|data protection|"
                      r"marketing|newsletter|talent (pool|community))\b")
 RESUME = re.compile(r"\b(resume|cv|curriculum)\b")
 AUTOFILL_UPLOAD = re.compile(r"\b(autofill|auto fill|import|parse|prefill|pre fill)\b")
+DOCUMENT = re.compile(r"\b(add|attach|upload) (a |your )?(document|file)s?\b")
 STOP = {"the", "and", "you", "your", "are", "for", "with", "have", "what", "how", "many",
         "any", "this", "that", "our", "please", "did", "does", "will", "can"}
 SOURCES = {"profile": "your profile and Apply pack", "saved": "your saved answer",
@@ -738,7 +744,15 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
     # the form, not the resume field; it gets the resume only when the form has no other.
     real = [f for f in fields if f.kind == "file" and RESUME.search(words_of(f))
             and not AUTOFILL_UPLOAD.search(words_of(f))]
+    # APPLY-15 (21 Dec, JustJoin IT): the CV upload is "Add document", the form's only file box
+    files = [f for f in fields if f.kind == "file"]
+    document = files[0] if (not real and len(files) == 1
+                            and DOCUMENT.search(words_of(files[0]))) else None
     for f in fields:
+        if f.kind == "file" and f is document and resume and not attached:
+            out.append(Answer(f, value=resume, source="resume"))
+            attached = True
+            continue
         if f.kind == "file":
             if (RESUME.search(words_of(f)) and resume and not attached
                     and (f in real or not real)):
@@ -879,6 +893,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     left = [a for a in result.answers if a not in done]
     lines = [head, f"Filled {len(done)} of {len(result.answers)} field(s). The screenshot "
              "shows the form as it would go."]
+    if _host_in(result.url, JUSTJOIN) or _host_in(result.opened, JUSTJOIN):
+        lines.append(JUSTJOIN_NOTE)
     if result.refilled:  # APPLY-01
         lines.append(f"↻ The form changed while it was being filled: it was read again and "
                      f"{result.refilled} field(s) filled once more.")
@@ -1297,6 +1313,34 @@ async ({ref, value, permit, alts}) => {
 # Next, Continue or Proceed (in English, Dutch, Polish, German, French or Spanish), never one
 # that says submit, apply, send, finish or confirm, and nothing at all when such a button is
 # on the page. The guard still refuses every request that would send something.
+# APPLY-15 (your decision, 21 Dec 19:55 IST: "fill the JustJoin form"): on justjoin.it the
+# form is a dialog that the job page's own "Apply" button opens; nothing is sent by opening
+# it. The third exception to "no click" (tests/test_repo_rules.py), on justjoin.it only:
+# "Decline all" on the cookie banner, then the page's "Apply" button when no dialog with
+# fields is open yet. The dialog's own Apply (its Submit) is never pressed here: only
+# apply/form_submit.py presses a Submit, after every check of the auto-submit gate.
+JUSTJOIN = ("justjoin.it",)
+OPEN_JS = r"""
+() => {
+  if (!/(^|\.)justjoin\.it$/.test(location.hostname)) { return 'not justjoin'; }
+  const words = n => (n.innerText || n.value || '').replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const opened = [...document.querySelectorAll('[role=dialog], dialog')]
+    .some(d => shown(d) && d.querySelector('input, textarea'));
+  if (opened) { return 'open'; }
+  const buttons = [...document.querySelectorAll('button')].filter(shown);
+  const decline = buttons.find(b =>
+    /^(decline all|reject all|odrzu[cć] wszystkie)$/i.test(words(b)));
+  if (decline) { decline.click(); }
+  const apply = buttons.find(b => /^(apply|aplikuj)$/i.test(words(b)) &&
+    !b.form && !b.closest('form, [role=dialog], dialog'));
+  if (!apply) { return 'no apply button'; }
+  apply.click();
+  return 'opened';
+}
+"""
+
+
 STEP_JS = r"""
 (press) => {
   const words = n => (n.innerText || n.value || n.getAttribute('aria-label') || '')
@@ -1518,6 +1562,11 @@ def _wait_for_form(page: Any, before: Sequence[Field]) -> tuple[list[Field], lis
             page.wait_for_timeout(SETTLE_MS)  # the rest of the form
             return _read_settled(page)
     return found
+
+
+def _host_in(url: str, hosts: Sequence[str]) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in hosts)
 
 
 def _read_settled(page: Any, links: list[str] | None = None
@@ -1754,6 +1803,8 @@ def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer]
     return sum(1 for a in again if not a.note)
 
 
+JUSTJOIN_NOTE = ("JustJoin IT form filled; sending it would create a Rocket ID account (your "
+                 "choice): only the auto-submit gate ever sends it.")
 NOT_LOADED = ("choosing the country of residence did not load the form: apply on this one "
               "yourself.")
 NO_RESIDENCE = ("the form's first step asks for a country of residence, and none of its choices "
@@ -1916,6 +1967,15 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     fields, blockers, result.title = _read_settled(page)
                 except safety.SafetyError as exc:
                     log.info("dry run: apply link %s not opened: %s", target, exc)
+            if (not blockers and not application_form(fields)
+                    and _host_in(page.url, JUSTJOIN)):  # APPLY-15: open JustJoin IT's form
+                try:
+                    step("opening JustJoin IT's application form")
+                    result.first_step.append(f"JustJoin IT: {page.evaluate(OPEN_JS)}")
+                    page.wait_for_timeout(SETTLE_MS)
+                    fields, blockers, result.title = _read_settled(page)
+                except Exception as exc:  # the page went away: read as it is
+                    log.info("dry run: JustJoin IT form not opened: %s", exc)
             first: list[Answer] = []  # APPLY-06: a step before the form (Jobvite)
             for _ in range(MAX_PAGES):
                 if blockers or not fields or application_form(fields):

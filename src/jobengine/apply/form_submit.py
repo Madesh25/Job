@@ -69,11 +69,21 @@ def tick_privacy(config: Any) -> bool:
     return (config.get(TICK_PRIVACY_KEY) or "false").strip().lower() == "true"
 
 
+# APPLY-15 (your decision, 21 Dec 19:55 IST): sending JustJoin IT's form ticks "I'm creating
+# a Rocket ID profile and I accept the Terms of Service and Privacy Policy" (sending creates
+# a Rocket ID account); never its marketing box. Only ever at the Submit of the auto-submit gate.
+ROCKET_ID = re.compile(r"\brocket ?id\b")
+
+
 def privacy_box(a: Answer, allowed: bool) -> bool:
-    """A required privacy consent box the bot may tick (with Config apply.tick_privacy)."""
+    """A required privacy consent box the bot may tick (with Config apply.tick_privacy), or
+    JustJoin IT's Rocket ID box (APPLY-15)."""
     label = norm(a.field.label)
-    return (allowed and a.field.kind == "checkbox" and a.field.required
-            and bool(PRIVACY.search(label)) and not NEVER_TICK.search(label))
+    if a.field.kind != "checkbox" or NEVER_TICK.search(label):
+        return False
+    if ROCKET_ID.search(label):
+        return True
+    return allowed and a.field.required and bool(PRIVACY.search(label))
 
 
 def blockers(answers: Sequence[Answer], allowed_privacy: bool) -> list[str]:
@@ -113,12 +123,16 @@ def _form_of(frame: Any, answers: Sequence[Answer]) -> Any:
     for a in answers:
         if a.value is None or a.note:
             continue
-        form = frame.locator(f'[data-je-field="{a.field.ref}"]').locator("xpath=ancestor::form[1]")
-        try:
-            if form.count() == 1:
-                return form
-        except Exception:
-            continue
+        field_at = frame.locator(f'[data-je-field="{a.field.ref}"]')
+        # APPLY-15 (JustJoin IT): the form is a dialog, its "Apply" apart from the page's own
+        for box in ("xpath=ancestor::form[1]",
+                    "xpath=ancestor::*[@role='dialog' or self::dialog][1]"):
+            form = field_at.locator(box)
+            try:
+                if form.count() == 1:
+                    return form
+            except Exception:
+                continue
         break
     return frame
 

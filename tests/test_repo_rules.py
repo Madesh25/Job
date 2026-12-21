@@ -401,7 +401,19 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     start = rest.index('STEP_JS = r"""')
     end = rest.index('"""', start + len('STEP_JS = r"""')) + 3
     step, rest = rest[start:end], rest[:start] + rest[end:]
+    # APPLY-15 (your decision, 21 Dec 19:55 IST): the third exception, OPEN_JS, on justjoin.it
+    # only: "Decline all" on the cookie banner and the job page's own "Apply" button (outside
+    # any form or dialog), which opens JustJoin IT's form dialog. Nothing else.
+    start = rest.index('OPEN_JS = r"""')
+    end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
+    opener, rest = rest[start:end], rest[:start] + rest[end:]
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
+    assert re.findall(r"\.click\(", opener) == [".click(", ".click("]
+    assert "if (decline) { decline.click(); }" in opener and "apply.click();" in opener
+    assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in opener
+    assert "!b.form && !b.closest('form, [role=dialog], dialog')" in opener
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent|checkbox",
+                         opener)
     # APPLY-07 third retest (21 Dec, Workable): the dropdown box itself is clicked to open its
     # list, only when it is an input with role combobox; then one of its options is clicked.
     assert re.findall(r"\.click\(", choose) == [".click(", ".click("]
