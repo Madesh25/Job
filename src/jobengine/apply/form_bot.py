@@ -119,6 +119,27 @@ RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
          r"|\bmessage to (the )?hiring\b|\bmessage (for|to) the employer\b", "cover_letter",
          None),
     ))
+# APPLY-16 (your rule, 21 Dec 21:10 IST, for every form): a consent box is ticked only when it
+# is mandatory (a required mark: the field's required flag, "Required", "(required)", a
+# trailing "*"); an optional one (marketing, newsletter, talent pool, job alerts) is left. Each
+# ticked box is listed in the report. JustJoin IT's Rocket ID box is ticked only when the form
+# is sent (APPLY-15, your choice), never in a dry run.
+REQUIRED_MARK = re.compile(r"^\s*required\b|\(required\)|\brequired\s*$|\*\s*$", re.I)
+ROCKET_ID_BOX = re.compile(r"\brocket ?id\b")
+OPTIONAL_CONSENT = "an optional consent: left unticked (your rule: only mandatory ones)"
+ROCKET_ID_NOTE = ("the Rocket ID box: ticked only when the form is sent (your choice), never in "
+                  "a dry run")
+
+
+def consent_answer(f: Field) -> Answer:
+    """APPLY-16: a mandatory consent box ticked, an optional one left."""
+    if ROCKET_ID_BOX.search(norm(f.label)):
+        return Answer(f, note=ROCKET_ID_NOTE)
+    if f.required or REQUIRED_MARK.search(f.label or ""):
+        return Answer(f, value="ticked (required)", option=0, source="consent")
+    return Answer(f, note=OPTIONAL_CONSENT)
+
+
 CONSENT = re.compile(r"\b(consent|privacy|gdpr|terms|agree|policy|data protection|"
                      r"marketing|newsletter|talent (pool|community))\b")
 RESUME = re.compile(r"\b(resume|cv|curriculum)\b")
@@ -135,6 +156,7 @@ SOURCES = {"profile": "your profile and Apply pack", "saved": "your saved answer
            "ai": "🤖 AI from your facts: check it",
            "status": "none of the listed statuses is yours",
            "optin": "a marketing or job-alert opt-in: No (/answer to change it)",
+           "consent": "a mandatory consent: ticked (your rule)",
            "company": "you have not worked for the company you apply to: check it",
            "notice": "a data protection notice: acknowledged"}
 
@@ -815,7 +837,7 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             out.append(Answer(f, note=note))
             continue
         if f.kind == "checkbox" and CONSENT.search(norm(f.label)):
-            out.append(Answer(f, note="a consent box: you tick it yourself"))
+            out.append(consent_answer(f))
             continue
         if not f.label.strip() or ID_ONLY.match(f.label.strip()):
             # APPLY-07 (15 Dec, BETBY on Workable): "/answer CA_56753 = ..." helps nobody.

@@ -82,7 +82,7 @@ def test_a_complete_form_is_submitted_and_confirmed(tmp_path, monkeypatch):
     assert not result.stopped, result.stopped
     assert result.submitted == "confirmed"
     privacy = [a for a in result.answers if a.field.kind == "checkbox"]
-    assert privacy[0].value == "ticked (privacy consent)"
+    assert privacy[0].value == "ticked (required)"  # APPLY-16: ticked in the fill already
     assert form_submit.report(result, "Northwind Cloud, DevOps Engineer").startswith(
         "✅ Applied by the bot: Northwind Cloud, DevOps Engineer.")
 
