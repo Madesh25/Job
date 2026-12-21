@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -495,9 +495,35 @@ def plain_role(role: str | None, company: str | None = None) -> str:
     return text
 
 
+# SCREEN-16 (21 Dec, Montrose): "AWS Management Console; AWS CLI; AWS SDK" were gaps while the
+# card said "strong on AWS": a gap that starts with a strength's name is a part of it. Not when
+# that first word is a general one ("Cloud Run" next to "cloud experience"), and not for a
+# product of its own that only shares the vendor's name.
+_GENERAL_LEAD = frozenset((
+    "cloud", "data", "site", "software", "platform", "security", "network", "networking",
+    "distributed", "infrastructure", "production", "service", "services", "system", "systems",
+    "web", "api", "apis", "ci", "cd", "it", "big", "machine", "deep", "open", "event",
+    "container", "containers", "release", "test", "testing", "monitoring", "incident"))
+SEPARATE_PRODUCTS = frozenset((
+    "azure devops", "google analytics", "google ads", "google workspace", "microsoft office",
+    "microsoft 365", "aws marketplace"))
+
+
+def _part_of_strength(skill: str, strengths: Sequence[str]) -> bool:
+    words = skill.split()
+    if len(words) < 2 or skill.casefold() in SEPARATE_PRODUCTS:
+        return False
+    lead = words[0].strip("()/,.")
+    if len(lead) < 2 or lead.casefold() in _GENERAL_LEAD:
+        return False
+    named = re.compile(rf"(?<![\w-]){re.escape(lead)}(?![\w-])", re.I)
+    return any(named.search(text) for text in strengths)
+
+
 def clean_gaps(gaps: list[str], strong: Iterable[str] = ()) -> list[str]:
     """Every skill the Gaps items name, each once (P9), without one a requirement you match
-    strongly names (`strong`, SCREEN-13: MLOps was a gap and "strong on ... MLOps")."""
+    strongly names (`strong`, SCREEN-13: MLOps was a gap and "strong on ... MLOps"), nor a
+    part of one (SCREEN-16: "AWS CLI" while strong on AWS)."""
     strengths = [str(t) for t in strong if t]
     out: list[str] = []
     for gap in gaps:
@@ -506,6 +532,8 @@ def clean_gaps(gaps: list[str], strong: Iterable[str] = ()) -> list[str]:
                 continue
             named = re.compile(rf"(?<![\w-]){re.escape(skill)}(?![\w-])", re.I)
             if any(named.search(text) for text in strengths):
+                continue
+            if _part_of_strength(skill, strengths):
                 continue
             out.append(skill)
     return out
