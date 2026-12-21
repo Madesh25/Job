@@ -1375,9 +1375,19 @@ OPEN_JS = r"""
   if (!/(^|\.)justjoin\.it$/.test(location.hostname)) { return 'not justjoin'; }
   const words = n => (n.innerText || n.value || '').replace(/\s+/g, ' ').trim();
   const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
-  const opened = [...document.querySelectorAll('[role=dialog], dialog')]
-    .some(d => shown(d) && d.querySelector('input, textarea'));
-  if (opened) { return 'open'; }
+  const dialog = [...document.querySelectorAll('[role=dialog], dialog')]
+    .find(d => shown(d) && d.querySelector('input, textarea'));
+  if (dialog) {
+    /* APPLY-15 retest (21 Dec 21:03 IST): "Attach a message for the employer" only shows the
+       message box; it is shown once, so the cover letter can be pasted. */
+    if ([...dialog.querySelectorAll('textarea')].some(shown)) { return 'open'; }
+    const message = [...dialog.querySelectorAll('button, a, [role=button]')].filter(shown)
+      .find(b => /^attach a message( for the employer)?$/i.test(words(b)) && !b.form &&
+        b.type !== 'submit');
+    if (!message) { return 'open'; }
+    message.click();
+    return 'message box shown';
+  }
   const buttons = [...document.querySelectorAll('button')].filter(shown);
   const decline = buttons.find(b =>
     /^(decline all|reject all|odrzu[cć] wszystkie)$/i.test(words(b)));
@@ -2021,6 +2031,9 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     and _host_in(page.url, JUSTJOIN)):  # APPLY-15: open JustJoin IT's form
                 try:
                     step("opening JustJoin IT's application form")
+                    result.first_step.append(f"JustJoin IT: {page.evaluate(OPEN_JS)}")
+                    page.wait_for_timeout(SETTLE_MS)
+                    # APPLY-15 retest: once more, to show the message box inside the dialog
                     result.first_step.append(f"JustJoin IT: {page.evaluate(OPEN_JS)}")
                     page.wait_for_timeout(SETTLE_MS)
                     fields, blockers, result.title = _read_settled(page)

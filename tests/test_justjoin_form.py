@@ -21,7 +21,10 @@ all</button><button onclick="window.accepted = true">Accept all</button></div>
 <label for="nm">First and last name*</label><input id="nm" name="name" required>
 <label for="em">Email*</label><input id="em" name="email" type="email" required>
 <label for="doc">Add document</label><input id="doc" type="file" accept=".pdf">
-<label for="msg">Attach a message for the employer</label><textarea id="msg"></textarea>
+<button type="button" id="addmsg" onclick="document.getElementById('msgbox').style.display =
+'block'; this.remove()">Attach a message for the employer</button>
+<div id="msgbox" style="display:none"><label for="msg">Message for the employer</label>
+<textarea id="msg"></textarea></div>
 <label><input type="checkbox" id="rid"> I'm creating a Rocket ID profile and I accept the
 Terms of Service and Privacy Policy</label>
 <label><input type="checkbox" id="mk" onchange="window.marketing = this.checked"> I agree to
@@ -42,7 +45,8 @@ def test_the_justjoin_form_is_opened_and_filled_never_sent(tmp_path, monkeypatch
 
     def check(page):
         seen.update(page.evaluate("""() => ({nm: nm.value, sent: window.sent,
-          marketing: window.marketing, rid: rid.checked, declined: !!window.declined,
+          msg: msg.value, marketing: window.marketing, rid: rid.checked,
+          declined: !!window.declined,
           accepted: !!window.accepted})"""))
 
     values = {**VALUES, "full_name": "Madeshwaran Example", "cover_letter": "Dear team, ..."}
@@ -52,8 +56,11 @@ def test_the_justjoin_form_is_opened_and_filled_never_sent(tmp_path, monkeypatch
     got = {a.field.label: a for a in result.answers}
     assert got["First and last name*"].value == "Madeshwaran Example"
     assert got["Add document"].source == "resume"
-    assert got["Attach a message for the employer"].value == "Dear team, ..."
-    assert seen == {"nm": "Madeshwaran Example", "sent": False, "marketing": False,
+    # APPLY-15 retest (21 Dec 21:03 IST): the box shows only after "Attach a message ..."
+    assert got["Message for the employer"].value == "Dear team, ..."
+    assert "JustJoin IT: message box shown" in result.first_step
+    assert seen == {"nm": "Madeshwaran Example", "msg": "Dear team, ...", "sent": False,
+                    "marketing": False,
                     "rid": False, "declined": True, "accepted": False}
     assert form_bot.JUSTJOIN_NOTE in form_bot.report(result)
 
