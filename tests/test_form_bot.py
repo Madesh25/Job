@@ -38,7 +38,8 @@ def test_each_field_gets_your_answer_or_stays_empty():
     assert answers["4"].value == "3 years in production" and answers["4"].source == "saved"
     assert answers["5"].value.startswith("The role's focus")
     assert answers["6"].value is None and "resume" in answers["6"].note
-    assert answers["7"].value is None and answers["7"].note.startswith("a consent box")
+    # APPLY-16 (your rule, 21 Dec): a mandatory consent box is ticked, and named
+    assert (answers["7"].value, answers["7"].source) == ("ticked (required)", "consent")
     assert answers["8"].value is None and answers["8"].note == "no answer yet"
     assert answers["9"].value is None  # "name" of someone else is not your name
 
@@ -162,10 +163,10 @@ def test_the_browser_fills_the_form_and_sends_nothing(tmp_path, monkeypatch):
     assert result.title == "Apply: DevOps Engineer"
     assert seen == {"fn": "Madeshwaran", "em": "me@example.com", "sp": "Yes",
                     "why": VALUES["why"], "tf": "3 years in production", "auth": "n",
-                    "ok": False, "sent": False}
+                    "ok": True, "sent": False}  # APPLY-16: the required privacy box ticked
     assert any(b.startswith("POST https://jobs.example.com/autosave") for b in result.blocked)
     assert result.screenshot is not None and result.screenshot.read_bytes()[:4] == b"\x89PNG"
-    assert len(form_bot.filled(result.answers)) == 7
+    assert len(form_bot.filled(result.answers)) == 8  # 7 and the required privacy box
 
 
 @browser

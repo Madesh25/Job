@@ -79,10 +79,14 @@ def privacy_box(a: Answer, allowed: bool) -> bool:
     """A required privacy consent box the bot may tick (with Config apply.tick_privacy), or
     JustJoin IT's Rocket ID box (APPLY-15)."""
     label = norm(a.field.label)
-    if a.field.kind != "checkbox" or NEVER_TICK.search(label):
+    if a.field.kind != "checkbox":
         return False
     if ROCKET_ID.search(label):
         return True
+    if a.source == "consent":  # APPLY-16: mandatory by its mark, whatever it says (named)
+        return allowed
+    if NEVER_TICK.search(label):
+        return False
     return allowed and a.field.required and bool(PRIVACY.search(label))
 
 
@@ -99,6 +103,11 @@ def blockers(answers: Sequence[Answer], allowed_privacy: bool) -> list[str]:
             continue
         if f.kind == "file" and RESUME.search(words_of(f)) and a.source != "resume":
             out.append("the resume is not attached")
+            continue
+        if a.source == "consent" and not privacy_box(a, allowed_privacy):
+            # APPLY-16: the dry run ticks a mandatory consent (your rule); sending with it
+            # still needs your Config apply.tick_privacy = true, as before.
+            out.append(f"a required consent box: \"{label}\"")
             continue
         answered = a.value is not None and not a.note
         if not f.required or answered:
