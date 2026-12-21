@@ -584,10 +584,17 @@ CAREERS_PAGE = re.compile(r"\bcareers? (?:page|site|website|portal)\b|\bcompany 
                           r"\bcompany website\b")
 
 
+# APPLY-13 retest (21 Dec 21:02 IST, MongoDB's real options): "College Careers Page / Event"
+# and "MongoDB Careers Page" were both careers pages. A college, campus or event one is not.
+CAMPUS = re.compile(r"\b(college|university|campus|school|student|graduate|event|fair)s?\b")
+
+
 def _careers_pick(texts: Sequence[str]) -> int | None:
     """The one careers-page option; with several, the one that names a careers page or site,
     then the one that says careers, then company."""
     hits = [i for i, text in enumerate(texts) if CAREERS.search(text)]
+    if len(hits) > 1:  # APPLY-13 retest: "College Careers Page / Event" is not the company's
+        hits = [i for i in hits if not CAMPUS.search(texts[i])] or hits
     if len(hits) > 1:
         hits = [i for i in hits if CAREERS_PAGE.search(texts[i])] or hits
     for word in ("career", "company"):
@@ -1288,10 +1295,15 @@ async ({ref, value, permit, alts}) => {
   // P13 (4 Dec): "Company careers page" picks "Company Website" (MongoDB on Greenhouse).
   const CAREERS = new RegExp('\\b(careers? (page|site|website|portal)|company (web ?)?site|' +
     'company website|corporate (web)?site|employer (web)?site|website|careers?)\\b');
+  const CAMPUS = /\b(college|university|campus|school|student|graduate|event|fair)s?\b/;
   const CAREERS_PAGE = new RegExp('\\bcareers? (page|site|website|portal)\\b|' +
     '\\bcompany (web ?)?site\\b|\\bcompany website\\b');
   const careersPick = texts => {
     let hits = texts.map((t, k) => CAREERS.test(t) ? k : -1).filter(k => k >= 0);
+    if (hits.length > 1) {  // APPLY-13 retest: not a college, campus or event one
+      const some = hits.filter(k => !CAMPUS.test(texts[k]));
+      if (some.length) { hits = some; }
+    }
     if (hits.length > 1) {  // APPLY-13: a careers page or site first
       const some = hits.filter(k => CAREERS_PAGE.test(texts[k]));
       if (some.length) { hits = some; }

@@ -36,3 +36,14 @@ def test_the_cover_letter_upload_says_where_its_text_is():
     field = Field("c", "file", "Cover Letter", hint="cover_letter")
     assert one(field).note == form_bot.COVER_NOTE
     assert one(Field("x", "file", "Portfolio")).note == "a file: you attach it"
+
+
+# APPLY-13 retest (21 Dec 21:02 IST): MongoDB's real list has two careers pages.
+MONGODB = ["LinkedIn", "Glassdoor", "Indeed", "College Careers Page / Event",
+           "MongoDB Careers Page", "MongoDB Employee", "MongoDB Event", "Other"]
+
+
+def test_the_companys_careers_page_not_the_college_one():
+    field = Field("h", "select", "How did you learn about this job?", options=MONGODB)
+    got = one(field, [{"q": "How did you learn about this job", "a": "Company careers page"}])
+    assert got.value == "MongoDB Careers Page"
