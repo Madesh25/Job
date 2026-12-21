@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
@@ -246,6 +247,11 @@ FIELD_WORDS = frozenset({
     "it", "technology", "science", "mathematics", "a related field", "related field",
     "bachelor's degree", "master's degree", "degree",
     "devops", "platform engineering",  # P9: the field of every job you look at, not a gap
+    # SCREEN-13 (21 Dec, Capgemini): the fields of a degree line ("a degree in Computer
+    # Science, Software Engineering, Statistics or a related discipline") are not skills.
+    "software engineering", "statistics", "physics", "applied mathematics", "math", "maths",
+    "electrical engineering", "electronics", "information systems", "related discipline",
+    "a related discipline", "related disciplines", "quantitative field", "stem",
 })
 MAX_GAP_WORDS = 5  # longer, after the lead-in is gone: a sentence, not a skill
 # P9 / F25-13, F25-25 (4 Dec): more ways a requirement is phrased around its skill.
@@ -311,12 +317,17 @@ def is_education(text: str | None) -> bool:
     return bool(EDUCATION.search(str(text or "")))
 
 
+# SCREEN-13 (21 Dec, Swisscom): "any other languages" is a fragment of a list, no skill.
+_FRAGMENT = re.compile(r"^(?:any|other|similar|related|relevant|equivalent|comparable)\b"
+                       r"(?:\s+[a-z]+){0,3}$")
+
+
 def _not_a_skill(piece: str) -> bool:
     """A filler ("similar"), a duty ("responsible for monitoring"), a line every job asks for
-    ("command line", F26-10), a degree (SCREEN-07) or a field in plain words ("cloud
-    compliance/auditing/monitoring tools")."""
+    ("command line", F26-10), a degree (SCREEN-07), a fragment ("any other languages") or a
+    field in plain words ("cloud compliance/auditing/monitoring tools")."""
     if piece.casefold() in _FILLERS or _DUTY.match(piece) or _GENERIC.match(piece) \
-            or is_education(piece):
+            or is_education(piece) or _FRAGMENT.match(piece):
         return True
     words = piece.split()
     return (len(words) > 1 and not re.search(r"[A-Z0-9]", piece)
@@ -393,11 +404,15 @@ def _until_unmatched(text: str) -> str:
     return text
 
 
+_BULLET = re.compile(r"^[\u2022\u00b7\u25aa\u25cf*\-\u2013]+\s*")
+
+
 def requirement_skills(text: str | None, pairs: bool = False) -> list[str]:
     """P9: the skills a requirement names, short ("Istio or Linkerd" -> Istio, Linkerd;
     "Certifications such as AZ-400, AZ-104" -> AZ-400, AZ-104), or [] when it names none
     (a field, a soft skill, a sentence)."""
     raw = " ".join(str(text or "").split()).strip(" .;:-")
+    raw = _BULLET.sub("", raw)  # SCREEN-13 (GlobalLogic): "\u2022 Crossplane"
     raw = _WANTED_TAIL.sub("", _no_comment(raw)).strip(" .;:-")
     if SOFT_SKILLS.search(raw):
         return []
@@ -472,13 +487,19 @@ def plain_role(role: str | None, company: str | None = None) -> str:
     return text
 
 
-def clean_gaps(gaps: list[str]) -> list[str]:
-    """Every skill the Gaps items name, each once (P9)."""
+def clean_gaps(gaps: list[str], strong: Iterable[str] = ()) -> list[str]:
+    """Every skill the Gaps items name, each once (P9), without one a requirement you match
+    strongly names (`strong`, SCREEN-13: MLOps was a gap and "strong on ... MLOps")."""
+    strengths = [str(t) for t in strong if t]
     out: list[str] = []
     for gap in gaps:
         for skill in requirement_skills(gap, pairs=True):
-            if skill.casefold() not in (o.casefold() for o in out):
-                out.append(skill)
+            if skill.casefold() in (o.casefold() for o in out):
+                continue
+            named = re.compile(rf"(?<![\w-]){re.escape(skill)}(?![\w-])", re.I)
+            if any(named.search(text) for text in strengths):
+                continue
+            out.append(skill)
     return out
 
 

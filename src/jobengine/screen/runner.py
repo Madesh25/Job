@@ -359,7 +359,8 @@ def plan_props(
         props["Tech stack"] = terms
     # SCREEN-07 (Nasdaq): when no gap was a skill the raw text was kept, a degree too.
     raw = [g for g in result.gaps if not is_education(g)]
-    skills = clean_gaps(result.gaps)
+    # SCREEN-13: a gap a requirement you match strongly names goes (MLOps)
+    skills = clean_gaps(result.gaps, [m.text for m in result.matrix if m.strength == "Strong"])
     if ref is not None and skills:
         # SCREEN-11 (16 Dec, Riot Games): "Site Reliability Engineering (SRE)" was a gap while
         # the same card said "Use their word: SRE (your ...)". A gap you have goes.
