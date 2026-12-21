@@ -1210,6 +1210,24 @@ READ_JS = r"""
     }
     return '';
   };
+  // APPLY-19: the nearest line before a field, inside the same part of the form: the
+  // previous siblings of the field and of its boxes, up to one that holds another field.
+  const UPLOAD_FROM = /^(dropbox|google drive|onedrive|or|paste|\(optional\))$/i;
+  const headingBefore = (el, skip) => {
+    const fillable = 'input:not([type=hidden]):not([type=submit]):not([type=button]), ' +
+      'textarea, select';
+    for (let n = el, d = 0; n && n !== document.body && d < 6; n = n.parentElement, d++) {
+      for (let s = n.previousElementSibling; s; s = s.previousElementSibling) {
+        if (s.matches(fillable) || s.querySelector(fillable)) { return ''; }
+        const lines = (s.innerText || '').replace(ICON_TEXT, ' ').split('\n')
+          .map(t => t.replace(/\s+/g, ' ').trim())
+          .filter(t => t && t.length <= 80 && !skip.test(t) && !ID_ONLY.test(t) &&
+            !UPLOAD_FROM.test(t));
+        if (lines.length) { return lines[lines.length - 1]; }
+      }
+    }
+    return '';
+  };
   const labelOf = el => {
     const parts = [];
     if (el.labels) { for (const l of el.labels) { parts.push(text(l)); } }
@@ -1219,11 +1237,15 @@ READ_JS = r"""
     let label = parts.filter(Boolean)[0] || '';
     // APPLY-07 retest (21 Dec, BETBY on Workable): the resume upload's own label is the
     // button text "Choose file"; its name ("Resume") is another of its labels.
-    const GENERIC_FILE =
-      /^(choose|select|browse|upload|attach|add|drop)( an?| your)?( files?)?( here)?$/i;
-    if (el.type === 'file' && GENERIC_FILE.test(label)) {
-      label = parts.filter(Boolean).find(p => !GENERIC_FILE.test(p)) || boxQuestion(el) ||
-        label;
+    // APPLY-19 (21 Dec 22:31 IST, Egnyte on Jobvite): two uploads named only "File"; their
+    // names ("Resume", "Cover Letter") are the headings just before them.
+    const GENERIC_FILE = new RegExp('^((choose|select|browse|upload|attach|add|drop)' +
+      '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here)?$', 'i');
+    if (el.type === 'file' && (!label || GENERIC_FILE.test(label))) {
+      const boxed = boxQuestion(el);
+      label = parts.filter(Boolean).find(p => !GENERIC_FILE.test(p)) ||
+        (GENERIC_FILE.test(boxed) || UPLOAD_FROM.test(boxed) ? '' : boxed) ||
+        headingBefore(el, GENERIC_FILE) || label;
     }
     const asked = el.type === 'radio' ? groupQuestion(el) : '';
     if (asked) {

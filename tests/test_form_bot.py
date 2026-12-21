@@ -347,7 +347,9 @@ def test_field_names_and_required_marks_in_the_text_are_read(tmp_path, monkeypat
     got = {a.field.label: a for a in result.answers}
     assert got["First"].value == VALUES["first_name"] and got["Last"].value
     assert got["Email* (required)"].field.required
-    assert got["Attach"].source == "resume"
+    # APPLY-19 (21 Dec): an upload whose own name is only a button word takes the heading
+    # before it ("Resume/CV"), no longer "Attach".
+    assert got["Resume/CV"].source == "resume" and "Attach" not in got
     gate = form_submit.blockers(result.answers, allowed_privacy=False)
     assert gate == ['required: "Are you based in Amsterdam?* (required)" (no answer yet)']
 
