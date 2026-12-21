@@ -181,8 +181,18 @@ def gate_already_applied(row: JobRow, others: Iterable[JobRow]) -> GateHit | Non
     return None
 
 
+def real_expiry(row: JobRow, expires: date | None) -> date | None:
+    """The expiry date, or None when it is on or before the day the job was posted or first
+    found (SCREEN-14: "Published: 18.12.2026" read as the closing date of a job posted on
+    19 Dec)."""
+    if expires is None:
+        return None
+    posted = [d for d in (row.posted_date, row.first_seen) if isinstance(d, date)]
+    return None if any(expires <= d for d in posted) else expires
+
+
 def gate_expired(row: JobRow, ext: Extraction, today: date) -> GateHit | None:
-    for expires in (ext.expires_date, row.expires):
+    for expires in (real_expiry(row, ext.expires_date), real_expiry(row, row.expires)):
         if expires is not None and expires < today:
             return GateHit(6, "Expired", f"expired {expires.isoformat()}")
     return None

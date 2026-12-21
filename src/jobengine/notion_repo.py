@@ -551,7 +551,9 @@ class NotionJobsRepo:
             kind = JOB_PROPERTY_TYPES[name]
             if name == "Years required" and self._years_type == "number":
                 kind = "number"
-            if value is not None:
+            if kind == "date" and value == "":  # SCREEN-14: "" clears a date ("Expires")
+                out[name] = {"date": None}
+            elif value is not None:
                 out[name] = notion_value(kind, value)
         return out
 
