@@ -275,6 +275,10 @@ def _ranker(deps: SweepDeps) -> Ranker | None:
         return None
 
 
+def _title_words(job: Job) -> int:
+    return len(key_parts(job.dedupe_key)[1].split())
+
+
 def _sort(groups: list[list[Job]], ranker: Ranker | None, today: date) -> list[list[Job]]:
     def key(jobs: list[Job]) -> tuple[int, date]:
         job = jobs[0]
@@ -601,6 +605,19 @@ def run_sweep(
         firm, title, where = key_parts(key)
         by_place.setdefault((firm, where), []).append((title, row))
 
+    def candidate_key(key: str) -> str:
+        """FETCH-15 retest (21 Dec, ITDS Krakow): two new jobs of one /fetch under a shorter
+        and a longer title (Adzuna, JustJoin IT) are one job: the same group."""
+        own = variant_key(key)
+        if own in candidates:
+            return own
+        firm, title, where = key_parts(key)
+        for other, group in candidates.items():
+            firm2, title2, where2 = key_parts(group[0].dedupe_key)
+            if (firm2, where2) == (firm, where) and same_job_titles(title2, title):
+                return other
+        return own
+
     def same_titled(key: str) -> IndexRow | None:
         firm, title, where = key_parts(key)
         hits = {id(row): row for other, row in by_place.get((firm, where), [])
@@ -794,7 +811,11 @@ def run_sweep(
                 summary.too_old += 1
                 loss.add(outcome.source, TOO_OLD, _label(outcome))
             elif row is None:
-                candidates.setdefault(variant_key(outcome.dedupe_key), []).append(outcome)
+                group = candidates.setdefault(candidate_key(outcome.dedupe_key), [])
+                if group and _title_words(outcome) > _title_words(group[0]):
+                    group.insert(0, outcome)  # the longer title is the row (FETCH-15)
+                else:
+                    group.append(outcome)
             else:
                 try:
                     update_existing(row, outcome)
@@ -831,7 +852,7 @@ def run_sweep(
             continue
         for extra in jobs[1:]:  # the same job twice in one sweep: a second posting ID
             try:
-                update_existing(index[extra.dedupe_key], extra)
+                update_existing(index.get(extra.dedupe_key) or index[jobs[0].dedupe_key], extra)
                 loss.add(extra.source, MERGED)
             except http.HttpError as exc:
                 log.warning("could not update %s: %s", _label(extra), exc)

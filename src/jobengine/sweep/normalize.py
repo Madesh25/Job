@@ -273,9 +273,17 @@ MIN_SHORT_WORDS = 3
 
 
 def same_job_titles(a: str, b: str) -> bool:
-    """Two canonical titles (a Dedupe key's title part) of one job: see SENIORITY_WORDS."""
-    wa, wb = set(a.split()), set(b.split())
-    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    """Two canonical titles (a Dedupe key's title part) of one job: see SENIORITY_WORDS.
+    FETCH-15 retest (21 Dec, ITDS Krakow): Adzuna cut "Engineer" to "Eng": the shorter
+    title's last word may be the start of a word of the other ("eng" for "engineer")."""
+    la, lb = a.split(), b.split()
+    short_list, long_list = (la, lb) if len(set(la)) <= len(set(lb)) else (lb, la)
+    short, long_ = set(short_list), set(long_list)
+    last = short_list[-1] if short_list else ""
+    if last not in long_ and len(last) >= 3:
+        whole = [w for w in long_list if w.startswith(last)]
+        if len(whole) == 1:
+            short = (short - {last}) | {whole[0]}
     if len(short) < MIN_SHORT_WORDS or short == long_ or not short <= long_:
         return False
     return not (long_ - short) & SENIORITY_WORDS
