@@ -212,14 +212,33 @@ def without_place(title: str, city: str | None, country: str | None) -> str:
     return text.strip(" -|,/") or (title or "")
 
 
+# FETCH-16 (21 Dec, a LinkedIn alert): Role "De Rijksoverheid zoekt: Privacy Infrastructure
+# Engineer" ("the national government is looking for:"): a lead-in before the title, in Dutch
+# or English, goes from Role and the Dedupe key. Only before a colon, and only with a word of
+# looking or hiring in it; "Engineer: Platform" stays as it is.
+_LEAD_IN = re.compile(
+    r"^\s*(?:[^:]{0,60}?\b(?:zoekt|zoeken|zoek|gezocht|seeks|seeking|wanted|hiring|"
+    r"looking for|is looking|are looking|we want|vacature|vacancy|szuka|szukamy|"
+    r"poszukujemy|sucht|suchen)\b[^:]{0,20}?|(?:vacature|vacancy|job|new job|new role))"
+    r"\s*:\s*(?=\S)", re.IGNORECASE)
+
+
+def without_lead_in(title: str) -> str:
+    """The title without a lead-in such as "De Rijksoverheid zoekt:" or "We are hiring:";
+    the title itself when nothing else would be left."""
+    text = title or ""
+    return _LEAD_IN.sub("", text, count=1).strip() or text
+
+
 def saved_role(title: str, company: str | None, city: str | None = None,
                country: str | None = None) -> str:
     """The title as the row's Role: without an "@ Company" ending that names the posting's
     company (FETCH-01, 9 Dec: "GCP Platform Engineer (B2B) @ Reply Polska" was saved whole;
     /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06), and
-    the job's own city or country at the end (FETCH-14)."""
-    title = without_place(without_cut(without_pay(" ".join((title or "").split()))), city,
-                          country)
+    the job's own city or country at the end (FETCH-14), and a lead-in such as "De
+    Rijksoverheid zoekt:" (FETCH-16)."""
+    title = without_place(without_lead_in(without_cut(without_pay(
+        " ".join((title or "").split())))), city, country)
     found = re.search(r"\s+@\s+(.+)$", title)
     if not found or not company:
         return title
@@ -234,8 +253,8 @@ def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     and a trailing country or generic word of the company are left out, and so is an
     "@ Company" ending of the title)."""
     place = canon_city(city) if city else canon(country)
-    role = _without_company(canon_title(without_place(
-        _AT_COMPANY.sub("", without_cut(without_pay(title or ""))), city, country)), company)
+    role = _without_company(canon_title(without_place(_AT_COMPANY.sub("", without_lead_in(
+        without_cut(without_pay(title or "")))), city, country)), company)
     return f"{dedupe_company(company)}|{role}|{place}"
 
 
