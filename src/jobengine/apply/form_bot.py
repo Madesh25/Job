@@ -117,6 +117,9 @@ RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
 CONSENT = re.compile(r"\b(consent|privacy|gdpr|terms|agree|policy|data protection|"
                      r"marketing|newsletter|talent (pool|community))\b")
 RESUME = re.compile(r"\b(resume|cv|curriculum)\b")
+COVER = re.compile(r"\bcover ?letter\b")
+COVER_NOTE = ("the cover letter: paste the text from the Apply pack (or use the form's "
+              "\"enter manually\")")
 AUTOFILL_UPLOAD = re.compile(r"\b(autofill|auto fill|import|parse|prefill|pre fill)\b")
 STOP = {"the", "and", "you", "your", "are", "for", "with", "have", "what", "how", "many",
         "any", "this", "that", "our", "please", "did", "does", "will", "can"}
@@ -125,6 +128,7 @@ SOURCES = {"profile": "your profile and Apply pack", "saved": "your saved answer
            "resume": "the approved resume for this job",
            "ai": "🤖 AI from your facts: check it",
            "status": "none of the listed statuses is yours",
+           "optin": "a marketing or job-alert opt-in: No (/answer to change it)",
            "company": "you have not worked for the company you apply to: check it",
            "notice": "a data protection notice: acknowledged"}
 
@@ -567,9 +571,19 @@ CAREERS = re.compile(r"\b(?:careers? (?:page|site|website|portal)|company (?:web
                      r"careers?)\b")
 
 
+# APPLY-13 (21 Dec, MongoDB on Greenhouse): "MongoDB Careers Page" next to other options with
+# "career" in them (a careers fair, a careers event) was not chosen: a careers page or site,
+# or the company's website, is looked for first.
+CAREERS_PAGE = re.compile(r"\bcareers? (?:page|site|website|portal)\b|\bcompany (?:web ?)?site\b|"
+                          r"\bcompany website\b")
+
+
 def _careers_pick(texts: Sequence[str]) -> int | None:
-    """The one careers-page option; with several, the one that says careers, then company."""
+    """The one careers-page option; with several, the one that names a careers page or site,
+    then the one that says careers, then company."""
     hits = [i for i, text in enumerate(texts) if CAREERS.search(text)]
+    if len(hits) > 1:
+        hits = [i for i in hits if CAREERS_PAGE.search(texts[i])] or hits
     for word in ("career", "company"):
         if len(hits) > 1:
             hits = [i for i in hits if word in texts[i]] or hits
@@ -651,6 +665,14 @@ PERSONAL_NOTE = "no answer yet (a personal question: the bot never makes one up)
 
 
 # A question that only applies after a certain answer to the one before it.
+# APPLY-13 (21 Dec, MongoDB): "Would you like to stay up to date with MongoDB Culture and
+# Careers content?" and "Receive alerts for similar jobs?" are marketing opt-ins: No (you can
+# answer otherwise with /answer).
+OPT_IN = re.compile(r"\b(stay up to date|keep (me|you) (informed|updated|posted)|newsletters?|"
+                    r"job alerts?|alerts? (for|about) (similar|new|other|future) (jobs|roles|"
+                    r"openings|positions)|marketing|(receive|get) (updates|news|emails|"
+                    r"communications|content)|subscribe)\b")
+OPT_IN_ANSWER = "No"
 FOLLOW_UP = re.compile(r"^\s*if (?:you )?(?:answered|selected|chose|picked)\b|"
                        r"\bplease specify\b|^\s*if (?:yes|other|so)\b", re.I)
 NO_APPROVED_RESUME = "your resume: no approved resume for this job"
@@ -745,7 +767,10 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
                 out.append(Answer(f, value=resume, source="resume"))
                 attached = True
                 continue
-            if not RESUME.search(words_of(f)):
+            if COVER.search(words_of(f)):
+                # APPLY-13 (21 Dec, MongoDB): the cover letter's upload; its text is ready
+                note = COVER_NOTE
+            elif not RESUME.search(words_of(f)):
                 note = "a file: you attach it"
             elif not resume:
                 note = NO_APPROVED_RESUME
@@ -766,6 +791,13 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
         if AI_AIMED.search(norm(f.label)):
             out.append(Answer(f, note=AI_AIMED_NOTE))
             continue
+        if f.kind in ("select", "radio", "combobox") and OPT_IN.search(norm(f.label)) \
+                and saved_for(f.label, saved) is None:
+            index = choice(f.options, OPT_IN_ANSWER) if f.options else None
+            if index is not None or (f.kind == "combobox" and not f.options):
+                out.append(Answer(f, value=f.options[index] if index is not None
+                                  else OPT_IN_ANSWER, option=index, source="optin"))
+                continue
         if FOLLOW_UP.search(f.label):
             # P3 / F25-18 (4 Dec, MongoDB): "If you answered MongoDB Employee, MongoDB Event,
             # or Other, please specify here" got "No, never" while its question was empty.
@@ -1228,8 +1260,14 @@ async ({ref, value, permit, alts}) => {
   // P13 (4 Dec): "Company careers page" picks "Company Website" (MongoDB on Greenhouse).
   const CAREERS = new RegExp('\\b(careers? (page|site|website|portal)|company (web ?)?site|' +
     'company website|corporate (web)?site|employer (web)?site|website|careers?)\\b');
+  const CAREERS_PAGE = new RegExp('\\bcareers? (page|site|website|portal)\\b|' +
+    '\\bcompany (web ?)?site\\b|\\bcompany website\\b');
   const careersPick = texts => {
     let hits = texts.map((t, k) => CAREERS.test(t) ? k : -1).filter(k => k >= 0);
+    if (hits.length > 1) {  // APPLY-13: a careers page or site first
+      const some = hits.filter(k => CAREERS_PAGE.test(texts[k]));
+      if (some.length) { hits = some; }
+    }
     for (const word of ['career', 'company']) {
       if (hits.length > 1) {
         const some = hits.filter(k => texts[k].includes(word));
