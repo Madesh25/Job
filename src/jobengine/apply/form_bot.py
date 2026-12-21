@@ -1435,6 +1435,30 @@ OPEN_JS = r"""
 """
 
 
+# APPLY-06 (your rule APPLY-16, 21 Dec 21:10 IST: accept a consent only when it is mandatory):
+# after the residence choice, Egnyte shows its data-processing notice with one "I Accept"
+# button and loads the form only once it is accepted. The fourth exception to "no click"
+# (tests/test_repo_rules.py), used only on a residence step while its one-request pass is open:
+# the single Accept / I agree button of a page with no field to type in (a notice, not the
+# application form). The application itself is never sent by it.
+ACCEPT_JS = r"""
+() => {
+  const words = n => (n.innerText || n.value || '').replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const typed = [...document.querySelectorAll('input, textarea')].filter(shown)
+    .filter(i => i.tagName === 'TEXTAREA' ||
+      /^(text|email|tel|file|number|url|date|password)$/.test((i.type || 'text').toLowerCase()));
+  if (typed.length) { return ''; }
+  const hits = [...document.querySelectorAll('button, input[type=submit]')].filter(shown)
+    .filter(b => /^(i accept|accept|i agree|agree|accept and continue)$/i.test(words(b)));
+  if (hits.length !== 1) { return ''; }
+  const label = words(hits[0]);
+  hits[0].click();
+  return label;
+}
+"""
+
+
 STEP_JS = r"""
 (press) => {
   const words = n => (n.innerText || n.value || n.getAttribute('aria-label') || '')
@@ -1638,16 +1662,23 @@ def form_page(url: str, html: str = "") -> str | None:
 CHOICE_WAIT_MS = 12_000  # APPLY-06 third retest: Egnyte's form shows about 4 s after the choice
 
 
-def _wait_for_form(page: Any, before: Sequence[Field]) -> tuple[list[Field], list[str], str]:
+def _wait_for_form(page: Any, before: Sequence[Field],
+                   accepted: list[str] | None = None) -> tuple[list[Field], list[str], str]:
     """After a residence choice: the page sends it and loads the form a few seconds later
     (Egnyte: a GET, then a POST that loads the page). Read until the fields change, the page
-    has loaded, or CHOICE_WAIT_MS has passed."""
+    has loaded, or CHOICE_WAIT_MS has passed. APPLY-06 (your rule APPLY-16): a mandatory
+    "I Accept" that the form does not open without is pressed once (`accepted` gets it)."""
     waited, found = 0, ([], [], "")
     while waited < CHOICE_WAIT_MS:
         page.wait_for_timeout(500)
         waited += 500
         try:
             page.wait_for_load_state("domcontentloaded", timeout=2_000)
+            if accepted is not None and not accepted:
+                label = page.evaluate(ACCEPT_JS)
+                if label:
+                    accepted.append(label)
+                    continue  # the page sends the acceptance and loads the form
             found = _read(page)
         except Exception as exc:  # the page is loading again: read once it has
             log.info("dry run: form not read yet after the choice: %s", exc)
@@ -2095,7 +2126,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                         fields, blockers, result.title, moved = _next_page(page, fields, step)
                     else:  # APPLY-06 retest: the choice itself loads the form, no button
                         step("chose the residence option, waiting for the form")
-                        found, blockers, title = _wait_for_form(page, fields)
+                        accepted: list[str] = []
+                        found, blockers, title = _wait_for_form(page, fields, accepted)
                         # 21 Dec retest: an empty page is not the form (the choice was refused)
                         moved = bool(found) and _labels(found) != _labels(fields)
                         fields = found if moved else fields
@@ -2105,6 +2137,10 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 if not pressable:  # APPLY-06 third retest: the Run Log shows what happened
                     result.first_step = [f"{_short(a.field.label).rstrip(': ')}: {a.value}"
                                          for a in filled(step_answers)]
+                    if accepted:
+                        result.first_step.append(
+                            f"accepted the data-processing notice (\"{accepted[0]}\", required "
+                            "to open the form)")
                     result.first_step.append("requests while choosing: " + (
                         "; ".join(choice.seen[:6]) if choice.seen else "none"))
                 if choice.used and not result.sent_choice:

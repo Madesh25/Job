@@ -404,6 +404,16 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     # APPLY-15 (your decision, 21 Dec 19:55 IST): the third exception, OPEN_JS, on justjoin.it
     # only: "Decline all" on the cookie banner and the job page's own "Apply" button (outside
     # any form or dialog), which opens JustJoin IT's form dialog. Nothing else.
+    # APPLY-06 (your rule APPLY-16, 21 Dec): the fourth, ACCEPT_JS, presses the one Accept or
+    # I agree button of a notice page with no field to type in (Egnyte), on a residence step.
+    start = rest.index('ACCEPT_JS = r"""')
+    end = rest.index('"""', start + len('ACCEPT_JS = r"""')) + 3
+    accept, rest = rest[start:end], rest[:start] + rest[end:]
+    assert re.findall(r"\.click\(", accept) == [".click("]
+    assert "if (typed.length) { return ''; }" in accept
+    assert "if (hits.length !== 1) { return ''; }" in accept
+    assert "/^(i accept|accept|i agree|agree|accept and continue)$/i" in accept
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", accept)
     start = rest.index('OPEN_JS = r"""')
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]
