@@ -413,6 +413,27 @@ def refusing_site(url: str) -> str:
                  if host == part or host.endswith("." + part)), "")
 
 
+# AUTO-MON-06 (16 Dec, /runnow apply): Apple, Amazon and EY ended as "no form fields" and
+# "send the form's own link", with nobody to send one. Their form shows only after you sign in
+# with your own account (EY's Apply goes to its SuccessFactors candidate login); the bot never
+# signs in. Host and, for Oracle, the path of its candidate site.
+ACCOUNT_SITES = (("jobs.apple.com", "", "Apple"), ("amazon.jobs", "", "Amazon"),
+                 ("careers.ey.com", "", "EY (SuccessFactors)"),
+                 ("successfactors.com", "", "SuccessFactors"),
+                 ("successfactors.eu", "", "SuccessFactors"), ("taleo.net", "", "Taleo"),
+                 ("icims.com", "", "iCIMS"),
+                 ("oraclecloud.com", "/candidateexperience", "Oracle Cloud HCM"))
+NO_FORM_STOPS = ("no form fields found", "this page has no application form")
+
+
+def account_site(url: str) -> str:
+    """The name of a job site whose form needs your own account, or ""."""
+    parts = urlsplit(url)
+    host, path = (parts.hostname or "").lower(), parts.path.lower()
+    return next((name for part, where, name in ACCOUNT_SITES
+                 if (host == part or host.endswith("." + part)) and where in path), "")
+
+
 def owned_gap(ref: Any, gap: str) -> bool:
     """True when Skills Inventory or Term Map backs the gap, also without its trailing
     general words ("Azure Cloud" is your Azure)."""
@@ -1922,6 +1943,17 @@ class Desk:
         if submit and row is not None and result.stopped.startswith(CLOSED_STOP):
             return self._queue_expired(row.page_id, job or url, url,
                                        result.stopped.removeprefix(CLOSED_STOP).strip(" :."))
+        if submit and row is not None and result.stopped.startswith(NO_FORM_STOPS):
+            # AUTO-MON-06: in the queue nobody can send the form's own link
+            if result.screenshot is not None and self.s.app_env != "local":
+                result.screenshot.unlink(missing_ok=True)  # P1: Cloud Run's disk is memory
+            try:
+                form_review.tally(self.state, result.opened or url, result.stopped, [])
+            except Exception as exc:
+                log.info("auto-apply: site tally not counted: %s", exc)
+            return self._queue_by_hand(
+                job or url, url, "", "the bot found no application form on the job page (it "
+                "may be behind an Apply button or a sign-in)", opened=True)
         replies = []
         if result.submitted:  # pressed but not confirmed, or not ready: yours to check
             replies.append(Reply(form_submit.report(result, job or url)))
@@ -1966,14 +1998,29 @@ class Desk:
             closed = None
         if closed:
             return self._queue_expired(page_id, job, url, closed)
+        site = account_site(url)
+        if site:  # on your PC too: the bot never signs in
+            return self._queue_by_hand(job, url, site, f"{site} needs your own account")
         site = refusing_site(url)
         if site and self.s.app_env != "local":
-            from jobengine.track import run_log
-
-            run_log.job(f"{job}: Apply by hand, {site} refuses the bot from Cloud Run")
-            return [Reply(f"📝 Apply by hand: {job}\n{url}\nWhy not by the bot: {site} refuses "
-                          "the bot from Cloud Run (no browser opened).")]
+            return self._queue_by_hand(job, url, site, f"{site} refuses the bot from Cloud Run")
         return None
+
+    def _queue_by_hand(self, job: str, url: str, site: str, why: str,
+                       opened: bool = False) -> list[Reply]:
+        """A queued job the bot cannot fill: yours to apply, counted as blocked for its site
+        (AUTO-MON-06)."""
+        from jobengine.apply import form_review
+        from jobengine.track import run_log
+
+        if not opened:
+            run_log.job(f"{job}: Apply by hand, {why}")
+            try:
+                form_review.tally(self.state, url, why, [], site=site)
+            except Exception as exc:  # a count never stops the queue
+                log.info("auto-apply: site tally not counted: %s", exc)
+        return [Reply(f"📝 Apply by hand: {job}\n{url}\nWhy not by the bot: {why}"
+                      + ("." if opened else " (no browser opened)."))]
 
     def _queue_expired(self, page_id: str, job: str, url: str, why: str) -> list[Reply]:
         """A queued job whose posting is closed: Expired, as "Skip as expired" sets it."""
