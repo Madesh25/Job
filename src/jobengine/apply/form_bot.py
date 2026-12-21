@@ -192,6 +192,8 @@ class Answer:
     option: int | None = None  # select and radio: the chosen option's index
     source: str = ""  # "profile", "saved" or "" (no answer)
     note: str = ""  # why it was left empty
+    rule: str = ""  # FORM-RULES: the Notion Form rules row that matched (named in the report)
+    rule_text: str = ""  # its instruction, given to the AI with the question
 
 
 @dataclass
@@ -210,6 +212,7 @@ class Result:
     refilled: int = 0
     sent_choice: str = ""  # APPLY-06: the one residence choice the page sent ("Poland")
     first_step: list[str] = field(default_factory=list)  # APPLY-06: what that step did
+    rules_note: str = ""  # FORM-RULES: "Form rules not read ..." when Notion failed
 
 
 @dataclass
@@ -798,9 +801,98 @@ def _school_pick(options: Sequence[str], value: str) -> int | None:
 
 
 def plan(fields: Sequence[Field], values: Mapping[str, str],
-         saved: Sequence[Mapping[str, str]], resume: str | None = None) -> list[Answer]:
+         saved: Sequence[Mapping[str, str]], resume: str | None = None,
+         rules: Any = None, site: str = "") -> list[Answer]:
     """An answer for every field, or the reason it stays empty. Nothing is guessed.
-    `resume` is the file name of the job's approved resume (attached to a resume field)."""
+    `resume` is the file name of the job's approved resume (attached to a resume field).
+    `rules` (FORM-RULES): the Notion Form rules; a row that is not "In code today" decides its
+    questions after the hard rules; every matching row is named in the report."""
+    answers = _plan(fields, values, saved, resume, rules, site)
+    if rules:
+        _name_rules(answers, rules, site, str(values.get("job_country") or ""))
+    return answers
+
+
+def _name_rules(answers: Sequence[Answer], rules: Any, site: str, country: str) -> None:
+    """FORM-RULES: each answer gets the name and instruction of the row that matches it."""
+    from jobengine.apply import form_rules
+
+    for a in answers:
+        if a.rule:
+            continue
+        found = form_rules.match(rules, a.field.label, a.field.kind, a.field.options, site,
+                                 country)
+        if found is not None:
+            a.rule, a.rule_text = found.name, found.instruction
+
+
+def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
+                 saved: Sequence[Mapping[str, str]]) -> Answer | None:
+    """FORM-RULES: the answer a row that takes over gives, or None (the code answers). A row
+    that cannot give a value (its Config key empty, no option matches) leaves the question to
+    the code, so a row never makes an answer worse; only Leave, Never touch, AI and Answer No
+    are followed as they are, and a dialling-code list never falls to the AI (APPLY-18)."""
+    from jobengine.apply import form_rules as fr
+
+    tag = {"rule": rule.name, "rule_text": rule.instruction}
+    why = f"(Form rule: {rule.name})"
+    if rule.action == fr.NEVER:
+        return Answer(f, note=f"left alone {why}", **tag)
+    if rule.action == fr.LEAVE:
+        if "/answers" in rule.value_from.lower() and saved_for(f.label, saved) is not None:
+            return None  # "Leave for you" until you save an /answer: then the code uses it
+        return Answer(f, note=f"left for you {why}", **tag)
+    if rule.action == fr.AI:
+        return Answer(f, note="no answer yet", **tag)  # the AI gets it, with the instruction
+    if rule.action == fr.NO:
+        if f.kind == "checkbox":
+            return Answer(f, value="no (left unticked)", source="rule", **tag)
+        if f.kind in ("select", "radio"):
+            index = choice(f.options, "No")
+            return (Answer(f, value=f.options[index], option=index, source="rule", **tag)
+                    if index is not None else None)
+        return Answer(f, value="No", source="rule", **tag)
+    if rule.action not in (fr.ANSWER, fr.CHOOSE):
+        return None  # Tick and Press button stay with the code (the repo rule test)
+    if f.kind in ("select", "radio", "combobox") and "phone" in rule.value_from.lower():
+        index = fr.dial_option(f.options, str(values.get("phone") or ""))
+        if index is not None:  # APPLY-18: your own phone's dialling code
+            return Answer(f, value=f.options[index], option=index, source="rule", **tag)
+        if f.options:
+            return Answer(f, note=f"no option carries your phone's dialling code {why}", **tag)
+    if "salary" in rule.value_from.lower() and not fr.QUOTED.search(rule.value_from):
+        # FEAT-04's own rules: per month or year as the box asks, its currency, a number box
+        value, note = salary_for(f.label, f.kind, values)
+        if value is None:
+            return Answer(f, note=f"{note or NO_SALARY_SET} {why}", **tag)
+        if f.kind not in ("select", "radio"):
+            return Answer(f, value=value, source="rule", **tag)
+    elif f.kind == "date":  # a date box takes only a date: apply.earliest_start when it is one
+        start = str(values.get("earliest_start") or "").strip()
+        return (Answer(f, value=start, source="rule", **tag)
+                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start) else None)
+    else:
+        value = fr.value_for(rule, f.label, values, None, saved_for(f.label, saved))
+    if value is None:
+        return None  # not set: the code's own answer (or its reason) stays
+    if f.kind == "number":
+        digits = value if re.fullmatch(r"\d+(?:\.\d+)?", value) else figure(value)
+        return Answer(f, value=digits, source="rule", **tag) if digits else None
+    if f.kind in ("select", "radio"):
+        index = choice(f.options, value)
+        for other in alternatives(f.label, value) if index is None else []:
+            index = choice(f.options, other)
+            if index is not None:
+                break
+        if index is None:
+            return None  # no option matches the row's value: the code tries its own way
+        return Answer(f, value=f.options[index], option=index, source="rule", **tag)
+    return Answer(f, value=value, source="rule", **tag)
+
+
+def _plan(fields: Sequence[Field], values: Mapping[str, str],
+          saved: Sequence[Mapping[str, str]], resume: str | None, rules: Any,
+          site: str) -> list[Answer]:
     out = []
     attached = False
     # 16 Nov, real Ashby forms: "Autofill from resume" is an upload that reads a CV to fill
@@ -861,6 +953,16 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
         if f.kind == "combobox" and f.options:
             out.append(Answer(f, value=f.options[0], source="form"))
             continue
+        if rules:  # FORM-RULES: a row that takes over decides, after the hard rules above
+            from jobengine.apply import form_rules
+
+            ruled = form_rules.match(rules, f.label, f.kind, f.options, site,
+                                     str(values.get("job_country") or ""))
+            if ruled is not None and ruled.takes_over:
+                given = _rule_answer(f, ruled, values, saved)
+                if given is not None:
+                    out.append(given)
+                    continue
         value, source = saved_for(f.label, saved), "saved"
         if value is None and f.kind in ("select", "radio", "combobox") \
                 and NOTICE_FIELD.search(norm(f.label)):
@@ -949,6 +1051,13 @@ def filled(answers: Sequence[Answer]) -> list[Answer]:
     return [a for a in answers if a.value is not None and not a.note]
 
 
+def _why(a: Answer) -> str:
+    """Where a filled answer came from, with the Form rules row that matched (FORM-RULES)."""
+    if a.source == "rule":
+        return f"Form rule: {a.rule}"
+    return SOURCES.get(a.source, a.source) + (f"; Form rule: {a.rule}" if a.rule else "")
+
+
 def report(result: Result, job: str = "", short: bool = False) -> str:
     """The Telegram text: what was filled and from where, what is left for you. `short`
     (S10, 23 Nov): without the list of filled fields (the screenshot shows them, the full
@@ -958,6 +1067,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     head = f"🧪 Dry run{f' ({job})' if job else ''}: {sent}.\n{result.url}"
     if result.opened:
         head += f"\nOpened its Apply link: {result.opened}"
+    if result.rules_note:  # FORM-RULES: the Notion rules could not be read
+        head += f"\n{result.rules_note}"
     if result.first_step:  # APPLY-06: the choice before the form, and what the page asked
         head += "\nFirst step: " + " | ".join(result.first_step)
     if result.stopped:
@@ -973,8 +1084,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
                      f"{result.refilled} field(s) filled once more.")
     if done and not short:
         lines.append("")
-        lines += [f"✅ {_short(a.field.label)}: {_short(a.value or '', 120)} "
-                  f"({SOURCES.get(a.source, a.source)})" for a in done]
+        lines += [f"✅ {_short(a.field.label)}: {_short(a.value or '', 120)} ({_why(a)})"
+                  for a in done]
     if left:
         lines.append("")
         lines += [f"{'❗' if a.field.required else '❓'} {_short(a.field.label)}: {a.note}"
@@ -1689,6 +1800,14 @@ def _wait_for_form(page: Any, before: Sequence[Field],
     return found
 
 
+def _site_of(url: str) -> str:
+    """The form's site name as the Form rules table names them ("Greenhouse", "JustJoin IT")."""
+    from jobengine.apply import form_review
+
+    kind = form_review.site_key(url)
+    return kind if " " in kind or "." not in kind else ""
+
+
 def _host_in(url: str, hosts: Sequence[str]) -> bool:
     host = (urlsplit(url).hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in hosts)
@@ -1957,7 +2076,7 @@ def _next_page(page: Any, fields: Sequence[Field], step: Callable[[str], None]
 def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
                  saved: Sequence[Mapping[str, str]], resume_path: Path | None,
                  ai: Callable[[list[Answer]], int] | None, step: Callable[[str], None],
-                 result: Result) -> list[Answer]:
+                 result: Result, rules: Any = None) -> list[Answer]:
     """APPLY-06: the next pages of a form on several pages, each filled as the first one,
     until a page shows a Submit button (or no Next button): the dry run stops there."""
     out: list[Answer] = []
@@ -1973,7 +2092,8 @@ def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
         if not moved or not found:
             break
         answers = plan(found, values, saved,
-                       None if attached else (resume_path.name if resume_path else None))
+                       None if attached else (resume_path.name if resume_path else None),
+                       rules, _site_of(page.url))
         if ai is not None:
             ai(answers)
         _fill(page, answers, None if attached else resume_path)
@@ -1995,12 +2115,13 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
             resume: tuple[str, bytes] | None = None,
             finish: Callable[[Any, Result, Sending], None] | None = None,
             now: Callable[[], datetime] = datetime.now,
-            stop: Callable[[], None] | None = None) -> Result:
+            stop: Callable[[], None] | None = None, rules: Any = None) -> Result:
     """Open the form, fill it, take a screenshot. `ai` answers the questions left open
     (apply/form_ai.py, step 2). `prepare` gets the browser context before the page opens and
     `check` the filled page (tests serve and read their own form). `stop` is called between
     the steps and raises to stop the run (/end, LOG-01); each step is logged with its time."""
     result = Result(url=url)
+    result.rules_note = str(getattr(rules, "error", "") or "")  # FORM-RULES: not read
     try:
         safety.assert_page_fetch_allowed(url, s)
     except safety.SafetyError as exc:
@@ -2021,7 +2142,7 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
     try:
         done = _run(s, url, values, saved, result, folder=folder, prepare=prepare, check=check,
                     ai=ai, resume_path=resume_path, name=name, now=now,
-                    sync_playwright=sync_playwright, finish=finish, stop=stop)
+                    sync_playwright=sync_playwright, finish=finish, stop=stop, rules=rules)
         if not done.stopped:  # a form filled (dry run or auto-apply): the daily scorecard
             from jobengine.track import day_ledger
 
@@ -2039,7 +2160,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
          resume_path: Path | None, name: str, now: Callable[[], datetime],
          sync_playwright: Any,
          finish: Callable[[Any, Result, Sending], None] | None = None,
-         stop: Callable[[], None] | None = None) -> Result:
+         stop: Callable[[], None] | None = None, rules: Any = None) -> Result:
     sending = Sending()
     choice = ChoicePass(personal=personal_words(values))
     began = time.monotonic()
@@ -2174,7 +2295,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 # A first-step choice the form still shows is not chosen again (choosing it
                 # again could load the form again and clear it).
                 result.answers = [a for a in plan(fields, values, saved,
-                                                  resume_path.name if resume_path else None)
+                                                  resume_path.name if resume_path else None,
+                                                  rules, _site_of(page.url))
                                   if (a.field.kind, a.field.label) not in done_before]
                 step(f"{len(fields)} field(s) read")
                 if ai is not None:
@@ -2191,7 +2313,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 step("form filled")
                 one_page = len(result.answers)
                 result.answers = first + result.answers + _later_pages(
-                    page, fields, values, saved, resume_path, ai, step, result)
+                    page, fields, values, saved, resume_path, ai, step, result, rules)
                 if len(result.answers) != one_page and finish is not None:
                     # APPLY-06: auto-submit finds the boxes and the Submit button by the
                     # fields' marks, and those of an earlier page are gone: never submitted.

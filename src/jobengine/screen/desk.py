@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jobengine import alerts, heartbeat, http, textblocks
-from jobengine.apply import answers, autofill, cover, interview
+from jobengine.apply import answers, autofill, cover, form_rules, interview
 from jobengine.apply import facts as apply_facts
 from jobengine.apply.form_review import ACCOUNT_SITES, account_site  # noqa: F401
 from jobengine.bot_state import BotState, FakeBotState
@@ -682,6 +682,8 @@ class Desk:
         # Auto-apply (H8): the Notion "Answer bank" and "Auto-apply issues" tables
         # (notion_repo.NotionTable); None where not writable (DRY RUN).
         self.answer_bank: Any = None
+        # FORM-RULES (21 Dec): reads the Form rules table rows; None when this bot has none.
+        self.form_rules_rows: Callable[[], list[dict[str, Any]]] | None = None
         self.autoapply_issues: Any = None
         self.audit_table: Any = None  # Weekly Audit (27 Oct); None: the audit is Telegram only
         self.run_log_table: Any = None  # Run Log (18 Nov): one row per scheduled run
@@ -1922,7 +1924,8 @@ class Desk:
         try:
             result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
                                       ai=self._form_ai(values, body, profile, saved),
-                                      resume=resume, finish=finish, stop=stop)
+                                      resume=resume, finish=finish, stop=stop,
+                                      rules=form_rules.load(self.form_rules_rows))
         finally:
             self.state.set(DRYRUN_RUNNING_KEY, {})
         if cv_missing:
@@ -4800,9 +4803,18 @@ class Desk:
         saved = strategy_runner.add_note(self.strategy, replied_to, text)
         return [Reply(saved)] if saved else None
 
-    def rules_command(self) -> list[Reply]:
+    def rules_command(self, args: str = "") -> list[Reply]:
         from jobengine.strategy.rules_view import rules_text
 
+        word, _, rest = (args or "").strip().partition(" ")
+        if word.lower() == "form":  # FORM-RULES: your Form rules table, as the bot reads it
+            return [Reply(form_rules.listing(form_rules.load(self.form_rules_rows))[:MAX_TEXT])]
+        if word.lower() == "test":
+            if not rest.strip():
+                return [Reply("Use /rules test <words of a form question>, e.g. "
+                              "/rules test notice period")]
+            return [Reply(form_rules.test_text(form_rules.load(self.form_rules_rows),
+                                               rest.strip())[:MAX_TEXT])]
         if self.strategy is None:
             return [Reply("/rules is not available in this bot.")]
         d = self.strategy
@@ -5958,6 +5970,11 @@ def real_desk(s: Settings) -> Desk | None:
     from jobengine.notion_repo import autoapply_tables
 
     desk.answer_bank, desk.autoapply_issues = autoapply_tables(s, client)
+    form_rules_id = s.notion_read.get("form_rules")
+    if form_rules_id:  # FORM-RULES: read for each dry run, so a row you change counts at once
+        from jobengine.notion_repo import page_values
+
+        desk.form_rules_rows = lambda: [page_values(p) for p in client.query(form_rules_id)]
     from jobengine.notion_repo import audit_table
     from jobengine.track import issue_log
 
