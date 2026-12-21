@@ -41,6 +41,7 @@ from jobengine.screen.gates import (
     MAX_YEARS,
     pre_gate,
     pre_gate_no_jd,
+    real_expiry,
     run_gates,
     unbacked_tools,
 )
@@ -341,8 +342,11 @@ def plan_props(
     props["Sponsorship"] = SPONSORSHIP_LABELS.get(ext.sponsorship_value, "Not mentioned")
     if ext.work_mode.value in ("Remote", "Hybrid", "Office"):
         props["Work mode"] = ext.work_mode.value
-    if ext.expires_date:
-        props["Expires"] = ext.expires_date
+    expires = real_expiry(row, ext.expires_date)  # SCREEN-14: never before it was posted
+    if expires:
+        props["Expires"] = expires
+    elif row.expires and not real_expiry(row, row.expires):
+        props["Expires"] = ""  # an older screen's "expiry" before the posted date: cleared
     if not row.salary and ext.salary_text.value:
         props["Salary"] = str(ext.salary_text.value)
     if row.years_required is None and ext.years is not None:

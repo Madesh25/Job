@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from jobengine import http
 from jobengine.apply import link
+from jobengine.screen.gates import real_expiry
 from jobengine.screen.models import JobRow
 
 SWITCH_KEY = "schedule.expired_check"
@@ -131,7 +132,7 @@ def check(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
     result = Result()
     for row in rows:
         result.total += 1
-        ends = _day(row.expires)
+        ends = real_expiry(row, _day(row.expires))  # SCREEN-14: not before it was posted
         if ends is not None and ends < today:
             result.closed.append((row, f"its Expires date {ends.isoformat()} has passed"))
             continue
@@ -210,7 +211,7 @@ def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
     to_open: list[JobRow] = []
     for row in rows:
         result.total += 1
-        ends = _day(row.expires)
+        ends = real_expiry(row, _day(row.expires))  # SCREEN-14: not before it was posted
         why = (f"its Expires date {ends.isoformat()} has passed"
                if ends is not None and ends < today else linkedin_closed(row, today, days))
         if why:

@@ -76,6 +76,9 @@ Rules:
   several requirements are stated ("5 years in IT, 2 years in a similar role"), the largest
   one (5); for a range ("3-5 years") its lower number (3). Ignore nice-to-have years.
 - Salary, sponsorship and dates only when the description states them explicitly.
+- expires is only a date the description calls a closing date, deadline, "apply by",
+  "valid until", "expires" or "wazne do". A "Published", "Posted", "Opublikowano" or "Added"
+  date is the day the job was posted, never expires.
 - sponsorship: "stated_yes" only when visa sponsorship or relocation with a work permit is
   offered (relocation support alone, such as moving costs or a relocation package, is
   "not_mentioned"); "stated_no" when the description says there is no sponsorship, or that
@@ -142,6 +145,31 @@ VISA_WORDS = re.compile(r"visa|sponsor|work(?:ing)? permit|residence permit|perm
 # stated". A relocation sponsorship or package is moving help, not a visa.
 RELOCATION_ONLY = re.compile(r"relocation\s+(?:sponsor\w*|support\w*|packages?|assistance|"
                              r"bonus|budget|help)", re.I)
+
+
+# SCREEN-14 (21 Dec, PSI Polska on JustJoin IT): "Published: 18.12.2026" was taken as the
+# closing date and a live job was skipped as Expired. A posting date is never an expiry.
+POSTED_WORDS = re.compile(r"\b(?:published|posted|opublikowan\w*|added|dodan\w*|"
+                          r"date of publication|publication date)\b", re.I)
+CLOSING_WORDS = re.compile(r"\b(?:clos\w*|deadline|apply by|apply before|valid until|"
+                           r"expir\w*|until|wa[zż]n\w* do|end date|last day)\b", re.I)
+
+
+def _expiry(item: Quoted, dropped: list[str]) -> Quoted:
+    quote = str(item.quote or "")
+    if item.value and POSTED_WORDS.search(quote) and not CLOSING_WORDS.search(quote):
+        dropped.append("expires")
+        return Quoted(value=None)
+    return item
+
+
+# SCREEN-14: a pasted JustJoin IT text kept its line breaks as "<br />", and two requirement
+# lines were glued into one ("... preferably GCP<br />- experience with ...").
+_BREAKS = re.compile(r"<br\s*/?>", re.I)
+
+
+def plain_breaks(jd: str) -> str:
+    return _BREAKS.sub("\n", jd or "")
 
 
 def _sponsorship(item: Quoted, dropped: list[str]) -> Quoted:
@@ -213,6 +241,7 @@ def check_quotes(raw: dict[str, Any], jd: str) -> tuple[Extraction, list[str]]:
     """Validate the raw LLM JSON and drop every value whose quote is not in the text.
     Returns the checked extraction and the names of the dropped fields."""
     dropped: list[str] = []
+    jd = plain_breaks(jd)
     years = _quoted(raw.get("years_required_min"), jd, None, dropped, "years_required_min")
     if years.value is not None:
         try:
@@ -238,7 +267,7 @@ def check_quotes(raw: dict[str, Any], jd: str) -> tuple[Extraction, list[str]]:
                                          "sponsorship"), dropped),
         work_mode=_quoted(raw.get("work_mode"), jd, "unknown", dropped, "work_mode"),
         salary_text=_quoted(raw.get("salary_text"), jd, None, dropped, "salary_text"),
-        expires=_quoted(raw.get("expires"), jd, None, dropped, "expires"),
+        expires=_expiry(_quoted(raw.get("expires"), jd, None, dropped, "expires"), dropped),
         agency_posting=_quoted(raw.get("agency_posting"), jd, None, dropped, "agency_posting"),
         specific_details=details,
     )
@@ -294,4 +323,4 @@ def request_text(title: str, company: str, country: str, jd: str) -> str:
     """The user prompt for one job (also sent in batches). The LLM reads the description
     without legal boilerplate (fewer input tokens); quotes are still checked against the full
     text, which contains every trimmed line."""
-    return user_prompt(title, company, country, trim_jd(jd))
+    return user_prompt(title, company, country, trim_jd(plain_breaks(jd)))
