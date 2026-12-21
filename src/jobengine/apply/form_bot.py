@@ -329,13 +329,15 @@ def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | 
         number = number or figure(values.get("expected_salary") or "")
         if number:
             return number, ""
-        return None, ("no answer yet (a number-only salary box, and no salary figure for this "
-                      "job's country: your Config apply.salary row for it is empty)")
+        return None, NO_SALARY_FIGURE
     if period and values.get(f"expected_salary_{period}"):
         return values[f"expected_salary_{period}"], ""
     return values.get("expected_salary"), ""
 
 
+NO_SALARY_FIGURE = ("no answer yet (a number-only salary box, and no salary figure for this "
+                    "job's country: your Config apply.salary row for it is empty)")
+SALARY_WORDS = re.compile(r"\b(salary|compensation|remuneration|pay)\b")
 _FIGURE = re.compile(r"(\d{1,3}(?:[ ,.]\d{3})+|\d+)(?:\s*(k)\b)?", re.I)
 
 
@@ -357,13 +359,16 @@ VISA_STATUS = re.compile(r"\b(visa|immigration|residency|residence|work permit|r
 OTHER_OPTION = re.compile(r"^(other|none of the above|none of these|not listed)$")
 
 
-def visa_status(label: str, options: Sequence[str],
-                values: Mapping[str, str]) -> tuple[int | None, str]:
+def visa_status(label: str, options: Sequence[str], values: Mapping[str, str],
+                answer: str | None = None) -> tuple[int | None, str]:
     """Your choice on a visa status list when you need sponsorship: the one option that says a
     permit or sponsorship is needed, else the one "Other" ("none of the listed statuses is
     yours"), else none (a status you do not hold is never chosen)."""
+    # APPLY-12 retest (21 Dec): your saved answer "Indian citizen, I need a work permit and
+    # visa sponsorship" says it too.
     needs = (norm(values.get("sponsorship_needed")).startswith("yes")
-             or norm(values.get("authorized_without_sponsorship")).startswith("no"))
+             or norm(values.get("authorized_without_sponsorship")).startswith("no")
+             or bool(answer and NEEDS_PERMIT.search(norm(answer))))
     if not needs or not VISA_STATUS.search(norm(label)):
         return None, ""
     texts = [norm(o) for o in options]
@@ -731,6 +736,15 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
             continue
         if source == "profile" and value == values.get("english"):
             value = without_note(value)  # the note is for you, not the form
+        if f.kind == "number" and not re.fullmatch(r"\d+(?:\.\d+)?", value.strip()):
+            # APPLY-12 retest (21 Dec, Zinkworks): a saved salary answer with words and a
+            # figure was typed into a digits-only box ("the form did not take the answer").
+            digits = figure(value)
+            if digits:
+                value = digits
+            elif SALARY_WORDS.search(norm(f.label)):
+                out.append(Answer(f, note=NO_SALARY_FIGURE))
+                continue
         if f.kind == "number" and not re.search(r"\d", value):
             # 16 Nov, real Teamtailor form: a salary box that takes only a number got the
             # words of your salary answer, and "the form did not take the answer".
@@ -753,6 +767,12 @@ def plan(fields: Sequence[Field], values: Mapping[str, str],
                 index = choice(options, other)
                 if index is not None:
                     break
+            if index is None:  # APPLY-12 retest: your answer is not one of the statuses
+                index, status = visa_status(f.label, options, values, value)
+                if index is not None:
+                    out.append(Answer(f, value=options[index], option=index,
+                                      source=status if status == "status" else source))
+                    continue
             if index is None and source == "notice":  # APPLY-05: only "Consent" is offered
                 out.append(Answer(f, note=CONSENT_NOTE))
                 continue
@@ -1027,8 +1047,12 @@ READ_JS = r"""
     el.setAttribute('data-je-field', ref);
     const combo = el.getAttribute('role') === 'combobox' ||
       el.getAttribute('aria-autocomplete') === 'list';
+    // APPLY-12 retest (21 Dec, Zinkworks on Teamtailor): a salary box that takes digits only
+    // (inputmode numeric, or a pattern such as [0-9]*) is a number box.
+    const digits = el.tagName === 'INPUT' && (el.getAttribute('inputmode') === 'numeric' ||
+      /^(\[0-9\]|\d)[*+]?$/.test(el.getAttribute('pattern') || ''));
     const kind = el.tagName === 'SELECT' ? 'select' : el.tagName === 'TEXTAREA' ? 'textarea' :
-      combo ? 'combobox' : (type || 'text');
+      combo ? 'combobox' : digits && (!type || type === 'text') ? 'number' : (type || 'text');
     let options = kind === 'select' ? [...el.options].map(o => text(o)) : [];
     if (combo) {  // the answer it shows already (chosen by you, or set from the phone number)
       for (let p = el.parentElement, d = 0; p && d < 6; p = p.parentElement, d++) {
