@@ -1891,6 +1891,16 @@ class Desk:
             early = self._queue_skip(row.page_id, job or url, url)
             if early is not None:
                 return early
+        site = account_site(url)
+        if site and not submit:  # AUTO-MON-06 retest (21 Dec, /dryrun Apple): no browser
+            try:
+                form_review.tally(self.state, url, "needs your own account", [], site=site)
+            except Exception as exc:  # a count never stops the reply
+                log.info("dry run: site tally not counted: %s", exc)
+            return [Reply(f"🧪 Dry run{f' ({job})' if job else ''}: nothing was sent.\n{url}\n"
+                          f"Stopped: {site} needs your own account (its form shows only after "
+                          "you sign in, and the bot never signs in): apply on this one "
+                          "yourself.")]
         if started:  # /dryrun by hand: say at once that it runs (LOG-01)
             self.say(Reply(f"🧪 Dry run started{f': {job}' if job else ''}. The bot opens the "
                            "form in a browser and fills it; it never submits. About 1 to 3 "

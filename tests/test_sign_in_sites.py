@@ -64,3 +64,15 @@ def test_a_dryrun_by_hand_still_says_to_send_the_link(monkeypatch):
     d, page_id = make(url="https://careers.example.com/job/123")
     replies = d.dry_run_job(page_id)
     assert "send its own link" in replies[-1].text
+
+
+@pytest.mark.parametrize("url,site", [(APPLE, "Apple"), (EY, "EY (SuccessFactors)")])
+def test_a_dryrun_by_hand_of_a_sign_in_site_opens_no_browser(monkeypatch, url, site):
+    """AUTO-MON-06 retest (21 Dec 13:28 IST): /dryrun of an Apple job opened the browser and
+    said "send the form's own link"."""
+    monkeypatch.setattr(form_bot, "dry_run", no_browser)
+    d, page_id = make(url=url)
+    [reply] = d.dry_run_job(page_id, started=True)
+    assert f"Stopped: {site} needs your own account" in reply.text
+    assert "send" not in reply.text.split("\n", 2)[2]
+    assert form_review.tally_line(d.state).endswith(f"{site} 0/0/1.")
