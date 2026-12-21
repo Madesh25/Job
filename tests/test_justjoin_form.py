@@ -1,0 +1,72 @@
+"""APPLY-15 (21 Dec 19:48 IST, PSI Polska on JustJoin IT): the queue said "Apply by hand: no
+application form", but the job page's "Apply" button opens JustJoin IT's own form dialog.
+Your decision (19:55 IST): fill it; send it only through the auto-submit gate, then ticking the
+Rocket ID box (never the marketing box)."""
+
+from test_form_bot import VALUES, browser
+from test_telegram_bot import settings
+
+from jobengine.apply import form_bot, form_submit
+from jobengine.apply.form_bot import Answer, Field
+
+URL = "https://justjoin.it/job-offer/psi-polska-sp-z-o-o--site-reliability-engineer-poznan-devops"
+
+PAGE = """<!doctype html><html><head><title>Site Reliability Engineer</title></head><body>
+<script>window.sent = false; window.marketing = false;</script>
+<div id="cookies"><button onclick="this.parentNode.remove(); window.declined = true">Decline
+all</button><button onclick="window.accepted = true">Accept all</button></div>
+<h1>Site Reliability Engineer</h1><p>GCP, Terraform, Kubernetes.</p>
+<button id="open" onclick="document.getElementById('dlg').style.display = 'block'">Apply</button>
+<div id="dlg" role="dialog" style="display:none">
+<label for="nm">First and last name*</label><input id="nm" name="name" required>
+<label for="em">Email*</label><input id="em" name="email" type="email" required>
+<label for="doc">Add document</label><input id="doc" type="file" accept=".pdf">
+<label for="msg">Attach a message for the employer</label><textarea id="msg"></textarea>
+<label><input type="checkbox" id="rid"> I'm creating a Rocket ID profile and I accept the
+Terms of Service and Privacy Policy</label>
+<label><input type="checkbox" id="mk" onchange="window.marketing = this.checked"> I agree to
+receive marketing communications</label>
+<button type="button" onclick="window.sent = true">Apply</button>
+</div></body></html>"""
+
+
+def serve(context):
+    context.route(URL, lambda route: route.fulfill(status=200, body=PAGE,
+                                                   content_type="text/html"))
+
+
+@browser
+def test_the_justjoin_form_is_opened_and_filled_never_sent(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 200)
+    seen = {}
+
+    def check(page):
+        seen.update(page.evaluate("""() => ({nm: nm.value, sent: window.sent,
+          marketing: window.marketing, rid: rid.checked, declined: !!window.declined,
+          accepted: !!window.accepted})"""))
+
+    values = {**VALUES, "full_name": "Madeshwaran Example", "cover_letter": "Dear team, ..."}
+    result = form_bot.dry_run(settings(), URL, values, [], folder=tmp_path, prepare=serve,
+                              check=check, resume=("Madeshwaran_DevOps.pdf", b"%PDF-1.4 x"))
+    assert not result.stopped, result.stopped
+    got = {a.field.label: a for a in result.answers}
+    assert got["First and last name*"].value == "Madeshwaran Example"
+    assert got["Add document"].source == "resume"
+    assert got["Attach a message for the employer"].value == "Dear team, ..."
+    assert seen == {"nm": "Madeshwaran Example", "sent": False, "marketing": False,
+                    "rid": False, "declined": True, "accepted": False}
+    assert form_bot.JUSTJOIN_NOTE in form_bot.report(result)
+
+
+def test_the_rocket_id_box_is_ticked_only_at_send_never_marketing():
+    rocket = Answer(Field("r", "checkbox", "I'm creating a Rocket ID profile and I accept the "
+                          "Terms of Service and Privacy Policy"), note="a consent box")
+    marketing = Answer(Field("m", "checkbox", "I agree to receive marketing communications"))
+    assert form_submit.privacy_box(rocket, allowed=False)
+    assert not form_submit.privacy_box(marketing, allowed=True)
+
+
+def test_first_and_last_name_is_one_box():
+    field = Field("n", "text", "First and last name*")
+    got = form_bot.plan([field], {"full_name": "A B", "first_name": "A", "last_name": "B"}, [])
+    assert got[0].value == "A B"
