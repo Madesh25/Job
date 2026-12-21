@@ -176,6 +176,7 @@ class Result:
     submitted: str = ""
     # APPLY-01: fields that did not take an answer, read again and filled once more.
     refilled: int = 0
+    sent_choice: str = ""  # APPLY-06: the one residence choice the page sent ("Poland")
 
 
 @dataclass
@@ -184,6 +185,45 @@ class Sending:
     Submit on a form that passed every check."""
 
     on: bool = False
+
+
+# APPLY-06 (your decision, 21 Dec: "apply only the targeted countries"): Jobvite's first step,
+# "Location of Residence and Language", loads the form only when the page SENDS the choice
+# (a POST to the same /apply address, nothing else in it). For that one choice a dry run lets
+# the page send it: one POST, to the page's own address, with none of your details and no file.
+# The application itself is never sent.
+TARGET_COUNTRIES = ("Ireland", "Poland", "Netherlands")
+RESIDENCE_STEP = "_residence_step"  # a values key: the step before the form (plan)
+
+
+@dataclass
+class ChoicePass:
+    """Closed but for one moment: right before the residence choice of a first step."""
+
+    url: str = ""
+    open: bool = False
+    used: str = ""  # the request it let through
+    personal: tuple[str, ...] = ()  # your details, never in that request
+
+    def allows(self, method: str, url: str, body: str) -> bool:
+        if not self.open or self.used or method.upper() != "POST" or not self.url:
+            return False
+        here, there = urlsplit(self.url), urlsplit(url)
+        if (here.scheme, here.netloc, here.path) != (there.scheme, there.netloc, there.path):
+            return False
+        text = (body or "").lower()
+        if "filename=" in text:
+            return False
+        return not any(p and p.lower() in text for p in self.personal)
+
+
+def personal_words(values: Mapping[str, str]) -> tuple[str, ...]:
+    """Your details that the one residence choice must not carry."""
+    keys = ("first_name", "last_name", "full_name", "email", "phone", "linkedin", "github")
+    out = [str(values.get(k) or "").strip() for k in keys]
+    phone = re.sub(r"\D", "", str(values.get("phone") or ""))
+    out += [phone[-7:]] if len(phone) >= 7 else []
+    return tuple(w for w in out if len(w) >= 3)
 
 
 JOB_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{5,}", re.I)
@@ -419,6 +459,14 @@ def step_answer(f: Field, values: Mapping[str, str]) -> str | None:
     if choices and any(norm(o) == "english" for o in f.options) and (
             RESIDENCE.search(label) or "language" in label):
         return "English"  # one box under the heading "Residence and Language": the language
+    if choices and RESIDENCE.search(label) and values.get(RESIDENCE_STEP):
+        # APPLY-06 (your decision, 21 Dec): only the option that names the job's country, one
+        # of your target countries; none: no answer (apply yourself).
+        job = str(values.get("job_country") or "").strip()
+        if norm(job) not in {norm(c) for c in TARGET_COUNTRIES}:
+            return None
+        hits = [o for o in f.options if re.search(rf"\b{re.escape(norm(job))}\b", norm(o))]
+        return hits[0] if len(hits) == 1 else None
     if RESIDENCE.search(label) and values.get("city"):
         country = str(values["city"]).split(",")[-1].strip()
         # APPLY-06 retest (16 Dec, Egnyte): the choices are groups, "US / UK / India" and
@@ -808,7 +856,9 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     """The Telegram text: what was filled and from where, what is left for you. `short`
     (S10, 23 Nov): without the list of filled fields (the screenshot shows them, the full
     report is in the Run Log page)."""
-    head = f"🧪 Dry run{f' ({job})' if job else ''}: nothing was sent.\n{result.url}"
+    sent = (f"the application was not sent (only the residence choice \"{result.sent_choice}\", "
+            "so the form could load)" if result.sent_choice else "nothing was sent")
+    head = f"🧪 Dry run{f' ({job})' if job else ''}: {sent}.\n{result.url}"
     if result.opened:
         head += f"\nOpened its Apply link: {result.opened}"
     if result.stopped:
@@ -1315,10 +1365,11 @@ READ_ONLY_POSTS = frozenset({
 })
 
 
-def _guard(s: Settings, blocked: list[str],
-           sending: Sending | None = None) -> Callable[[Any], None]:
+def _guard(s: Settings, blocked: list[str], sending: Sending | None = None,
+           choice: ChoicePass | None = None) -> Callable[[Any], None]:
     """Every request of the page: a plain GET to a public https host, else blocked. While
-    `sending` is open (auto-submit only) the page may also send to public https hosts."""
+    `sending` is open (auto-submit only) the page may also send to public https hosts. While
+    `choice` is open, the one residence choice of a first step (APPLY-06) may be sent."""
 
     def handle(route: Any) -> None:
         request = route.request
@@ -1330,7 +1381,10 @@ def _guard(s: Settings, blocked: list[str],
                 and not (sending and sending.on)):
             route.abort()  # P1: images, media and fonts are not needed to fill a form
             return
-        if (request.method.upper() not in SAFE_METHODS and url not in READ_ONLY_POSTS
+        if (choice is not None and request.method.upper() not in SAFE_METHODS
+                and choice.allows(request.method, url, _body(request))):
+            choice.used = f"{request.method} {url}"
+        elif (request.method.upper() not in SAFE_METHODS and url not in READ_ONLY_POSTS
                 and not (sending and sending.on)):
             blocked.append(f"{request.method} {url}")
             route.abort()
@@ -1344,6 +1398,13 @@ def _guard(s: Settings, blocked: list[str],
         route.continue_()
 
     return handle
+
+
+def _body(request: Any) -> str:
+    try:
+        return str(request.post_data or "")
+    except Exception:  # a body that is not text (a file): never let through
+        return "filename="
 
 
 # What only an application form asks (Phase 19, 3 Nov): a page without these is a job
@@ -1650,10 +1711,11 @@ def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer]
     return sum(1 for a in again if not a.note)
 
 
-NOT_LOADED = ("choosing your country of residence did not load the form (it may need to send "
-              "the choice, which a dry run never does): apply on this one yourself.")
-NO_RESIDENCE = ("the form's first step asks for your country of residence, and none of its "
-                "choices fits yours: apply on this one yourself.")
+NOT_LOADED = ("choosing the country of residence did not load the form: apply on this one "
+              "yourself.")
+NO_RESIDENCE = ("the form's first step asks for a country of residence, and none of its choices "
+                "names this job's country (Ireland, Poland or the Netherlands only): apply on "
+                "this one yourself.")
 NOT_MOVED = ("the form's Next button did not open the next page (it may need to send what "
              "was typed, which a dry run never does): apply on this one yourself.")
 
@@ -1760,6 +1822,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
          finish: Callable[[Any, Result, Sending], None] | None = None,
          stop: Callable[[], None] | None = None) -> Result:
     sending = Sending()
+    choice = ChoicePass(personal=personal_words(values))
     began = time.monotonic()
 
     def step(what: str) -> None:
@@ -1773,7 +1836,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
         browser = _launch(p)
         try:
             context = browser.new_context(viewport={"width": 1280, "height": 900})
-            context.route("**/*", _guard(s, result.blocked, sending))
+            context.route("**/*", _guard(s, result.blocked, sending, choice))
             if prepare is not None:
                 prepare(context)
             page = context.new_page()
@@ -1817,20 +1880,31 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 pressable = bool(_next_button(page, fields))
                 if not pressable and not residence_step(fields):
                     break
-                step_answers = plan(fields, values, saved, None)
+                step_values = values if pressable else {**values, RESIDENCE_STEP: "1"}
+                step_answers = plan(fields, step_values, saved, None)
                 if not pressable and not filled(step_answers):
                     result.stopped = NO_RESIDENCE
                     first += step_answers
                     break
-                _fill(page, step_answers, None)
-                first += step_answers
-                if pressable:
-                    fields, blockers, result.title, moved = _next_page(page, fields, step)
-                else:  # APPLY-06 retest: the choice itself loads the form, no button
-                    step("chose the residence option, waiting for the form")
-                    page.wait_for_timeout(SETTLE_MS)
-                    found, blockers, result.title = _read_settled(page)
-                    moved, fields = _labels(found) != _labels(fields), found
+                if not pressable:  # APPLY-06: the page may send this one choice, nothing else
+                    choice.url, choice.open = page.url, True
+                try:
+                    _fill(page, step_answers, None)
+                    first += step_answers
+                    if pressable:
+                        fields, blockers, result.title, moved = _next_page(page, fields, step)
+                    else:  # APPLY-06 retest: the choice itself loads the form, no button
+                        step("chose the residence option, waiting for the form")
+                        page.wait_for_timeout(SETTLE_MS)
+                        found, blockers, result.title = _read_settled(page)
+                        # 21 Dec retest: an empty page is not the form (the choice was refused)
+                        moved = bool(found) and _labels(found) != _labels(fields)
+                        fields = found if moved else fields
+                finally:
+                    choice.open = False
+                if choice.used and not result.sent_choice:
+                    result.sent_choice = next((a.value or "" for a in filled(step_answers)
+                                               if RESIDENCE.search(norm(a.field.label))), "")
                 if not moved:
                     result.stopped = NOT_MOVED if pressable else NOT_LOADED
                     break

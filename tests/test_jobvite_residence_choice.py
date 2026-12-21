@@ -4,6 +4,7 @@ no Next button, only one dropdown, "Location of Residence and Language:", with t
 page. The bot now chooses the choice that names your country, waits for the form and fills it
 up to "Send Application", which it never presses."""
 
+import pytest
 from test_form_bot import VALUES, _serve, browser, settings
 
 from jobengine.apply import form_bot
@@ -36,12 +37,12 @@ Language:</label>
 <button type="submit">Send Application</button></form></body></html>"""
 
 
-def run(tmp_path, monkeypatch, html, check=None):
+def run(tmp_path, monkeypatch, html, check=None, country="Poland"):
     monkeypatch.setattr(form_bot, "SETTLE_MS", 200)
     monkeypatch.setattr(form_bot, "READ_MORE", 0)
     return form_bot.dry_run(settings(), "https://jobs.example.com/apply",
-                            {**VALUES, "city": "Chennai, India"}, [], folder=tmp_path,
-                            prepare=_serve(html), check=check)
+                            {**VALUES, "city": "Chennai, India", "job_country": country}, [],
+                            folder=tmp_path, prepare=_serve(html), check=check)
 
 
 @browser
@@ -55,7 +56,8 @@ def test_the_residence_choice_loads_the_form_and_it_is_filled(tmp_path, monkeypa
     result = run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Poland"]), check)
     assert not result.stopped, result.stopped
     got = {a.field.label: a.value for a in result.answers}
-    assert got["Location of Residence and Language:"] == "US / UK / India"
+    # APPLY-06 (your decision, 21 Dec): the job's own target country (Egnyte Poznan: Poland)
+    assert got["Location of Residence and Language:"] == "Poland"
     assert got["First Name*"] == "Madeshwaran"
     assert [a.field.label for a in result.answers].count(
         "Location of Residence and Language:") == 1
@@ -63,15 +65,19 @@ def test_the_residence_choice_loads_the_form_and_it_is_filled(tmp_path, monkeypa
 
 
 @browser
-def test_no_choice_for_your_country_stops_with_a_plain_reason(tmp_path, monkeypatch):
-    result = run(tmp_path, monkeypatch, jobvite(["Poland", "Germany"]))
+def test_no_choice_for_the_jobs_country_stops_with_a_plain_reason(tmp_path, monkeypatch):
+    result = run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Poland"]),
+                 country="Ireland")
     assert result.stopped == form_bot.NO_RESIDENCE
+    assert run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Germany"]),
+               country="Germany").stopped == form_bot.NO_RESIDENCE  # not a target country
 
 
 @browser
-def test_a_choice_that_must_send_stops_with_a_plain_reason(tmp_path, monkeypatch):
+def test_a_choice_sent_to_another_address_stays_blocked(tmp_path, monkeypatch):
+    # Only the page's own address (/apply) may get the one choice: /apply/consent is refused.
     result = run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Poland"], load="post"))
-    assert result.stopped == form_bot.NOT_LOADED
+    assert result.stopped == form_bot.NOT_LOADED and not result.sent_choice
     assert any(b.startswith("POST https://jobs.example.com/apply/consent")
                for b in result.blocked)
 
@@ -85,3 +91,78 @@ def test_the_choice_that_names_your_country():
     assert form_bot.step_answer(both, v) == "India"
     assert form_bot.residence_step([field])
     assert not form_bot.residence_step([Field("1", "text", "First Name")])
+
+
+# APPLY-06 (your decision, 21 Dec): the one residence choice may be sent, nothing else.
+class FakeRequest:
+    def __init__(self, method, url, body=""):
+        self.method, self.url, self.post_data, self.resource_type = method, url, body, "fetch"
+
+
+class FakeRoute:
+    def __init__(self, request):
+        self.request, self.done = request, ""
+
+    def continue_(self):
+        self.done = "sent"
+
+    def abort(self):
+        self.done = "blocked"
+
+
+def guarded(choice, *requests):
+    blocked = []
+    handle = form_bot._guard(settings(), blocked, form_bot.Sending(), choice)
+    out = []
+    for r in requests:
+        route = FakeRoute(r)
+        handle(route)
+        out.append(route.done)
+    return out, blocked
+
+
+APPLY = "https://jobs.jobvite.com/egnyte/job/okF0Afwj/apply"
+
+
+def test_only_one_choice_to_the_pages_own_address_is_sent():
+    choice = form_bot.ChoicePass(url=APPLY, open=True,
+                                 personal=form_bot.personal_words(VALUES))
+    done, blocked = guarded(choice, FakeRequest("POST", APPLY + "?nl=0", "country=Poland"),
+                            FakeRequest("POST", APPLY, "country=Poland"))
+    assert done == ["sent", "blocked"] and choice.used.startswith("POST ")
+    assert blocked == [f"POST {APPLY}"]
+
+
+@pytest.mark.parametrize("url,body", [
+    ("https://jobs.jobvite.com/egnyte/job/okF0Afwj/apply/submit", "country=Poland"),
+    (APPLY, "email=me@example.com&country=Poland"),
+    (APPLY, "first=Madeshwaran"),
+    (APPLY, 'Content-Disposition: form-data; name="resume"; filename="cv.pdf"'),
+    ("https://evil.example.com/apply", "country=Poland")])
+def test_anything_else_stays_blocked(url, body):
+    choice = form_bot.ChoicePass(url=APPLY, open=True,
+                                 personal=form_bot.personal_words(VALUES))
+    assert guarded(choice, FakeRequest("POST", url, body))[0] == ["blocked"]
+    assert not choice.used
+
+
+def test_a_closed_pass_lets_nothing_through():
+    assert guarded(form_bot.ChoicePass(url=APPLY),
+                   FakeRequest("POST", APPLY, "country=Poland"))[0] == ["blocked"]
+
+
+def test_the_report_says_what_was_sent():
+    result = form_bot.Result(url=APPLY, sent_choice="Poland")
+    head = form_bot.report(result, "Egnyte").splitlines()[0]
+    assert head == ('🧪 Dry run (Egnyte): the application was not sent (only the residence '
+                    'choice "Poland", so the form could load).')
+
+
+def test_on_the_residence_step_only_the_jobs_target_country():
+    field = Field("0", "select", "Location of Residence and Language:",
+                  ("Select", "US / UK / India", "Poland"))
+    step = {"city": "Chennai, India", form_bot.RESIDENCE_STEP: "1"}
+    assert form_bot.step_answer(field, {**step, "job_country": "Poland"}) == "Poland"
+    assert form_bot.step_answer(field, {**step, "job_country": "Ireland"}) is None
+    assert form_bot.step_answer(field, {**step, "job_country": "India"}) is None
+    assert form_bot.step_answer(field, step) is None

@@ -138,8 +138,8 @@ def test_a_button_that_also_submits_is_never_pressed(tmp_path, monkeypatch):
         seen["pressed"] = page.evaluate("() => !!window.pressed")
 
     result = run(tmp_path, monkeypatch, SAVE_AND_SUBMIT, check)
-    # The residence choice is made (a choice, not a press); nothing loads, so it stops there.
-    assert result.stopped == form_bot.NOT_LOADED
+    # APPLY-06 (21 Dec): India is not the job's target country: no choice, nothing pressed.
+    assert result.stopped == form_bot.NO_RESIDENCE
     assert seen == {} or seen == {"pressed": False}
 
 
