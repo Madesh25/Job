@@ -421,8 +421,13 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     # APPLY-15 retest (21 Dec): and inside the opened dialog, "Attach a message for the
     # employer", which only shows the message box.
     assert re.findall(r"\.click\(", opener) == [".click(", ".click(", ".click("]
-    assert "if (decline) { decline.click(); }" in opener and "apply.click();" in opener
+    assert "if (decline) { decline.click(); done.push('cookies declined'); }" in opener
+    assert "apply.click();" in opener and "if (pressed) {" in opener  # the page's Apply once
     assert "message.click();" in opener and "b.type !== 'submit'" in opener
+    # APPLY-15 third retest (21 Dec 22:32 IST): the message switch is a label around a hidden
+    # input; it is pressed only while it is off, and only with exactly these words.
+    assert "/^attach a message( for the employer)?$/i" in opener
+    assert "if (!message || on) {" in opener
     assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in opener
     assert "!b.form && !b.closest('form, [role=dialog], dialog')" in opener
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent|checkbox",

@@ -1516,32 +1516,51 @@ async ({ref, value, permit, alts}) => {
 # apply/form_submit.py presses a Submit, after every check of the auto-submit gate.
 JUSTJOIN = ("justjoin.it",)
 OPEN_JS = r"""
-() => {
+(pressed) => {
   if (!/(^|\.)justjoin\.it$/.test(location.hostname)) { return 'not justjoin'; }
-  const words = n => (n.innerText || n.value || '').replace(/\s+/g, ' ').trim();
+  const words = n => (n.innerText || n.value || n.textContent || '').replace(/\s+/g, ' ').trim();
   const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
-  const dialog = [...document.querySelectorAll('[role=dialog], dialog')]
-    .find(d => shown(d) && d.querySelector('input, textarea'));
+  /* APPLY-15 third retest (21 Dec 22:32 IST): the cookie window stayed open. Its buttons can
+     sit in an open shadow root, so every open shadow root is searched too. */
+  const deep = (sel) => {
+    const out = [], roots = [document];
+    while (roots.length) {
+      const root = roots.pop();
+      out.push(...root.querySelectorAll(sel));
+      root.querySelectorAll('*').forEach(n => { if (n.shadowRoot) { roots.push(n.shadowRoot); } });
+    }
+    return out;
+  };
+  const done = [];
+  const decline = deep('button, [role=button]').filter(shown).find(b =>
+    /^(decline all|reject all|deny all|odrzu[cć] wszystkie)$/i.test(words(b)));
+  if (decline) { decline.click(); done.push('cookies declined'); }
+  /* The application dialog has a box to type in or a file box; a cookie window (role dialog,
+     with its category switches) is not it. */
+  const dialog = deep('[role=dialog], dialog').find(d => shown(d) && d.querySelector(
+    'input[type=email], input[type=file], input[type=text], input:not([type]), textarea'));
   if (dialog) {
-    /* APPLY-15 retest (21 Dec 21:03 IST): "Attach a message for the employer" only shows the
-       message box; it is shown once, so the cover letter can be pasted. */
-    if ([...dialog.querySelectorAll('textarea')].some(shown)) { return 'open'; }
-    const message = [...dialog.querySelectorAll('button, a, [role=button]')].filter(shown)
-      .find(b => /^attach a message( for the employer)?$/i.test(words(b)) && !b.form &&
-        b.type !== 'submit');
-    if (!message) { return 'open'; }
+    /* APPLY-15: "Attach a message for the employer" only shows the message box. On
+       JustJoin IT it is a switch: a label around a hidden input (or a role switch); a button
+       in older pages. It is pressed only while it is off. */
+    if ([...dialog.querySelectorAll('textarea')].some(shown)) {
+      return done.concat('open').join(', ');
+    }
+    const message = [...dialog.querySelectorAll('label, button, [role=button], [role=switch]')]
+      .filter(shown).find(b => /^attach a message( for the employer)?$/i.test(words(b)) &&
+        !b.form && b.type !== 'submit');
+    const on = message && (message.getAttribute('aria-checked') === 'true' ||
+      (message.control && message.control.checked));
+    if (!message || on) { return done.concat('open').join(', '); }
     message.click();
-    return 'message box shown';
+    return done.concat('message box shown').join(', ');
   }
-  const buttons = [...document.querySelectorAll('button')].filter(shown);
-  const decline = buttons.find(b =>
-    /^(decline all|reject all|odrzu[cć] wszystkie)$/i.test(words(b)));
-  if (decline) { decline.click(); }
-  const apply = buttons.find(b => /^(apply|aplikuj)$/i.test(words(b)) &&
+  if (pressed) { return done.concat('waiting for the form').join(', '); }  /* Apply once */
+  const apply = deep('button').filter(shown).find(b => /^(apply|aplikuj)$/i.test(words(b)) &&
     !b.form && !b.closest('form, [role=dialog], dialog'));
-  if (!apply) { return 'no apply button'; }
+  if (!apply) { return done.concat('no apply button').join(', '); }
   apply.click();
-  return 'opened';
+  return done.concat('opened').join(', ');
 }
 """
 
@@ -1798,6 +1817,22 @@ def _wait_for_form(page: Any, before: Sequence[Field],
             page.wait_for_timeout(SETTLE_MS)  # the rest of the form
             return _read_settled(page)
     return found
+
+
+def _open_justjoin(page: Any) -> str:
+    """APPLY-15: decline the cookies, open the dialog, switch on its message box; up to three
+    passes (the dialog can take a moment). One line for the report: what was done, once."""
+    done: list[str] = []
+    for _ in range(3):
+        parts = str(page.evaluate(OPEN_JS, "opened" in done)).split(", ")
+        done += [p for p in parts if p and p not in done]
+        page.wait_for_timeout(SETTLE_MS)
+        if parts[-1] in ("message box shown", "open", "no apply button", "not justjoin"):
+            break
+    for quiet in ("open", "waiting for the form"):
+        if len(done) > 1 and quiet in done:
+            done.remove(quiet)
+    return ", ".join(done) or "nothing to open"
 
 
 def _site_of(url: str) -> str:
@@ -2217,11 +2252,7 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     and _host_in(page.url, JUSTJOIN)):  # APPLY-15: open JustJoin IT's form
                 try:
                     step("opening JustJoin IT's application form")
-                    result.first_step.append(f"JustJoin IT: {page.evaluate(OPEN_JS)}")
-                    page.wait_for_timeout(SETTLE_MS)
-                    # APPLY-15 retest: once more, to show the message box inside the dialog
-                    result.first_step.append(f"JustJoin IT: {page.evaluate(OPEN_JS)}")
-                    page.wait_for_timeout(SETTLE_MS)
+                    result.first_step.append("JustJoin IT: " + _open_justjoin(page))
                     fields, blockers, result.title = _read_settled(page)
                 except Exception as exc:  # the page went away: read as it is
                     log.info("dry run: JustJoin IT form not opened: %s", exc)
