@@ -40,7 +40,8 @@ FORMS = (("greenhouse", "Greenhouse"), ("lever.co", "Lever"), ("ashbyhq", "Ashby
          ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"),
          # AUTO-MON-03 E (16 Dec): site types of the /dryrun tests, counted apart too
          ("myworkdaysite", "Workday"), ("jobvite", "Jobvite"),
-         ("smartrecruiters", "SmartRecruiters"), ("join.com", "JOIN"))
+         ("smartrecruiters", "SmartRecruiters"), ("join.com", "JOIN"),
+         ("justjoin.it", "JustJoin IT"))  # AUTO-MON-07 retest: a name, not the host
 NUMBERED = re.compile(r"^\s*(\d{1,2})\s*[=:.)-]\s*(.+)$", re.S)
 
 
@@ -91,10 +92,15 @@ def site_key(url: str) -> str:
     return host or "Other"
 
 
+# AUTO-MON-07 retest (21 Dec 21:04 IST): a count saved under a company's host before the fix,
+# for a form that is an ATS embedded on that company's site (MongoDB's is Greenhouse).
+EMBEDDED_FORMS = {"mongodb.com": "Greenhouse"}
+
+
 def _one_name(key: str) -> str:
     """A key counted before AUTO-MON-07 under its host ("jobs.apple.com"): its site's name."""
     if "." in key and " " not in key:
-        return site_key(f"https://{key}/")
+        return EMBEDDED_FORMS.get(key.lower().removeprefix("www.")) or site_key(f"https://{key}/")
     return key
 
 

@@ -69,3 +69,15 @@ def test_one_name_per_site_and_greenhouse_embedded():
     assert "Apple 0/0/3" in line and "jobs.apple.com" not in line
     assert "Greenhouse 1/0/0" in line and "mongodb.com" not in line
     assert form_review.site_key("https://jobs.apple.com/en-us/details/1") == "Apple"
+
+
+def test_old_host_counts_fold_into_their_site():
+    """AUTO-MON-07 retest (21 Dec 21:04 IST): the MongoDB count saved before the fix stayed
+    "mongodb.com"; JustJoin IT showed as its host."""
+    state = FakeBotState()
+    state.set(form_review.TALLY_KEY, {"counts": {"mongodb.com": {"complete": 1},
+                                                 "Greenhouse": {"complete": 1}}})
+    form_review.tally(state, "https://justjoin.it/job-offer/psi-sre", "", [])
+    line = form_review.tally_line(state)
+    assert "Greenhouse 2/0/0" in line and "mongodb.com" not in line
+    assert "JustJoin IT 1/0/0" in line and "justjoin.it" not in line
