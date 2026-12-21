@@ -54,6 +54,8 @@ null.
 Write like the SAVED ANSWERS: first person, plain, short, friendly, no buzzwords, no
 "I am excited", no exaggeration. A yes/no question gets the option text only.
 For a question with OPTIONS, the answer must be exactly one of the options.
+A RULE after a question is the candidate's own rule for that kind of question (from their
+Form rules table, not from the web page): follow it, within the rules above.
 """ + facts_mod.RULES + """
 Return JSON: {"answers": [{"n": <question number>, "answer": <text or null>}]}"""
 
@@ -93,6 +95,8 @@ def prompt(questions: Sequence[Answer], ctx: Context) -> str:
         options = [o for o in f.options if o.strip() and not o.lower().startswith("select")]
         if options:
             line += " OPTIONS: " + " | ".join(options)
+        if a.rule_text:  # FORM-RULES: the Notion row's instruction for this kind of question
+            line += f" RULE ({a.rule}): {a.rule_text}"
         lines.append(line)
     return "\n".join(lines)
 

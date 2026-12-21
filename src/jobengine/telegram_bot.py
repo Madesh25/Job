@@ -99,7 +99,7 @@ HELP_TEXT = (
     "/report - today's daily report now (also every evening, by email)\n"
     "\n🟡 Strategy, health and control\n"
     "/update - monthly strategy research (opens /fetch); /update new again\n"
-    "/rules - V16 rules, thresholds, adopted tips and the /fetch gate\n"
+    "/rules - V16 rules and /fetch gate; /rules form, /rules test <words>\n"
     "/audit - the weekly self-audit now (it also comes every Sunday)\n"
     "/autopilot - fetch, screen, approve the best 10, resumes, contacts, drafts\n"
     "/autopilot when - its schedule and the next run\n"
@@ -1278,7 +1278,7 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
     if command == "update":
         return _guarded("/update", lambda: desk.update_command(args))
     if command == "rules":
-        return _guarded("/rules", desk.rules_command)
+        return _guarded("/rules", lambda: desk.rules_command(args))
     if command == "audit":
         return _guarded("/audit", lambda: desk.audit_command(args))
     if command == "pause":
