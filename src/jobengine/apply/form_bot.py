@@ -717,6 +717,16 @@ def without_note(value: str) -> str:
     return re.sub(r"\s*\([^()]*\)\s*$", "", value or "").strip() or (value or "")
 
 
+# APPLY-14 (21 Dec, Mistral on Ashby): "What is your gender identity?" lists Man, Woman,
+# Non - Binary, I prefer not to answer; your answer "Male" found no option.
+GENDER_FIELD = re.compile(r"\bgender\b")
+GENDER_WORDS = {
+    "male": ["Man", "Male", "He/Him"], "man": ["Male", "Man"],
+    "female": ["Woman", "Female", "She/Her"], "woman": ["Female", "Woman"],
+    "non binary": ["Non-binary", "Non - Binary", "Nonbinary"],
+}
+
+
 def alternatives(label: str, value: str) -> list[str]:
     """Other ways to say `value` for a fixed list: a bachelor's degree as "Bachelor's
     Degree", a school not on the list as "Other", a data notice as "Acknowledge"."""
@@ -737,6 +747,8 @@ def alternatives(label: str, value: str) -> list[str]:
             out += ["Bachelor's Degree", "Bachelor's", "Bachelor"]
     elif SCHOOL_FIELD.search(text):
         out += ["Other"]
+    if GENDER_FIELD.search(text):  # APPLY-14: "Male" is "Man" on Mistral's Ashby form
+        out += GENDER_WORDS.get(want, [])
     return [a for a in out if norm(a) != want]
 
 
