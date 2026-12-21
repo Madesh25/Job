@@ -408,8 +408,11 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
-    assert re.findall(r"\.click\(", opener) == [".click(", ".click("]
+    # APPLY-15 retest (21 Dec): and inside the opened dialog, "Attach a message for the
+    # employer", which only shows the message box.
+    assert re.findall(r"\.click\(", opener) == [".click(", ".click(", ".click("]
     assert "if (decline) { decline.click(); }" in opener and "apply.click();" in opener
+    assert "message.click();" in opener and "b.type !== 'submit'" in opener
     assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in opener
     assert "!b.form && !b.closest('form, [role=dialog], dialog')" in opener
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent|checkbox",
