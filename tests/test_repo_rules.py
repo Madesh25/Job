@@ -402,14 +402,14 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     end = rest.index('"""', start + len('STEP_JS = r"""')) + 3
     step, rest = rest[start:end], rest[:start] + rest[end:]
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
-    assert re.findall(r"\.click\(", choose) == [".click("]
+    # APPLY-07 third retest (21 Dec, Workable): the dropdown box itself is clicked to open its
+    # list, only when it is an input with role combobox; then one of its options is clicked.
+    assert re.findall(r"\.click\(", choose) == [".click(", ".click("]
     assert "opts[i].click()" in choose and "role') === 'option'" in choose
-    assert not re.search(r"button|submit|Enter|\.press|keydown", choose, re.I)
-    # APPLY-07 retest (21 Dec, Workable): the one other event, a mouse-down that opens this
-    # dropdown box itself (el), so its options are in the page.
-    assert re.findall(r"dispatchEvent\(new MouseEvent\(", choose) == [
-        "dispatchEvent(new MouseEvent("]
-    assert "el.dispatchEvent(new MouseEvent('mousedown'" in choose
+    assert ("if (el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox') "
+            "{ el.click(); }") in choose
+    assert not re.search(r"button|submit|Enter|\.press|keydown|dispatchEvent\(new MouseEvent",
+                         choose, re.I)
     assert re.findall(r"\.click\(", step) == [".click("]
     assert "if (press) { next[0].click(); }" in step
     assert "!SUBMIT.test(words(b))" in step and "if (submit ||" in step

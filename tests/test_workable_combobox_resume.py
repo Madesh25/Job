@@ -1,6 +1,7 @@
 """APPLY-07 retest (21 Dec 13:24 IST, /dryrun BETBY on Workable): C1 found no option because
-the list is in the page only once the box is opened; the resume upload was read as "Choose
-file"; the salary box with no figure got an AI answer the form cleared."""
+the list is in the page only once the box is opened (by a click, 19:23 IST retest); the
+resume upload was read as "Choose file"; the salary box with no figure got an answer the form
+cleared."""
 
 from test_form_bot import VALUES, _serve, browser
 from test_telegram_bot import settings
@@ -20,7 +21,7 @@ WORKABLE = """<html><body><form>
 </form>
 <script>
 const box = document.getElementById('CA_1');
-box.addEventListener('mousedown', () => {
+box.addEventListener('click', () => {
   if (document.getElementById('CA_1_listbox')) { return; }
   const list = document.createElement('ul');
   list.id = 'CA_1_listbox'; list.setAttribute('role', 'listbox');
@@ -46,6 +47,16 @@ def test_a_list_shown_only_when_opened_gets_fluent_for_c1(tmp_path, monkeypatch)
     level = got["Select your English language proficiency"]
     assert (level.value, level.note) == ("Fluent", "")
     assert got["Resume"].source == "resume" and "Choose file" not in got
+
+
+def test_salary_words_without_a_figure_are_not_typed_in_an_amount_box():
+    """Third retest (21 Dec 19:23 IST): your words had no figure and the box cleared them."""
+    field = Field("s", "text", "* What is your expected monthly gross salary in EUR?")
+    words = {"expected_salary": "Open, any range at or above the visa minimum"}
+    got = form_bot.plan([field], words, [])[0]
+    assert got.value is None and got.note == form_bot.NO_SALARY_SET
+    open_box = Field("t", "textarea", "What are your salary expectations?")
+    assert form_bot.plan([open_box], words, [])[0].value == words["expected_salary"]
 
 
 def test_a_salary_question_with_no_figure_says_why_and_is_not_for_the_ai():

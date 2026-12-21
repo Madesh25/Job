@@ -372,7 +372,12 @@ def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | 
         return None, NO_SALARY_FIGURE
     if period and values.get(f"expected_salary_{period}"):
         return values[f"expected_salary_{period}"], ""
-    return values.get("expected_salary"), ""
+    words = values.get("expected_salary")
+    if (period or asked or AMOUNT_ASKED.search(text)) and not figure(words or ""):
+        # APPLY-07 third retest (21 Dec, BETBY on Workable): "What is your expected monthly
+        # gross salary in EUR?" got your words with no figure, and the box cleared them.
+        return None, NO_SALARY_SET
+    return words, ""
 
 
 NO_SALARY_SET = ("no answer yet (no salary figure for this job's country: your Config "
@@ -380,6 +385,7 @@ NO_SALARY_SET = ("no answer yet (no salary figure for this job's country: your C
 NO_SALARY_FIGURE = ("no answer yet (a number-only salary box, and no salary figure for this "
                     "job's country: your Config apply.salary row for it is empty)")
 SALARY_WORDS = re.compile(r"\b(salary|compensation|remuneration|pay)\b")
+AMOUNT_ASKED = re.compile(r"\b(gross|net|amount|figure|how much|in (eur|euro|pln|usd|gbp|chf))\b")
 _FIGURE = re.compile(r"(\d{1,3}(?:[ ,.]\d{3})+|\d+)(?:\s*(k)\b)?", re.I)
 
 
@@ -1234,9 +1240,12 @@ async ({ref, value, permit, alts}) => {
     '|\\b(need|require)\\w*\\s+no\\b');
   el.focus();
   /* APPLY-07 retest (21 Dec, BETBY on Workable): the list (No knowledge ... Fluent) is in the
-     page only once the box is opened, and typing "C1" did not open it. A mouse-down on this
-     dropdown box itself opens it, as your mouse would; nothing else is pressed. */
-  const open = () => el.dispatchEvent(new MouseEvent('mousedown', {bubbles: true}));
+     page only once the box is opened, and typing "C1" did not open it; a mouse-down opened
+     nothing either (third retest, 19:23 IST). A click on the box opens its 5 options: the box
+     itself (a read-only input with role combobox) is clicked, nothing else. */
+  const open = () => {
+    if (el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox') { el.click(); }
+  };
   /* The other ways to say the answer (C1: Fluent, Advanced, Proficient), from alternatives(). */
   const pick = texts => {
     for (const v of [value, ...(alts || [])]) {
