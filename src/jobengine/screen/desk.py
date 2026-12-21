@@ -2148,10 +2148,13 @@ class Desk:
             head += (f"\nRemoved {len(dropped)} queued job(s) whose resume you have not "
                      "approved (queued before 9 Dec).")
         waiting = len(queue.waiting(self.state, now))
+        # AUTO-MON-04 (16 Dec): Cloud Run has one browser (P1), so one form per 15-minute run.
+        cloud = (f"Cloud Run, 1 form every {queue.TICK_MINUTES} minutes "
+                 f"({queue.cloud_time(waiting)} for these)")
         where = ("the bot on this machine fills them, 3 at a time" if self.s.bot_mode != "webhook"
-                 else "your laptop if it is on, else Cloud Run, 3 at a time")
+                 else f"your laptop if it is on (3 at a time), else {cloud}")
         if self.s.bot_mode == "webhook" and queue.cloud_only(config):  # AUTO-MON-03 B
-            where = "Cloud Run fills them, one at a time (Config apply.worker = cloud)"
+            where = f"{cloud} (Config apply.worker = cloud)"
         return [Reply(f"{head}\n{waiting} waiting: {where}. Each result comes with Answers OK "
                       f"and Something is wrong.\n{self._submit_status()}")]
 
@@ -2245,7 +2248,9 @@ class Desk:
         if arg == "yes":
             return [Reply("OK: your laptop fills them. Keep the bot running there; if it has not "
                           "started in 15 minutes, Cloud Run does it.")]
-        return [Reply("OK: Cloud Run fills them now (3 at a time).")]
+        count = len(queue.waiting(self.state, self.tracking_now()))
+        return [Reply(f"OK: Cloud Run fills them now, 1 form every {queue.TICK_MINUTES} minutes "
+                      f"(one browser there): {queue.cloud_time(count)} for {count} job(s).")]
 
     def dryrun_tap(self, action: str, run_id: str) -> list[Reply]:
         """Answers OK / Something is wrong under a dry run (H8 step 3)."""
