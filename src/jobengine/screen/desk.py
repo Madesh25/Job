@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 from jobengine import alerts, heartbeat, http, textblocks
 from jobengine.apply import answers, autofill, cover, interview
 from jobengine.apply import facts as apply_facts
+from jobengine.apply.form_review import ACCOUNT_SITES, account_site  # noqa: F401
 from jobengine.bot_state import BotState, FakeBotState
 from jobengine.contacts import connections
 from jobengine.contacts import finder as contact_finder
@@ -413,25 +414,7 @@ def refusing_site(url: str) -> str:
                  if host == part or host.endswith("." + part)), "")
 
 
-# AUTO-MON-06 (16 Dec, /runnow apply): Apple, Amazon and EY ended as "no form fields" and
-# "send the form's own link", with nobody to send one. Their form shows only after you sign in
-# with your own account (EY's Apply goes to its SuccessFactors candidate login); the bot never
-# signs in. Host and, for Oracle, the path of its candidate site.
-ACCOUNT_SITES = (("jobs.apple.com", "", "Apple"), ("amazon.jobs", "", "Amazon"),
-                 ("careers.ey.com", "", "EY (SuccessFactors)"),
-                 ("successfactors.com", "", "SuccessFactors"),
-                 ("successfactors.eu", "", "SuccessFactors"), ("taleo.net", "", "Taleo"),
-                 ("icims.com", "", "iCIMS"),
-                 ("oraclecloud.com", "/candidateexperience", "Oracle Cloud HCM"))
 NO_FORM_STOPS = ("no form fields found", "this page has no application form")
-
-
-def account_site(url: str) -> str:
-    """The name of a job site whose form needs your own account, or ""."""
-    parts = urlsplit(url)
-    host, path = (parts.hostname or "").lower(), parts.path.lower()
-    return next((name for part, where, name in ACCOUNT_SITES
-                 if (host == part or host.endswith("." + part)) and where in path), "")
 
 
 def owned_gap(ref: Any, gap: str) -> bool:

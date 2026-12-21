@@ -44,6 +44,31 @@ FORMS = (("greenhouse", "Greenhouse"), ("lever.co", "Lever"), ("ashbyhq", "Ashby
 NUMBERED = re.compile(r"^\s*(\d{1,2})\s*[=:.)-]\s*(.+)$", re.S)
 
 
+# AUTO-MON-06 (16 Dec, /runnow apply): Apple, Amazon and EY ended as "no form fields" and
+# "send the form's own link", with nobody to send one. Their form shows only after you sign in
+# with your own account (EY's Apply goes to its SuccessFactors candidate login); the bot never
+# signs in. Host and, for Oracle, the path of its candidate site.
+ACCOUNT_SITES = (("jobs.apple.com", "", "Apple"), ("amazon.jobs", "", "Amazon"),
+                 ("careers.ey.com", "", "EY (SuccessFactors)"),
+                 ("successfactors.com", "", "SuccessFactors"),
+                 ("successfactors.eu", "", "SuccessFactors"), ("taleo.net", "", "Taleo"),
+                 ("icims.com", "", "iCIMS"),
+                 ("oraclecloud.com", "/candidateexperience", "Oracle Cloud HCM"))
+
+
+def account_site(url: str) -> str:
+    """The name of a job site whose form needs your own account, or ""."""
+    parts = urlsplit(url)
+    host, path = (parts.hostname or "").lower(), parts.path.lower()
+    return next((name for part, where, name in ACCOUNT_SITES
+                 if (host == part or host.endswith("." + part)) and where in path), "")
+
+
+# AUTO-MON-07 (21 Dec, /autoapply status): MongoDB's form is Greenhouse embedded on
+# mongodb.com/careers (gh_jid in its address), but it was counted as "mongodb.com".
+GH_JID = re.compile(r"[?&]gh_jid=\d+")
+
+
 def form_type(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower()
     return next((name for part, name in FORMS if part in host), "Other")
@@ -53,11 +78,24 @@ def site_key(url: str) -> str:
     """The site type a form counts for (auto-submit per site type, 3 Nov): the job platform
     (Workday, Greenhouse ...), or the company's own host for any other form, since each
     custom form is different."""
+    # AUTO-MON-07 (21 Dec): one name per site ("jobs.apple.com" and "Apple" were two).
+    named = account_site(url)
+    if named:
+        return named
+    if GH_JID.search(url):
+        return "Greenhouse"
     kind = form_type(url)
     if kind != "Other":
         return kind
     host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
     return host or "Other"
+
+
+def _one_name(key: str) -> str:
+    """A key counted before AUTO-MON-07 under its host ("jobs.apple.com"): its site's name."""
+    if "." in key and " " not in key:
+        return site_key(f"https://{key}/")
+    return key
 
 
 BY_SITE_KEY = "dryrun.approved_by_site"  # bot_state: {"counts": {"Workday": 4, ...}}
@@ -121,7 +159,12 @@ def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
 
 def tally_line(state: Any) -> str:
     """"Dry runs per site type (complete/partly/blocked): Greenhouse 3/1/0, Workday 0/0/2."""
-    counts = ((state.get(TALLY_KEY) if state is not None else None) or {}).get("counts") or {}
+    raw = ((state.get(TALLY_KEY) if state is not None else None) or {}).get("counts") or {}
+    counts: dict[str, dict[str, int]] = {}
+    for key, one in raw.items():  # AUTO-MON-07: old host keys fold into their site's name
+        merged = counts.setdefault(_one_name(key), {})
+        for kind, n in (one or {}).items():
+            merged[kind] = int(merged.get(kind) or 0) + int(n or 0)
     if not counts:
         return "Dry runs per site type: none counted yet."
     parts = [f"{site} " + "/".join(str(int((c or {}).get(k) or 0)) for k in OUTCOMES)

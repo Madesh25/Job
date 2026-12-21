@@ -5,6 +5,7 @@ from test_telegram_bot import Clock, settings
 
 from jobengine.apply import form_bot, form_review
 from jobengine.apply.form_bot import Answer, Field
+from jobengine.bot_state import FakeBotState
 from jobengine.screen.desk import fake_desk
 from jobengine.sweep.fakes import FAKE_TODAY
 
@@ -54,3 +55,17 @@ def test_each_dry_run_is_counted_and_shown_in_autoapply_status(monkeypatch):
     d.dry_run_job(page_id)
     [status] = d.autoapply_command("status")
     assert "Dry runs per site type (complete/partly/blocked): Greenhouse 0/1/0." in status.text
+
+
+def test_one_name_per_site_and_greenhouse_embedded():
+    """AUTO-MON-07 (21 Dec, /autoapply status): Apple was counted as 'jobs.apple.com' and as
+    'Apple'; MongoDB's Greenhouse form (gh_jid on mongodb.com/careers) as 'mongodb.com'."""
+    state = FakeBotState()
+    state.set(form_review.TALLY_KEY, {"counts": {"jobs.apple.com": {"blocked": 2}}})
+    form_review.tally(state, "https://jobs.apple.com/en-us/details/200688460", "x", [],
+                      site="Apple")
+    form_review.tally(state, "https://www.mongodb.com/careers/jobs/7?gh_jid=8349259", "", [])
+    line = form_review.tally_line(state)
+    assert "Apple 0/0/3" in line and "jobs.apple.com" not in line
+    assert "Greenhouse 1/0/0" in line and "mongodb.com" not in line
+    assert form_review.site_key("https://jobs.apple.com/en-us/details/1") == "Apple"
