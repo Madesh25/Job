@@ -128,8 +128,11 @@ def run(desk: Desk, word: str, fetch: Fetch | None,
         return desk.health_report_tick(force=True)
     if word == "autopilot":
         return autopilot.scheduled(desk, fetch, progress, force=True) or []
-    if word == "apply":
-        return [*desk.apply_today_tick(force=True), *desk.autoapply_tick()]
+    if word == "apply":  # AUTO-MON-05: each stage in the progress message
+        progress("Apply today card...")
+        card = desk.apply_today_tick(force=True)
+        progress("Apply today card sent" if card else "Apply today card: nothing to send")
+        return [*card, *desk.autoapply_tick(progress=progress)]
     if word == "check":
         return check.scheduled(desk, fetch, progress, force=True) or []
     if word == "daily":

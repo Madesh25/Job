@@ -624,8 +624,11 @@ class ProgressMessage:
         minutes = int((self.clock() - self.started_at) // 60)
         return "under a minute" if minutes < 1 else f"{minutes} min"
 
-    def finish(self, ok: bool) -> None:
-        if ok:
+    def finish(self, ok: bool, note: str = "") -> None:
+        """`note`: the whole result in this message (AUTO-MON-05: a quiet /runnow step)."""
+        if ok and note:
+            self._edit(f"\u2705 {self.name} done in {self.elapsed()}: {note}")
+        elif ok:
             self._edit(f"\u2705 {self.name} done in {self.elapsed()}. Summary below.")
         else:
             self._edit(f"\u274C {self.name} stopped after {self.elapsed()}: {self.status}")
@@ -1552,9 +1555,10 @@ def run_now(
     args: str, clock: Callable[[], float] = time.monotonic,
 ) -> None:
     """/runnow <step> (AUTO-MON-02): a scheduled step now, the way the schedule runs it, so
-    the autopilot can be tested (by you or Claude Code) whenever there is time. The long
-    steps (autopilot, check) get the progress message and stop with /end like /autopilot;
-    each run gets its Run Log row named /runnow <step>."""
+    the autopilot can be tested (by you or Claude Code) whenever there is time. Each run gets
+    its Run Log row named /runnow <step>. AUTO-MON-05 (16 Dec, your ask): every step gets
+    the progress message at once, edited with each stage, and stops with /end; a quiet step
+    ends in that message; /runnow apply sends each form's result as soon as it is done."""
     from jobengine.screen import run_now as steps
 
     word = steps.step_of(args)
@@ -1563,14 +1567,15 @@ def run_now(
             args)))
         return
     name = f"/runnow {word}"
-    long = word in ("autopilot", "check")
-    progress = (ProgressMessage(client, chat_id, s, clock=clock, name=name,
-                                first=f"{steps.STEPS[word][0]} started (run now)")
-                if long else None)
+    _bind_notify(client, s, desk)  # a form's result is sent as soon as it is done
+    progress = ProgressMessage(client, chat_id, s, clock=clock, name=name,
+                               first=f"{steps.STEPS[word][0]} started (run now)")
     with _command_run(name, desk) as run:
         try:
-            # The afternoon check takes the job lock itself (and says when another runs).
-            lock = CONTROL.job(name) if word == "autopilot" else nullcontext()
+            # The afternoon check takes the job lock itself (and says when another runs);
+            # every other step holds it, so /end stops it and a command sent meanwhile is
+            # told it waits for this one (BOT-01).
+            lock = nullcontext() if word == "check" else CONTROL.job(name)
             with lock:
                 replies = desk.run_now_command(word, autopilot_fetch(fetch),
                                                progress.update if progress else None)
@@ -1587,8 +1592,11 @@ def run_now(
             client.send_message(chat_id, telegram_text(f"{name} failed: {exc}", s))
             return
         run.note([r for r in replies if not getattr(r, "document", None)])
-    if progress is not None:
-        progress.finish(ok=True)
+    quiet = steps.QUIET[word]
+    if [getattr(r, "text", "") for r in replies[1:]] == [quiet]:  # nothing else to say
+        progress.finish(ok=True, note=quiet)
+        return
+    progress.finish(ok=True)
     send_replies(client, s, chat_id, replies)
 
 

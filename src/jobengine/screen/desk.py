@@ -2181,8 +2181,11 @@ class Desk:
             + "\n" + queue.site_line(config, form_review.approved_by_site(self.state))
             + "\n" + form_review.tally_line(self.state))
 
-    def autoapply_tick(self) -> list[Reply]:
-        """Every few minutes: fill up to 3 queued forms here, or ask where (Cloud Run)."""
+    def autoapply_tick(self, progress: Callable[[str], None] | None = None) -> list[Reply]:
+        """Every few minutes: fill up to 3 queued forms here, or ask where (Cloud Run).
+        `progress` (/runnow apply, AUTO-MON-05): each stage, and each form's result is sent
+        as soon as it is done."""
+        say = progress or (lambda text: None)
         from jobengine.apply import queue
 
         now = self.tracking_now()
@@ -2200,28 +2203,36 @@ class Desk:
         # built, is dropped, never filled without its CV.
         queue.prune(self.state, self._apply_ready()[0] if ready is None else ready)
         if not queue.waiting(self.state, now):
+            say("Queue: nothing waiting")
             return []
         if self.s.bot_mode != "webhook":  # the bot on your laptop is the laptop worker
             queue.laptop_seen(self.state, now)
-            return self._fill_queued("laptop", now)
+            return self._fill_queued("laptop", now, progress)
         decision = queue.cloud_decision(self.state, now, config)
         if decision == "ask":
             queue.asked(self.state, now)
             count = len(queue.waiting(self.state, now))
+            say(f"Queue: {count} waiting; asked \"Is your laptop on?\" (Cloud Run fills them "
+                "after 15 minutes without an answer)")
             return [Reply(f"💻 Is your laptop on? {count} job(s) wait for a dry run. Yes: your "
                           "laptop fills them (free). No, or no answer in 15 minutes: Cloud "
                           "Run fills them.", [("Yes", "lp:yes"), ("No", "lp:no")])]
         if decision == "cloud":
-            return self._fill_queued("cloud", now)
+            return self._fill_queued("cloud", now, progress)
+        say(f"Queue: {len(queue.waiting(self.state, now))} waiting for your laptop's answer")
         return []
 
-    def _fill_queued(self, by: str, now: datetime) -> list[Reply]:
+    def _fill_queued(self, by: str, now: datetime,
+                     progress: Callable[[str], None] | None = None) -> list[Reply]:
         from jobengine.apply import queue
 
         parallel = queue.parallel_for(self.s)  # P1: one browser at a time on Cloud Run
+        waiting = len(queue.waiting(self.state, now))
         jobs = queue.take(self.state, by, now, parallel)
         if not jobs:
             return []
+        if progress is not None:
+            return self._fill_one_by_one(jobs, by, now, waiting, progress)
         gate = self._submit_open(self.deps.config(), now)
         from jobengine.track import run_log
 
@@ -2240,6 +2251,41 @@ class Desk:
             else:
                 replies.extend(got)
         return replies
+
+    def _fill_one_by_one(self, jobs: list[str], by: str, now: datetime, waiting: int,
+                         progress: Callable[[str], None]) -> list[Reply]:
+        """AUTO-MON-05 (/runnow apply): the queued forms one after another, each stage in the
+        progress message and each result sent as soon as it is done (it is in the Run Log
+        too). Returns what could not be sent at once."""
+        from jobengine.apply import form_review, queue
+        from jobengine.track import run_log
+
+        gate = self._submit_open(self.deps.config(), now)
+        where = "your laptop" if by == "laptop" else "Cloud Run"
+        left: list[Reply] = []
+        for n, job in enumerate(jobs, 1):
+            values = (self.repo.get_values(job) if self.repo is not None else None) or {}
+            label = f"{values.get('Company') or ''}, {values.get('Role') or ''}".strip(", ")
+            site = form_review.form_type(str(values.get("URL") or ""))
+            progress(f"Filling {n} of {waiting} on {where}: {label or job}"
+                     f"{f' ({site})' if site != 'Other' else ''}...")
+            try:
+                got = self.dry_run_job(job, submit=True)
+            except Exception as exc:  # one form never stops the others
+                run_log.job(f"{label or job}: the dry run failed ({exc})")
+                got = [Reply(f"Dry run of {job} failed: {exc}")]
+            queue.finish(self.state, job, gate_open=gate)
+            progress(f"{n} of {waiting} done: {label or job} (result sent)")
+            if self.notify is None:
+                left.extend(got)
+                continue
+            run_log.note(got)
+            for reply in got:
+                self.say(reply)
+        rest = max(waiting - len(jobs), 0)
+        more = (f" {rest} more wait: Cloud Run fills 1 every 15 minutes."
+                if rest and by == "cloud" else f" {rest} more wait." if rest else "")
+        return [*left, Reply(f"Filled {len(jobs)} queued form(s) (results above).{more}")]
 
     def laptop_tap(self, arg: str) -> list[Reply]:
         from jobengine.apply import queue
