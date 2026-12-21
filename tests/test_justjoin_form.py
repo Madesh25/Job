@@ -58,7 +58,7 @@ def test_the_justjoin_form_is_opened_and_filled_never_sent(tmp_path, monkeypatch
     assert got["Add document"].source == "resume"
     # APPLY-15 retest (21 Dec 21:03 IST): the box shows only after "Attach a message ..."
     assert got["Message for the employer"].value == "Dear team, ..."
-    assert "JustJoin IT: message box shown" in result.first_step
+    assert result.first_step == ["JustJoin IT: cookies declined, opened, message box shown"]
     assert seen == {"nm": "Madeshwaran Example", "msg": "Dear team, ...", "sent": False,
                     "marketing": False,
                     "rid": False, "declined": True, "accepted": False}
@@ -77,3 +77,64 @@ def test_first_and_last_name_is_one_box():
     field = Field("n", "text", "First and last name*")
     got = form_bot.plan([field], {"full_name": "A B", "first_name": "A", "last_name": "B"}, [])
     assert got[0].value == "A B"
+
+
+# APPLY-15 third retest (21 Dec 22:32 IST, PSI): the real page's "Attach a message for the
+# employer" is a switch (a label around a hidden input), the cookie window sits in a shadow
+# root as a dialog with its own switches, and it shows only after a moment.
+SWITCH_PAGE = """<!doctype html><html><head><title>Site Reliability Engineer</title></head><body>
+<script>window.sent = false; window.marketing = false;
+setTimeout(() => {
+  const host = document.createElement('div'); host.id = 'cmp';
+  document.body.appendChild(host);
+  const root = host.attachShadow({mode: 'open'});
+  root.innerHTML = '<div role="dialog">This website uses cookies' +
+    '<label><input type="checkbox" checked> Statistics</label>' +
+    '<button id="no">Decline all</button><button id="yes">Accept all</button></div>';
+  root.getElementById('no').onclick = () => { host.remove(); window.declined = true; };
+  root.getElementById('yes').onclick = () => { window.accepted = true; };
+}, 50);</script>
+<h1>Site Reliability Engineer</h1>
+<button id="open" onclick="setTimeout(() => {
+  document.getElementById('dlg').style.display = 'block'}, 300); window.opens =
+  (window.opens || 0) + 1">Apply</button>
+<div id="dlg" role="dialog" style="display:none">
+<label for="nm">First and last name*</label><input id="nm" name="name" required>
+<label for="em">Email*</label><input id="em" name="email" type="email" required>
+<label for="doc">Add document</label><input id="doc" type="file" accept=".pdf">
+<label><span><input type="checkbox" id="sw" style="opacity:0;position:absolute"
+onchange="document.getElementById('msgbox').style.display = this.checked ? 'block' : 'none'">
+</span><span>Attach a message for the employer</span></label>
+<div id="msgbox" style="display:none"><label for="msg">Message for the employer</label>
+<textarea id="msg"></textarea></div>
+<label><input type="checkbox" id="mk" onchange="window.marketing = this.checked"> I agree to
+receive marketing communications</label>
+<button type="button" onclick="window.sent = true">Apply</button>
+</div></body></html>"""
+
+
+@browser
+def test_the_message_switch_and_a_late_cookie_window(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 400)
+    seen = {}
+
+    def serve_switch(context):
+        context.route(URL, lambda route: route.fulfill(status=200, body=SWITCH_PAGE,
+                                                       content_type="text/html"))
+
+    def check(page):
+        seen.update(page.evaluate("""() => ({msg: msg.value, sw: sw.checked,
+          sent: window.sent, marketing: window.marketing, declined: !!window.declined,
+          accepted: !!window.accepted, opens: window.opens || 0,
+          cookies: !!document.getElementById('cmp')})"""))
+
+    values = {**VALUES, "full_name": "Madeshwaran Example", "cover_letter": "Dear team, ..."}
+    result = form_bot.dry_run(settings(), URL, values, [], folder=tmp_path,
+                              prepare=serve_switch, check=check,
+                              resume=("Madeshwaran_DevOps.pdf", b"%PDF-1.4 x"))
+    assert not result.stopped, result.stopped
+    got = {a.field.label: a for a in result.answers}
+    assert got["Message for the employer"].value == "Dear team, ..."
+    assert result.first_step == ["JustJoin IT: cookies declined, opened, message box shown"]
+    assert seen == {"msg": "Dear team, ...", "sw": True, "sent": False, "marketing": False,
+                    "declined": True, "accepted": False, "opens": 1, "cookies": False}
