@@ -5725,8 +5725,23 @@ class Desk:
             return []
         row = job_row(page_id, values)
         reason = f" ({values.get('Skip reason')})" if values.get("Skip reason") else ""
+        if row.screen_verdict == "Skip":  # SCREEN-12: "Skip (Other)" did not say why
+            gate = gate_note(self.repo.read_body(page_id))
+            reason = f": {gate} (rule, no AI)" if gate else reason
         role = plain_role(row.role, row.company)
         return [Reply(f"{row.company}, {role}: {row.screen_verdict}{reason}")]
+
+
+_GATE_NOTE = re.compile(r"^Note: gate \d+: (.+) \(no AI used\)$")
+
+
+def gate_note(body: Iterable[str]) -> str:
+    """The reason of the latest free skip on a job's page ("German required"), or ""."""
+    for line in reversed(list(body or [])):
+        found = _GATE_NOTE.match(str(line).strip())
+        if found:
+            return found.group(1)
+    return ""
 
 
 def pending_in_scope(row: JobRow, scope: str, today: date | None) -> bool:
