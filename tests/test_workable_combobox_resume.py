@@ -64,3 +64,32 @@ def test_a_salary_question_with_no_figure_says_why_and_is_not_for_the_ai():
     [got] = form_bot.plan([field], {"first_name": "M"}, [])
     assert got.value is None and got.note == form_bot.NO_SALARY_SET
     assert form_ai.open_questions([got]) == []
+
+
+# APPLY-19 (21 Dec 22:31 IST, Egnyte on Jobvite): two upload boxes named only "File"; the
+# headings before them name them, so the resume box gets the approved PDF.
+JOBVITE = """<html><body><form>
+<div class="jv-section"><h3>Contact</h3>
+<label for="fn">First name</label><input id="fn" name="firstname" type="text"></div>
+<div class="jv-section"><h3>Resume <span>*</span></h3>
+<div class="jv-file"><div class="jv-file-buttons"><span>Dropbox</span></div>
+<label for="f1">File</label><input id="f1" type="file"></div></div>
+<div class="jv-section"><h3>Cover Letter</h3>
+<div class="jv-file"><label for="f2">File</label><input id="f2" type="file"></div></div>
+</form></body></html>"""
+
+
+@browser
+def test_uploads_named_only_file_take_the_heading_before_them(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 100)
+    seen = {}
+    result = form_bot.dry_run(settings(), "https://jobs.example.com/apply", VALUES, [],
+                              folder=tmp_path, prepare=_serve(JOBVITE),
+                              check=lambda page: seen.update(page.evaluate(
+                                  "() => ({f1: f1.files.length, f2: f2.files.length})")),
+                              resume=("Madeshwaran_DevOps.pdf", b"%PDF-1.4 x"))
+    got = {a.field.label: a for a in result.answers}
+    assert "File" not in got, list(got)
+    assert got["Resume *"].source == "resume"
+    assert got["Cover Letter"].note == form_bot.COVER_NOTE
+    assert seen == {"f1": 1, "f2": 0}
