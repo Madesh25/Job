@@ -405,6 +405,11 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     assert re.findall(r"\.click\(", choose) == [".click("]
     assert "opts[i].click()" in choose and "role') === 'option'" in choose
     assert not re.search(r"button|submit|Enter|\.press|keydown", choose, re.I)
+    # APPLY-07 retest (21 Dec, Workable): the one other event, a mouse-down that opens this
+    # dropdown box itself (el), so its options are in the page.
+    assert re.findall(r"dispatchEvent\(new MouseEvent\(", choose) == [
+        "dispatchEvent(new MouseEvent("]
+    assert "el.dispatchEvent(new MouseEvent('mousedown'" in choose
     assert re.findall(r"\.click\(", step) == [".click("]
     assert "if (press) { next[0].click(); }" in step
     assert "!SUBMIT.test(words(b))" in step and "if (submit ||" in step
