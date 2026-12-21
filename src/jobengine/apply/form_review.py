@@ -102,16 +102,19 @@ def outcome(stopped: str, answers: Sequence[Answer]) -> str:
     return "partly" if open_ else "complete"
 
 
-def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer]) -> str:
-    """Count one dry run for its site type; returns its outcome."""
+def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
+          site: str = "") -> str:
+    """Count one dry run for its site type (or the `site` name given, AUTO-MON-06: "Apple");
+    returns its outcome."""
     kind = outcome(stopped, answers)
     if state is None:
         return kind
+    key = site or site_key(url)
     with _lock:
         counts = dict(((state.get(TALLY_KEY) or {}).get("counts")) or {})
-        site = dict(counts.get(site_key(url)) or {})
-        site[kind] = int(site.get(kind) or 0) + 1
-        counts[site_key(url)] = site
+        one = dict(counts.get(key) or {})
+        one[kind] = int(one.get(kind) or 0) + 1
+        counts[key] = one
         state.set(TALLY_KEY, {"counts": counts})
     return kind
 
