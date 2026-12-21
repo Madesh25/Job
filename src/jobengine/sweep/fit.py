@@ -33,6 +33,16 @@ _NOT_LANGUAGE = r"(?!\s+(?:clients?|customers?|market|compan(?:y|ies)|team|offic
                 r"branch|entity|subsidiar(?:y|ies)|business|government|operations|citizens?|" \
                 r"residents?|employers?))"
 _REQUIRED = r"(?:required|mandatory|a must|must|essential|necessary|needed|obligatory)"
+# SCREEN-12 (21 Dec, PSI Polska): "language courses (English and German)" in the perks skipped
+# the job as German required. A language offered as courses or a benefit is not a requirement.
+_OFFERED = re.compile(
+    r"\b(?:courses?|lessons?|classes|tuition|tutoring)\b|\blanguage\s+(?:training|learning)\b"
+    r"|\btraining\s+in\s+(?:the\s+)?\w+\s+language\b|\bwe\s+offer\b|\bbenefits?\b|\bperks?\b"
+)
+# "English and German" counts only next to a word that asks for it ("fluent", "required",
+# "C1", "speaking"): "Fluent English and German required" is German.
+_ASKS = rf"(?:{_LEVEL}|{_REQUIRED}|fluently|proficien\w*|fluency|skills|spoken|written|" \
+        r"speak\w*|writing|communication|b2|c1|c2)"
 
 
 def _language_patterns(english: str, own: list[str]) -> list[re.Pattern[str]]:
@@ -42,7 +52,9 @@ def _language_patterns(english: str, own: list[str]) -> list[re.Pattern[str]]:
         re.compile(rf"\b{english}\s*(?:language)?\s*[(:\-]?\s*(?:at\s+)?(?:b2|c1|c2)\b"),
         re.compile(rf"\b(?:knowledge|command|fluency|proficiency)\s+(?:of|in)\s+(?:the\s+)?"
                    rf"{english}\b"),
-        re.compile(rf"\b{english}\s+(?:and|&)\s+english\b|\benglish\s+(?:and|&)\s+{english}\b"),
+        re.compile(rf"\b{_ASKS}\s+(?:\w+\s+){{0,2}}(?:{english}\s+(?:and|&)\s+english|english\s+"
+                   rf"(?:and|&)\s+{english})\b|\b(?:{english}\s+(?:and|&)\s+english|english\s+"
+                   rf"(?:and|&)\s+{english})\b\W{{0,3}}(?:\w+\s+){{0,2}}{_ASKS}\b"),
         *(re.compile(p) for p in own),
     ]
 
@@ -139,7 +151,8 @@ def title_written_in(title: str | None) -> str | None:
 
 
 def _required_segments(text: str) -> list[str]:
-    return [seg for seg in segments(text) if not _OPTIONAL.search(seg)]
+    return [seg for seg in segments(text)
+            if not _OPTIONAL.search(seg) and not _OFFERED.search(seg)]
 
 
 def title_language(title: str | None) -> str | None:
