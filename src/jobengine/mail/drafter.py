@@ -184,6 +184,23 @@ def file_parts(value: str | None) -> tuple[str, str]:
     return file_value, telegram.strip()
 
 
+def pdf_missing(deps: MailDeps, row: dict[str, Any]) -> str:
+    """APPLY-11 (16 Dec, Reperio on Cloud Run): why the bot cannot open an approved resume's
+    PDF without asking Drive or Telegram, or "" (it can, or it may: a Drive file, a Telegram
+    copy, or the PDF in out/). Of 20 approved resumes on DEV, 15 were built in a dry run on
+    the laptop: "DRY RUN: out/..." with no file on Cloud Run."""
+    file_value, telegram_id = file_parts(row.get("File"))
+    if not file_value:
+        return "it has no file"
+    prefix = next((p for p in (DRY_PREFIX, LOCAL_PREFIX) if file_value.startswith(p)), None)
+    if prefix is None or telegram_id or (deps.root / file_value.removeprefix(prefix).strip()
+                                         ).is_file():
+        return ""
+    if prefix == DRY_PREFIX:
+        return "it was built in a dry run, so there is no Drive file"
+    return "it is only on the computer that built it"
+
+
 def resume_pdf(deps: MailDeps, row: dict[str, Any]) -> bytes:
     """The approved PDF: from out/ when it was saved there (DRY_RUN, or Drive refused it),
     else from Drive. When out/ lost it (a Cloud Run restart), the copy in the Telegram chat
