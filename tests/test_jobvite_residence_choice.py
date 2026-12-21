@@ -20,6 +20,9 @@ def jobvite(choices, load="show"):
     options = "".join(f"<option>{c}</option>" for c in choices)
     loads = {
         "show": "document.getElementById('form').style.display = 'block';",
+        # APPLY-06 third retest (21 Dec, Egnyte): the form shows about 4 s after the choice
+        "late": "setTimeout(() => { document.getElementById('form').style.display = 'block'; }, "
+                "2500);",
         "post": "fetch('/apply/consent', {method: 'POST', body: 'c=' + this.value})"
                 ".then(() => { document.getElementById('form').style.display = 'block'; })"
                 ".catch(() => {});",
@@ -40,6 +43,7 @@ Language:</label>
 def run(tmp_path, monkeypatch, html, check=None, country="Poland"):
     monkeypatch.setattr(form_bot, "SETTLE_MS", 200)
     monkeypatch.setattr(form_bot, "READ_MORE", 0)
+    monkeypatch.setattr(form_bot, "CHOICE_WAIT_MS", 5_000)
     return form_bot.dry_run(settings(), "https://jobs.example.com/apply",
                             {**VALUES, "city": "Chennai, India", "job_country": country}, [],
                             folder=tmp_path, prepare=_serve(html), check=check)
@@ -80,6 +84,19 @@ def test_a_choice_sent_to_another_address_stays_blocked(tmp_path, monkeypatch):
     assert result.stopped == form_bot.NOT_LOADED and not result.sent_choice
     assert any(b.startswith("POST https://jobs.example.com/apply/consent")
                for b in result.blocked)
+    # Third retest: the report says what the step chose and what the page asked for
+    assert result.first_step[0] == "Location of Residence and Language: Poland"
+    assert "POST https://jobs.example.com/apply/consent (blocked)" in result.first_step[-1]
+    assert "First step: Location of Residence and Language: Poland" in form_bot.report(result)
+
+
+@browser
+def test_a_form_that_shows_seconds_after_the_choice_is_waited_for(tmp_path, monkeypatch):
+    result = run(tmp_path, monkeypatch, jobvite(["US / UK / India", "Poland"], load="late"))
+    assert not result.stopped, result.stopped
+    got = {a.field.label: a.value for a in result.answers}
+    assert got["First Name*"] == "Madeshwaran"
+    assert result.first_step[-1] == "requests while choosing: none"
 
 
 def test_the_choice_that_names_your_country():

@@ -177,6 +177,7 @@ class Result:
     # APPLY-01: fields that did not take an answer, read again and filled once more.
     refilled: int = 0
     sent_choice: str = ""  # APPLY-06: the one residence choice the page sent ("Poland")
+    first_step: list[str] = field(default_factory=list)  # APPLY-06: what that step did
 
 
 @dataclass
@@ -204,6 +205,9 @@ class ChoicePass:
     open: bool = False
     used: str = ""  # the request it let through
     personal: tuple[str, ...] = ()  # your details, never in that request
+    # APPLY-06 third retest (21 Dec): what the page asked for while the choice was made
+    # (sending requests and page loads, let through or blocked), for the report.
+    seen: list[str] = field(default_factory=list)
 
     def allows(self, method: str, url: str, body: str) -> bool:
         if not self.open or self.used or method.upper() != "POST" or not self.url:
@@ -867,6 +871,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     head = f"🧪 Dry run{f' ({job})' if job else ''}: {sent}.\n{result.url}"
     if result.opened:
         head += f"\nOpened its Apply link: {result.opened}"
+    if result.first_step:  # APPLY-06: the choice before the form, and what the page asked
+        head += "\nFirst step: " + " | ".join(result.first_step)
     if result.stopped:
         return f"{head}\nStopped: {result.stopped}"
     done = filled(result.answers)
@@ -1390,8 +1396,13 @@ def _guard(s: Settings, blocked: list[str], sending: Sending | None = None,
                 and not (sending and sending.on)):
             route.abort()  # P1: images, media and fonts are not needed to fill a form
             return
-        if (choice is not None and request.method.upper() not in SAFE_METHODS
-                and choice.allows(request.method, url, _body(request))):
+        sends = request.method.upper() not in SAFE_METHODS
+        if choice is not None and choice.open and (
+                sends or getattr(request, "resource_type", "") in ("document", "xhr", "fetch")):
+            ok = not sends or choice.allows(request.method, url, _body(request))
+            choice.seen.append(f"{request.method} {_short(url, 90)}"
+                               f"{'' if ok else ' (blocked)'}")
+        if choice is not None and sends and choice.allows(request.method, url, _body(request)):
             choice.used = f"{request.method} {url}"
         elif (request.method.upper() not in SAFE_METHODS and url not in READ_ONLY_POSTS
                 and not (sending and sending.on)):
@@ -1484,6 +1495,29 @@ def form_page(url: str, html: str = "") -> str | None:
         if board:
             return GREENHOUSE_EMBED.format(board=board, job=job.group(1))
     return None
+
+
+CHOICE_WAIT_MS = 12_000  # APPLY-06 third retest: Egnyte's form shows about 4 s after the choice
+
+
+def _wait_for_form(page: Any, before: Sequence[Field]) -> tuple[list[Field], list[str], str]:
+    """After a residence choice: the page sends it and loads the form a few seconds later
+    (Egnyte: a GET, then a POST that loads the page). Read until the fields change, the page
+    has loaded, or CHOICE_WAIT_MS has passed."""
+    waited, found = 0, ([], [], "")
+    while waited < CHOICE_WAIT_MS:
+        page.wait_for_timeout(500)
+        waited += 500
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=2_000)
+            found = _read(page)
+        except Exception as exc:  # the page is loading again: read once it has
+            log.info("dry run: form not read yet after the choice: %s", exc)
+            continue
+        if found[0] and _labels(found[0]) != _labels(before):
+            page.wait_for_timeout(SETTLE_MS)  # the rest of the form
+            return _read_settled(page)
+    return found
 
 
 def _read_settled(page: Any, links: list[str] | None = None
@@ -1904,13 +1938,18 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                         fields, blockers, result.title, moved = _next_page(page, fields, step)
                     else:  # APPLY-06 retest: the choice itself loads the form, no button
                         step("chose the residence option, waiting for the form")
-                        page.wait_for_timeout(SETTLE_MS)
-                        found, blockers, result.title = _read_settled(page)
+                        found, blockers, title = _wait_for_form(page, fields)
                         # 21 Dec retest: an empty page is not the form (the choice was refused)
                         moved = bool(found) and _labels(found) != _labels(fields)
                         fields = found if moved else fields
+                        result.title = title or result.title
                 finally:
                     choice.open = False
+                if not pressable:  # APPLY-06 third retest: the Run Log shows what happened
+                    result.first_step = [f"{_short(a.field.label).rstrip(': ')}: {a.value}"
+                                         for a in filled(step_answers)]
+                    result.first_step.append("requests while choosing: " + (
+                        "; ".join(choice.seen[:6]) if choice.seen else "none"))
                 if choice.used and not result.sent_choice:
                     result.sent_choice = next((a.value or "" for a in filled(step_answers)
                                                if RESIDENCE.search(norm(a.field.label))), "")
