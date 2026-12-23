@@ -2213,6 +2213,40 @@ def _fill_failed(a: Answer) -> bool:
     return a.note == FILL_FAILED or a.note.startswith("no option matches")
 
 
+NOT_FOUND_AGAIN = ("the form changed while it was being filled, and this field was not found "
+                   "again")
+
+
+def _place(fields: Sequence[Field], f: Field) -> int:
+    """The field's place among the fields of its kind (the 2nd file box: 1)."""
+    same = [x for x in fields if x.kind == f.kind]
+    return next((i for i, x in enumerate(same) if x is f), -1)
+
+
+def _found_again(a: Answer, before: Sequence[Field], fields: Sequence[Field],
+                 free: list[Field]) -> Field | None:
+    """APPLY-20 part A (23 Dec, MongoDB): the field of a failed answer on the form read
+    again. Its label first; the resume goes to the one box that looks like a resume box (its
+    label changed from 'AttachAttach' to 'Resume/CV' when the form settled); otherwise the
+    field of the same kind at the same place, never a cover letter box for the resume."""
+    same_label = next((f for f in free if f.kind == a.field.kind
+                       and norm(f.label) == norm(a.field.label)), None)
+    if same_label is not None:
+        return same_label
+    if a.source == "resume":
+        boxes = [f for f in free if f.kind == "file" and RESUME.search(words_of(f))
+                 and not AUTOFILL_UPLOAD.search(words_of(f))]
+        if len(boxes) == 1:
+            return boxes[0]
+    place = _place(before, a.field)
+    now = [f for f in fields if f.kind == a.field.kind]
+    if not 0 <= place < len(now) or now[place] not in free:
+        return None
+    if a.source == "resume" and COVER.search(words_of(now[place])):
+        return None
+    return now[place]
+
+
 def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer],
                    resume: Path | None = None) -> int:
     """Read the form again and fill once more the fields that failed, when at least half of
@@ -2222,13 +2256,17 @@ def _refill_failed(page: Any, answers: Sequence[Answer], tried: Sequence[Answer]
         return 0
     log.info("dry run: %d of %d fields did not take an answer, reading the form again",
              len(failed), len(tried))
+    before = [a.field for a in answers]
     fields, _blockers, _title = _read_settled(page)
     free = list(fields)
     again: list[Answer] = []
-    for a in failed:
-        match = next((f for f in free if f.kind == a.field.kind
-                      and norm(f.label) == norm(a.field.label)), None)
+    # the same labels first, so a field matched by place never takes another one's field
+    order = sorted(failed, key=lambda a: not any(
+        f.kind == a.field.kind and norm(f.label) == norm(a.field.label) for f in fields))
+    for a in order:
+        match = _found_again(a, before, fields, free)
         if match is None:
+            a.note = NOT_FOUND_AGAIN
             continue
         free.remove(match)
         if a.option is not None and match.options != a.field.options:

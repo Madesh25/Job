@@ -95,7 +95,8 @@ def test_a_field_missing_from_the_new_form_stays_listed():
     tried = form_bot.filled(answers)
     form_bot._fill(page, answers)
     assert form_bot._refill_failed(page, answers, tried) == 2
-    assert [a.note for a in answers[2:]] == [FILL_FAILED, FILL_FAILED]
+    # APPLY-20 A: the report says they were not found again on the new form
+    assert [a.note for a in answers[2:]] == [form_bot.NOT_FOUND_AGAIN] * 2
 
 
 def test_the_report_says_the_form_was_read_again():
