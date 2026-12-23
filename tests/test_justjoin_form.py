@@ -3,6 +3,7 @@ application form", but the job page's "Apply" button opens JustJoin IT's own for
 Your decision (19:55 IST): fill it; send it only through the auto-submit gate, then ticking the
 Rocket ID box (never the marketing box)."""
 
+import pytest
 from test_form_bot import VALUES, browser
 from test_telegram_bot import settings
 
@@ -58,7 +59,8 @@ def test_the_justjoin_form_is_opened_and_filled_never_sent(tmp_path, monkeypatch
     assert got["Add document"].source == "resume"
     # APPLY-15 retest (21 Dec 21:03 IST): the box shows only after "Attach a message ..."
     assert got["Message for the employer"].value == "Dear team, ..."
-    assert result.first_step == ["JustJoin IT: cookies declined, opened, message box shown"]
+    assert result.first_step == ["JustJoin IT: cookies declined, opened, message switch pressed, "
+                                 "message box shown"]
     assert seen == {"nm": "Madeshwaran Example", "msg": "Dear team, ...", "sent": False,
                     "marketing": False,
                     "rid": False, "declined": True, "accepted": False}
@@ -135,6 +137,47 @@ def test_the_message_switch_and_a_late_cookie_window(tmp_path, monkeypatch):
     assert not result.stopped, result.stopped
     got = {a.field.label: a for a in result.answers}
     assert got["Message for the employer"].value == "Dear team, ..."
-    assert result.first_step == ["JustJoin IT: cookies declined, opened, message box shown"]
+    assert result.first_step == ["JustJoin IT: cookies declined, opened, message switch pressed, "
+                                 "message box shown"]
     assert seen == {"msg": "Dear team, ...", "sw": True, "sent": False, "marketing": False,
                     "declined": True, "accepted": False, "opens": 1, "cookies": False}
+
+
+
+# APPLY-15 fourth retest (22 Dec 00:01 IST, PSI): the first step said "message box shown"
+# while the switch stayed off and no box showed. A label whose press does nothing (the real
+# page's knob is a styled span): its own input is pressed; when nothing opens, it says so.
+def stubborn(input_works):
+    knob = ('onchange="document.getElementById(\'msgbox\').style.display = '
+            'this.checked ? \'block\' : \'none\'"') if input_works else ""
+    return PAGE.replace(
+        '<button type="button" id="addmsg" onclick="document.getElementById(\'msgbox\').style.'
+        'display =\n\'block\'; this.remove()">Attach a message for the employer</button>',
+        f'<label for="sw" onclick="event.preventDefault()">Attach a message for the employer'
+        f'</label><input type="checkbox" id="sw" {knob}>')
+
+
+@browser
+@pytest.mark.parametrize("input_works", [True, False])
+def test_the_report_says_what_the_switch_really_did(tmp_path, monkeypatch, input_works):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 200)
+    page = stubborn(input_works)
+    assert page != PAGE
+
+    def serve_it(context):
+        context.route(URL, lambda route: route.fulfill(status=200, body=page,
+                                                       content_type="text/html"))
+
+    values = {**VALUES, "full_name": "Madeshwaran Example", "cover_letter": "Dear team, ..."}
+    result = form_bot.dry_run(settings(), URL, values, [], folder=tmp_path, prepare=serve_it,
+                              resume=("Madeshwaran_DevOps.pdf", b"%PDF-1.4 x"))
+    got = {a.field.label: a for a in result.answers}
+    if input_works:
+        assert got["Message for the employer"].value == "Dear team, ..."
+        assert result.first_step == ["JustJoin IT: cookies declined, opened, message switch "
+                                     "pressed, message switch pressed again, message box shown"]
+    else:
+        assert "Message for the employer" not in got
+        assert result.first_step[0].endswith(("message switch did not open",
+                                              "message switch on, no message box"))
+        assert "message box shown" not in result.first_step[0]
