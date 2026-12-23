@@ -159,11 +159,23 @@ QUOTED = re.compile(r"[\"\u201c]([^\"\u201d]+)[\"\u201d]")
 DIAL = re.compile(r"^\s*\+(\d{1,3})")
 
 
+def dial_code(phone: str) -> str:
+    """The + prefix of a phone number as written ("+91 98765 43210": "+91"), or ""."""
+    found = re.match(r"\s*\+(\d{1,3})(?=[\s().-]|$)", phone or "")
+    return f"+{found.group(1)}" if found else ""
+
+
 def dial_option(options: Sequence[str], phone: str) -> int | None:
     """The option of a dialling-code list that carries your own phone's code ("+91")."""
     digits = re.sub(r"[^\d+]", "", phone or "")
     if not digits.startswith("+"):
         return None
+    code = dial_code(phone)  # APPLY-18: the code as written ("+91 98765 ..."), when it is
+    if code:
+        hits = [i for i, o in enumerate(options)
+                if re.search(rf"\+\s?{code[1:]}(?!\d)", str(o))]
+        if len(hits) == 1:
+            return hits[0]
     for size in (3, 2, 1):
         code = digits[1:1 + size]
         hits = [i for i, o in enumerate(options)
