@@ -847,7 +847,8 @@ def test_a_homepage_or_a_missing_careers_page_is_no_job_list():
     d = deps([row()], pages={CAREERS: home}, careers={"dune data": CAREERS})
     result = job_links.run(d, BOARDS)
     assert (result.unchecked, result.not_yet) == (1, 0)
-    lists = deps([row()], pages={CAREERS: list_page("Data Engineer", "QA Engineer",
+    # FETCH-19 B: the list counts only with a job of your kind on it (Cloud Engineer)
+    lists = deps([row()], pages={CAREERS: list_page("Data Engineer", "Cloud Engineer",
                                                      "Product Manager")},
                  careers={"dune data": CAREERS})
     result = job_links.run(lists, BOARDS)
@@ -1333,7 +1334,7 @@ def test_a_better_lookup_no_longer_looks_up_the_old_jobs_again():
     result = job_links.run(deps([row()], llm=search, state=state), BOARDS)
     assert result.tried == 1  # looked up again once
     saved = state.get(job_links.KEY)
-    assert saved["version"] == job_links.LOOKUP_VERSION == 10
+    assert saved["version"] == job_links.LOOKUP_VERSION == 11  # 11: FETCH-19
     assert saved[job_links.MISSES] == {}  # the misses of the fixed bugs are dropped
     again = job_links.run(deps([row()], llm=Search(), state=state), BOARDS)
     assert again.tried == 0  # and never again: one look-up a job

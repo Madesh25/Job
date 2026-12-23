@@ -245,10 +245,12 @@ GHOST_LEFT = "left in /pending for you: not on the company's own job list (likel
 
 
 def ghost_note(body: list[str]) -> str:
-    """The "not on its own job list" note of a page (job_links), or ""."""
-    return next((b for b in reversed(body) if b.startswith("Company site check (")
-                 and "own job list" in b and "ghost job" in b
-                 and "could not be checked" not in b), "")
+    """The "not on its own job list" note of a page (job_links), or "". Only the latest
+    site check counts (FETCH-19 part B: a later note takes a wrong ghost mark back)."""
+    latest = next((b for b in reversed(body) if b.startswith("Company site check (")), "")
+    if "own job list" in latest and "ghost job" in latest and "could not be checked" not in latest:
+        return latest
+    return ""
 
 
 def _ghost(desk: Desk, row: JobRow) -> bool:
