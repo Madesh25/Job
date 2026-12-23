@@ -302,3 +302,44 @@ def test_a_rows_answers_are_looked_up_by_its_own_words_before_config():
     saved = [{"q": "Salary expectations", "a": "my saved words"}]
     got = one(box, rules, values={}, saved=saved)
     assert (got.value, got.source) == ("my saved words", "saved")
+
+
+# ---------------------------------------------------------------- APPLY-18
+
+PHONE_ROW = row("Phone country / dialling code", "country; dialling code; country code",
+                "Choose option", **{"Value from": "the country of profile.phone (its + prefix)",
+                                    "Not when": "location; residence; based; nationality"})
+GREENHOUSE = ("Iceland +354", "India +91", "Indonesia +62", "Iran +98", "Ireland +353",
+              "British Indian Ocean Territory +246", "Guernsey +44")
+
+
+def test_the_dial_code_is_the_plus_prefix():
+    assert form_rules.dial_code("+91 98765 43210") == "+91"
+    assert form_rules.dial_code("+353 (87) 123") == "+353"
+    assert form_rules.dial_code("098765") == ""
+
+
+def test_greenhouses_phone_country_list_gets_your_own_code():
+    """APPLY-18 retest (22 Dec 00:09 IST, MongoDB): 'no option matches "<your phone>"'."""
+    got = one(Field("c", "select", "Country*", GREENHOUSE), rules_of(PHONE_ROW))
+    assert (got.value, got.option, got.source) == ("India +91", 1, "rule")
+    assert "India +91 (Form rule: Phone country / dialling code)" in form_bot.report(
+        Result(url="u", answers=[got]))
+
+
+def test_a_list_read_with_no_options_gets_your_country_not_the_number():
+    """The queue note of 23 Dec: Greenhouse's box is read with no options, and the whole
+    phone number was typed into it."""
+    values = {**VALUES, "city": "Chennai, India"}
+    got = one(Field("c", "combobox", "Country*"), rules_of(PHONE_ROW), values=values)
+    assert (got.value, got.source) == ("India", "rule")
+    assert VALUES["phone"] not in str(got.value)
+    nowhere = one(Field("c", "combobox", "Country*"), rules_of(PHONE_ROW))  # no city
+    assert nowhere.value is None and "+91" in nowhere.note
+
+
+def test_a_list_of_country_names_gets_your_profiles_country():
+    values = {**VALUES, "city": "Chennai, India"}
+    got = one(Field("c", "select", "Country*", ("Ireland", "India", "Poland")),
+              rules_of(PHONE_ROW), values=values)
+    assert (got.value, got.option) == ("India", 1)

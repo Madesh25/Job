@@ -826,6 +826,33 @@ def _name_rules(answers: Sequence[Answer], rules: Any, site: str, country: str) 
             a.rule, a.rule_text = found.name, found.instruction
 
 
+def _dial_answer(f: Field, values: Mapping[str, str], tag: Mapping[str, str],
+                 why: str) -> Answer:
+    """APPLY-18: a phone's country list gets your own phone's dialling code, never the job's
+    country and never the whole number (22 Dec retest, MongoDB on Greenhouse: the list is
+    read with no options, and the whole number was typed into it). An option that carries
+    your code ("India +91", "+91 India", "India (+91)"), else the option naming your
+    profile's country; a list read with no options gets your country typed in, which shows
+    and picks "India +91"."""
+    from jobengine.apply import form_rules as fr
+
+    phone = str(values.get("phone") or "")
+    code = fr.dial_code(phone)
+    mine = str(values.get("city") or "").split(",")[-1].strip()  # "Chennai, India": India
+    if f.options:
+        index = fr.dial_option(f.options, phone)
+        if index is None and mine:
+            index = choice(f.options, mine)
+        if index is not None:
+            return Answer(f, value=f.options[index], option=index, source="rule", **tag)
+        return Answer(f, note=f"no option carries your phone's dialling code {code} {why}",
+                      **tag)
+    if mine:
+        return Answer(f, value=mine, source="rule", **tag)
+    return Answer(f, note=f"left for you: your profile names no country for {code or 'your '
+                          'phone'} {why}", **tag)
+
+
 def _saved_by_words(rule: Any, saved: Sequence[Mapping[str, str]]) -> str | None:
     """FORM-RULES-2: your saved answer to a question with one of the row's words."""
     for words in rule.words:
@@ -864,11 +891,7 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
     if rule.action not in (fr.ANSWER, fr.CHOOSE):
         return None  # Tick and Press button stay with the code (the repo rule test)
     if f.kind in ("select", "radio", "combobox") and "phone" in rule.value_from.lower():
-        index = fr.dial_option(f.options, str(values.get("phone") or ""))
-        if index is not None:  # APPLY-18: your own phone's dialling code
-            return Answer(f, value=f.options[index], option=index, source="rule", **tag)
-        if f.options:
-            return Answer(f, note=f"no option carries your phone's dialling code {why}", **tag)
+        return _dial_answer(f, values, tag, why)
     mine = _saved_by_words(rule, saved) if "/answers" in rule.value_from.lower() else None
     if mine is not None:  # FORM-RULES-2: your /answers by the row's words, before Config
         value = mine
