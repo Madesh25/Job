@@ -308,22 +308,30 @@ def same_job_titles(a: str, b: str) -> bool:
     return not (long_ - short) & SENIORITY_WORDS
 
 
+# FETCH-20 (23 Dec, DEV): 'JPMorgan Chase' (its own site) and 'JPMorganChase' (a LinkedIn
+# alert) saved the same Dublin job twice: the keys differed only by a space. When two keys
+# are compared, the company part is read without spaces; the Dedupe key itself is not changed.
+def _firm(company: str) -> str:
+    return company.replace(" ", "")
+
+
 def key_parts(key: str) -> tuple[str, str, str]:
-    """(company, title, place) of a Dedupe key."""
+    """(company without spaces, title, place) of a Dedupe key, for comparing two keys."""
     company, _, rest = key.partition("|")
     title, _, place = rest.partition("|")
-    return company, title, place
+    return _firm(company), title, place
 
 
 def variant_key(key: str) -> str:
     """A Dedupe key with "engineer" left out of its title part: "lepaya|devsecops|amsterdam"
-    for both "DevSecOps" and "DevSecOps Engineer". A title of only such words is kept."""
+    for both "DevSecOps" and "DevSecOps Engineer". A title of only such words is kept. The
+    company part is without spaces (FETCH-20: "jpmorganchase" for "JPMorgan Chase")."""
     company, sep, rest = key.partition("|")
     title, sep2, place = rest.partition("|")
     if not sep or not sep2:
         return key
     words = [w for w in title.split() if w not in VARIANT_WORDS]
-    return f"{company}|{' '.join(words) or title}|{place}"
+    return f"{_firm(company)}|{' '.join(words) or title}|{place}"
 
 
 def _has_term(text: str, terms: Iterable[str]) -> str | None:
