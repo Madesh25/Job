@@ -230,9 +230,12 @@ def _wait_text(desk: Desk) -> str:
 
 
 def _candidates(desk: Desk) -> tuple[list[JobRow], int]:
-    """Apply high and Apply normal jobs, best first, and today's room for approvals."""
+    """Apply high and Apply normal jobs, best first, and today's room for approvals.
+    AUTO-MON-08 (23 Dec, DEV): every country and day, in the /pending order. The country and
+    the day last chosen in /pending (desk.ranked) only change what /pending shows; they left
+    an Apply normal job in Poland out while Netherlands or Today was chosen."""
     room = max(0, approvals_limit(desk) - approved_today(desk))
-    return [r for r in desk.ranked() if r.screen_verdict in AUTO_VERDICTS], room
+    return [r for r in desk.all_ranked() if r.screen_verdict in AUTO_VERDICTS], room
 
 
 def _count_approval(desk: Desk) -> None:
