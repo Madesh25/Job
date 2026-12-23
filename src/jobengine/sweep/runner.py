@@ -170,9 +170,8 @@ def real_deps(s: Settings) -> SweepDeps:
         adzuna=lambda: adzuna.fetch(s),
         ats=lambda companies, keep, state=None: ats.fetch(s, companies, keep, state=state),
         reference=lambda: Reference.load(client, s),
-        # JSON only for Oracle's job details call (sweep/fulltext.py from_api).
-        page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s),
-                                       accept_json=fulltext.API_PATH in url),
+        # JSON only for the job systems' own calls: Oracle, Eightfold (fulltext.wants_json).
+        page=fulltext.page_getter(s),
         jooble=lambda: jooble.fetch(s),
         nofluffjobs=lambda: nofluffjobs.fetch(s),
         iamexpat=lambda: iamexpat.fetch(s),
@@ -206,7 +205,7 @@ def _fill_details(s: Settings, client: NotionClient, config: ConfigStore, state:
             log.info("IND register not read for the company details: %s", exc)
     deps = job_links.Deps(
         s=s, repo=None,  # type: ignore[arg-type]  # Target Companies only, no job rows
-        page=lambda u: http.get_page(u, s=s, blocked=fulltext.blocked_hosts(s)),
+        page=fulltext.page_getter(s),
         get=lambda u, params: http.get_json(u, params=params or None, s=s),
         post=lambda u, body: http.post_json(u, json=body, s=s),
         llm=make_llm(s, config) if llm_allowed(s) else None, state=state, today=today)
@@ -236,7 +235,7 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
         return job_links.run(
             job_links.Deps(
                 s=s, repo=repo,
-                page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
+                page=fulltext.page_getter(s),  # FETCH-19 A: Oracle and Eightfold answer JSON
                 feed=lambda url: http.get_page(url, s=s, accept_feed=True,
                                                blocked=fulltext.blocked_hosts(s)),
                 get=lambda url, params: http.get_json(url, params=params or None, s=s),
