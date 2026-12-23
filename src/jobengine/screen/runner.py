@@ -56,6 +56,7 @@ from jobengine.screen.models import (
 )
 from jobengine.screen.tiering import build_matrix, contract_type, tier
 from jobengine.settings import ROOT_DIR, Settings
+from jobengine.sweep import fit
 from jobengine.sweep.dedupe import parse_posting_ids
 from jobengine.sweep.normalize import experience, years_low, years_required
 from jobengine.track import day_ledger
@@ -609,6 +610,32 @@ def _label(row: JobRow) -> str:
     return f"{row.company}, {row.role}"
 
 
+# SCREEN-17 (23 Dec): jobs gate 8 skipped as Fully remote from a quote that may only have
+# named a remote option or a benefit (CMT.AI, Dublin) are screened once more, once: they go
+# back to Unscreened and to the front of this /screen, whatever its scope. A job whose City
+# is Remote is left alone (its board said so; that check needs no AI).
+REMOTE_RESCREEN_KEY = "screen.remote_rescreen"  # bot_state: {"done": true}
+
+
+def remote_rescreen(deps: ScreenDeps) -> list[JobRow]:
+    """Once: the Screened rows skipped as Fully remote, set back to Unscreened."""
+    assert deps.repo is not None
+    if not deps.write or deps.state is None or (deps.state.get(REMOTE_RESCREEN_KEY) or {}).get(
+            "done"):
+        return []
+    out = []
+    for pid, values in deps.repo.query_rows(select_filter("Skip reason", fit.FULLY_REMOTE)):
+        if values.get("Status") != "Screened" or values.get("Screen verdict") != "Skip" \
+                or str(values.get("City") or "") == "Remote":
+            continue
+        deps.repo.update(pid, {"Screen verdict": "Unscreened", "Skip reason": None})
+        out.append(job_row(pid, {**values, "Screen verdict": "Unscreened", "Skip reason": None}))
+    deps.state.set(REMOTE_RESCREEN_KEY, {"done": True})
+    if out:
+        log.info("SCREEN-17: %d jobs skipped as Fully remote are screened again", len(out))
+    return out
+
+
 def screen_pending(
     s: Settings, deps: ScreenDeps, today: date, progress: Callable[[str], None] | None = None,
     limit: int | None = None, scope: str = SCOPE_ALL,
@@ -624,8 +651,10 @@ def screen_pending(
         return summary
     used = daily.used_today(deps.state, today)
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
+    again = remote_rescreen(deps)
     every = unscreened_rows(deps, today)
-    rows = [r for r in every if in_scope(r, scope, today)]
+    first = {r.page_id for r in again}
+    rows = again + [r for r in every if in_scope(r, scope, today) and r.page_id not in first]
     # FETCH-01 (9 Dec): "24 older jobs: /screen week", then /screen week and /screen all
     # screened 0: the older rows were waiting for a description. Only rows a run can screen
     # are offered.
