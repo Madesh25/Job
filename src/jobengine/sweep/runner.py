@@ -250,6 +250,31 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
             browser.close()
 
 
+NEW_READS = 80  # new jobs whose page is read at the end of /fetch (FETCH-18 step 3)
+
+
+def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str],
+                      why: dict[str, str], full_min: int) -> None:
+    """FETCH-18 step 3 (23 Dec): how many of this /fetch's new jobs have a full description,
+    and the reason for each one without (the direct job link search's, else "no full
+    description on its page"). One page read per new job, at most NEW_READS."""
+    from jobengine.sweep.crossmatch import _has_full
+
+    for page_id, label in list(new_rows.items())[:NEW_READS]:
+        try:
+            full = _has_full(repo.read_body(page_id), full_min)
+        except Exception:  # Notion did not answer: not counted either way
+            log.info("new job page of %s not read", label)
+            continue
+        summary.new_checked += 1
+        if full:
+            summary.new_full += 1
+        else:
+            reason = why.get(page_id) or why.get(page_id.replace("-", "")) or (
+                "no full description on its page")
+            summary.new_without.append(f"{label}: {reason}")
+
+
 def _may_lack_body(row: IndexRow) -> bool:
     return all(ref.startswith(gmail_alerts.SOURCE + ":") for ref in row.posting_ids)
 
@@ -703,6 +728,7 @@ def run_sweep(
     touched: dict[str, tuple[str, str]] = {}  # dedupe key -> (label, ghost risk)
     with_body: set[str] = set()
     dry_ids = 0
+    new_rows: dict[str, str] = {}  # FETCH-18 step 3: page id -> label of each new job
 
     def update_existing(row: IndexRow, job: Job) -> None:
         plan_update = update_plan(row, job, today)
@@ -754,6 +780,8 @@ def run_sweep(
         )
         summary.new += 1
         summary.new_by_country[job.country] = summary.new_by_country.get(job.country, 0) + 1
+        if repo:
+            new_rows[page_id] = _label(job)
         touched[job.dedupe_key] = (_label(job), plan["Ghost job risk"])
 
     # Pass 1: rows already in Notion are updated; new jobs wait to be ranked.
@@ -920,6 +948,7 @@ def run_sweep(
 
     # Pass 3b: alert rows get their own link on the company's site (28 Oct), so screening has
     # the description and the autopilot can open the form.
+    waiting_why: dict[str, str] = {}  # FETCH-18 step 3: page id -> why it has no description
     if repo and deps.links is not None and job_links.enabled(s):
         try:
             boards = crossmatch.waiting_boards(
@@ -938,6 +967,7 @@ def run_sweep(
                                        if n not in summary.boards_learned]
             summary.not_on_site_yet = getattr(found, "not_yet", 0)
             summary.site_unchecked = getattr(found, "unchecked", 0)
+            waiting_why = dict(getattr(found, "waiting", {}) or {})
         except Exception:  # never fail a sweep over the link search
             log.exception("direct job links failed")
 
@@ -999,6 +1029,9 @@ def run_sweep(
         except Exception:  # never fail a sweep over the clean-up
             log.exception("tidying old descriptions failed")
 
+    if repo and new_rows:  # FETCH-18 step 3: full description for X of Y new jobs, and why not
+        _new_descriptions(summary, repo, new_rows, waiting_why,
+                          fulltext.Config.from_settings(s).full_min)
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high

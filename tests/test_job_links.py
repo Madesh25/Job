@@ -1322,17 +1322,25 @@ def test_a_short_company_name_is_seen_in_its_web_address():
 
 def test_a_better_lookup_no_longer_looks_up_the_old_jobs_again():
     """4 Nov: a new lookup version looked up every job not found before again; 10 Nov: that
-    cost most of the month's Google searches, so a job is looked up once whatever the version."""
+    cost most of the month's Google searches, so a job is looked up once. FETCH-18 step 3
+    (23 Dec, the spec the user approved): version 10 looks the waiting jobs up again one
+    time, inside the usual budget (max_rows, max_searches); after that, never again."""
     state = FakeBotState()
     state.set(job_links.KEY, {"tried": {"p0": TODAY.isoformat()},
                               "sites": {"dune data": {"url": "", "date": TODAY.isoformat()}},
-                              job_links.MISSES: {"p9": [TODAY.isoformat()]}, "version": 1})
+                              job_links.MISSES: {"p9": [TODAY.isoformat()]}, "version": 9})
     search = Search()
     result = job_links.run(deps([row()], llm=search, state=state), BOARDS)
-    assert result.tried == 0 and not search.calls
+    assert result.tried == 1  # looked up again once
     saved = state.get(job_links.KEY)
-    assert saved["version"] == job_links.LOOKUP_VERSION
-    assert saved[job_links.MISSES] == {"p9": [TODAY.isoformat()]}
+    assert saved["version"] == job_links.LOOKUP_VERSION == 10
+    assert saved[job_links.MISSES] == {}  # the misses of the fixed bugs are dropped
+    again = job_links.run(deps([row()], llm=Search(), state=state), BOARDS)
+    assert again.tried == 0  # and never again: one look-up a job
+    old = FakeBotState()
+    old.set(job_links.KEY, {"tried": {"p0": TODAY.isoformat()},
+                            "version": job_links.LOOKUP_VERSION})
+    assert job_links.run(deps([row()], llm=Search(), state=old), BOARDS).tried == 0
 
 
 def test_a_close_title_in_the_same_place_is_the_same_job():
