@@ -103,6 +103,14 @@ def from_row(row: Mapping[str, Any]) -> Rule | None:
                 state=str(row.get("State") or ""))
 
 
+# 22 Dec: the bot could not read the table (HTTP 404): the table was made through your account
+# and is not connected to the bot's Notion integration. The Error Log called it "Page gone".
+NOT_CONNECTED = re.compile(r"\b404\b|object_not_found|could not find", re.I)
+NOT_CONNECTED_NOTE = ("Form rules not read: the bot cannot see the Notion table (connect it to "
+                      "the bot: the table's ... menu > Connections > the bot's integration): "
+                      "built-in answers used")
+
+
 def load(read_rows: Any) -> Rules | None:
     """The Active rules from `read_rows()` (a list of plain row dicts); None when this bot has
     no Form rules table; an error leaves the built-in answers in charge."""
@@ -112,6 +120,8 @@ def load(read_rows: Any) -> Rules | None:
         rows = list(read_rows())
     except Exception as exc:  # Notion down: the code's own answers are used
         log.warning("form rules not read: %s", exc)
+        if NOT_CONNECTED.search(str(exc)):  # AUTO-MON-09: the 404 of 22 Dec
+            return Rules(error=NOT_CONNECTED_NOTE)
         return Rules(error=f"Form rules not read ({str(exc)[:80]}): built-in answers used")
     items = [r for r in (from_row(row) for row in rows) if r is not None]
     return Rules(items=sorted(items, key=lambda r: (r.order, r.name)))

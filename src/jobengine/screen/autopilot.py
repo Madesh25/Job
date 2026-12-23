@@ -449,8 +449,22 @@ def _summary(desk: Desk, reports: list[JobReport], over: int, short: bool = Fals
         out.append("Mail mode send: mails that passed every check were sent (details below); "
                    "the rest stay in Gmail Drafts. Apply on the job page, then tap I applied "
                    "under the resume. /pending has the rest.")
+    elif any(r.drafts.endswith(("Gmail draft", "Gmail drafts")) for r in approved):
+        out.append(DRAFTS_IN_GMAIL)
+    elif any(r.drafts.startswith("DRY RUN") for r in approved):
+        out.append(DRAFTS_DRY_RUN)  # AUTO-MON-09: no draft exists in a dry run
     else:
-        out.append("Drafts are in Gmail and never sent by themselves: read them, send them, "
+        out.append(NO_DRAFTS)
+    return "\n".join(out)
+
+
+DRAFTS_IN_GMAIL = ("Drafts are in Gmail and never sent by themselves: read them, send them, "
                    "apply on the job page, then tap I applied under the resume. /pending has "
                    "the rest.")
-    return "\n".join(out)
+# AUTO-MON-09 (23 Dec, /runnow autopilot on DEV): the Run Log said "DRY RUN: 3 drafts not
+# created" while the summary said the drafts were in Gmail.
+DRAFTS_DRY_RUN = ("DRY RUN: no Gmail drafts were created, so there is nothing to read or "
+                  "send. Apply on the job page, then tap I applied under the resume. /pending "
+                  "has the rest.")
+NO_DRAFTS = ("No Gmail drafts were made (details above). Apply on the job page, then tap I "
+             "applied under the resume. /pending has the rest.")
