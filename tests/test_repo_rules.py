@@ -385,6 +385,15 @@ def test_the_page_reader_only_reads():
     assert re.findall(r"\.(?:fill|check|select_option|set_input_files)\(", text) == []
     assert 'page.route("**/*", form_bot._guard(self.s, refused))' in text  # no Sending
     assert "assert_page_fetch_allowed(url" in text
+    # FETCH-18 step 1.4 (the user's yes, 23 Dec): the one exception, SEARCH_JS, types only the
+    # role into a careers page's one visible job search box and sends Enter; never on a page
+    # with a password box or a captcha, never with two or more search boxes.
+    start = text.index('SEARCH_JS = r"""')
+    search = text[start:text.index('"""', start + len('SEARCH_JS = r"""')) + 3]
+    assert "setter.call(box, role);" in search and search.count("setter.call(") == 1
+    assert "input[type=password]" in search and "captcha" in search
+    assert "if (boxes.length !== 1)" in search
+    assert "page.evaluate(SEARCH_JS, role)" in text
 
 
 def test_the_form_bot_never_presses_a_button_or_submits():
