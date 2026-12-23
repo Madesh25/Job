@@ -40,6 +40,42 @@ PAGE_SECONDS = 60.0
 CLOSE_SECONDS = 10.0
 
 
+# FETCH-18 step 1.4 (the user's yes, 23 Dec): a careers page whose job search is built with
+# JavaScript (no plain search link to follow) gets the role typed into its one visible job
+# search box, and Enter, as a person would. Only the role words are typed: no name, email or
+# other detail. Never on a page with a password box or a captcha, never with two or more
+# search boxes (not sure which), and every request still goes through form_bot's guard, which
+# lets nothing be sent. The only exception to "the page reader only reads"
+# (tests/test_repo_rules.py).
+SEARCH_JS = r"""
+(role) => {
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  if (document.querySelector('input[type=password]')) { return 'a sign-in page'; }
+  if (document.querySelector('iframe[src*="captcha"], .g-recaptcha, .h-captcha, ' +
+      '[data-sitekey]')) { return 'a captcha'; }
+  const WORDS = new RegExp('search|keyword|job|title|position|role|query|zoek|szukaj|' +
+    'stanowisk|vacature|suche|recherche', 'i');
+  const boxes = [...document.querySelectorAll(
+      'input[type=search], input[type=text], input:not([type])')].filter(shown)
+    .filter(i => i.type === 'search' || WORDS.test([i.name, i.id, i.placeholder,
+      i.getAttribute('aria-label') || ''].join(' ')));
+  if (boxes.length !== 1) { return boxes.length ? 'several search boxes' : 'no search box'; }
+  const box = boxes[0];
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  box.focus();
+  setter.call(box, role);
+  box.dispatchEvent(new Event('input', {bubbles: true}));
+  box.dispatchEvent(new Event('change', {bubbles: true}));
+  for (const kind of ['keydown', 'keypress', 'keyup']) {
+    box.dispatchEvent(new KeyboardEvent(kind, {key: 'Enter', code: 'Enter', keyCode: 13,
+      which: 13, bubbles: true}));
+  }
+  return 'typed';
+}
+"""
+ROLE_WORDS = re.compile(r"[^\w\s/&+.#-]", re.UNICODE)
+
+
 def available() -> bool:
     return importlib.util.find_spec("playwright") is not None
 
@@ -100,8 +136,12 @@ class Renderer:
         with self._lock:
             return page_key(url) in self._seen or page_key(url) in self._busy
 
-    def __call__(self, url: str) -> tuple[str, str]:
-        key = page_key(url)
+    def search(self, url: str, role: str) -> tuple[str, str]:
+        """The careers page after its own job search box got `role` (SEARCH_JS)."""
+        return self(url, role=" ".join(ROLE_WORDS.sub(" ", role or "").split())[:80])
+
+    def __call__(self, url: str, role: str = "") -> tuple[str, str]:
+        key = page_key(url) + (f"#search={role.lower()}" if role else "")
         while True:
             with self._lock:
                 # One page once per sweep (4 Nov: CGI's, Apple's and Prism's careers pages
@@ -121,7 +161,7 @@ class Renderer:
                     break
             wait.wait()  # another worker is opening the same page: its answer is kept
         try:
-            answer = self._render(url)
+            answer = self._render(url, role) if role else self._render(url)
         except http.HttpError as exc:
             self._done(key, exc)
             raise
@@ -139,7 +179,7 @@ class Renderer:
         if event is not None:
             event.set()
 
-    def _render(self, url: str) -> tuple[str, str]:
+    def _render(self, url: str, role: str = "") -> tuple[str, str]:
         try:
             safety.assert_page_fetch_allowed(url, self.s)
         except safety.SafetyError as exc:
@@ -152,7 +192,9 @@ class Renderer:
         except queue.Empty:
             raise http.HttpError("page not rendered: no browser was free in time") from None
         try:
-            answer = self._threads[n].submit(self._open, n, url).result(timeout=PAGE_SECONDS)
+            call = (self._threads[n].submit(self._open, n, url, role) if role
+                    else self._threads[n].submit(self._open, n, url))  # a plain read as before
+            answer = call.result(timeout=PAGE_SECONDS)
         except FutureTimeout:
             with self._lock:
                 self._stuck.add(n)
@@ -165,8 +207,8 @@ class Renderer:
         self._free.put(n)
         return answer
 
-    def _open(self, n: int, url: str) -> tuple[str, str]:
-        """On browser thread n."""
+    def _open(self, n: int, url: str, role: str = "") -> tuple[str, str]:
+        """On browser thread n. With `role`, the page's job search box gets it first."""
         from jobengine.apply import form_bot
 
         if n not in self._open_ones:
@@ -185,6 +227,16 @@ class Renderer:
                 page.wait_for_load_state("networkidle", timeout=SETTLE_MS)
             except Exception:  # a page that keeps loading: use what is there
                 log.info("page still loading after %d ms: %s", SETTLE_MS, http.safe_url(url))
+            if role:  # FETCH-18 step 1.4: its own job search box, then its results
+                said = page.evaluate(SEARCH_JS, role)
+                if said != "typed":
+                    raise http.HttpError(f"page not searched: {said}")
+                try:
+                    page.wait_for_load_state("networkidle", timeout=SETTLE_MS)
+                except Exception:  # results that keep loading: use what is there
+                    pass
+                page.wait_for_timeout(1500)  # a list that filters as you type
+                safety.assert_page_fetch_allowed(page.url, self.s)
             return page.url, page.content() + _frames(page)
         except http.HttpError:
             raise

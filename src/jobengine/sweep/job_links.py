@@ -1071,6 +1071,7 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
     renders = [MAX_RENDERS_PER_JOB]
     queue: list[tuple[str, str, int]] = [(careers, "careers page", 0)]
     seen: set[str] = set()
+    searched = [False]  # FETCH-18 step 1.4: the search box is used once per job
     while queue and reads[0] > 0:
         url, how, depth = queue.pop(0)
         if render.page_key(url) in seen:
@@ -1126,10 +1127,42 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
         ask = search_url(final, html, role)
         if ask:
             queue.append((ask, "careers page search", MAX_DEPTH))
+        elif _may_search(deps, searched, renders, depth, html):
+            # FETCH-18 step 1.4 (the user's yes, 23 Dec): a job search built with JavaScript
+            # (no plain search link): the role is typed into its own search box (render.py)
+            searched[0] = True
+            renders[0] -= 1
+            try:
+                final_s, html_s = deps.render.search(final, role)  # type: ignore[union-attr]
+            except http.HttpError as exc:
+                log.info("careers page not searched %s: %s", urlsplit(final).hostname, exc)
+            else:
+                found = _on_page(deps, final_s, html_s, company, role, city, country,
+                                 "careers page search box", boards, reads, careers)
+                if found is not None:
+                    return found
         for link in careers_links(final, html)[:MAX_LIST_PAGES + 1]:
             if employer_page(link, company) and _ours(link, careers, company):
                 queue.append((link, "careers page", depth + 1))
     return None
+
+
+def _may_search(deps: Deps, searched: list[bool], renders: list[int], depth: int,
+                html: str) -> bool:
+    """FETCH-18 step 1.4: the careers page (or a job list on it) may get its search box used:
+    once per job, with a browser page left, and only where a search box is shown."""
+    render_it = deps.render
+    if searched[0] or render_it is None or not hasattr(render_it, "search"):
+        return False
+    if renders[0] <= 0 or getattr(render_it, "left", 1) <= 0:
+        return False
+    return (depth == 0 or job_list_page(html)) and bool(SEARCH_BOX.search(html or ""))
+
+
+# A page that shows a job search box (an input to type in, named for a search).
+SEARCH_BOX = re.compile(r"<input\b[^>]*(?:type=[\"']?search|(?:name|id|placeholder|aria-label)="
+                        r"[\"'][^\"']*(?:search|keyword|job|title|position|zoek|szukaj|"
+                        r"stanowisk|vacature|suche))", re.I)
 
 
 def _site_ok(deps: Deps, url: str, company: str, refused: list[str] | None = None) -> bool:
