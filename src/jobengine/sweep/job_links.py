@@ -1049,6 +1049,93 @@ def _from_workday(deps: Deps, url: str, company: str, role: str, city: str | Non
     return _pick(deps, postings, role, city, country, how)
 
 
+# FETCH-18 step 1.3 (23 Dec, Netflix): the job system runs on the company's own domain
+# (Eightfold at explore.jobs.netflix.net) and the bot stopped at jobs.netflix.com. An
+# Eightfold site found on the way is read through its public search and job calls, as pages
+# (the same public GETs its own page makes); the exact job had 5,131 characters there.
+EIGHTFOLD_MARK = re.compile(r"eightfold|vscdn\.net", re.I)
+EIGHTFOLD_DOMAIN = re.compile(r"[\"']domain[\"']\s*:\s*[\"']([\w.-]+\.[a-z]{2,})[\"']", re.I)
+
+
+@dataclass(frozen=True)
+class _Posting:
+    """A posting as _pick reads it (title, place, link, description)."""
+
+    title: str = ""
+    url: str = ""
+    location_text: str = ""
+    description: str = ""
+    description_is_snippet: bool = False
+
+
+_PostingStub = _Posting()
+
+
+def eightfold_site(final: str, html: str, careers: str) -> tuple[str, str] | None:
+    """(host, company domain) when the page is an Eightfold career site, else None."""
+    from jobengine.sweep.sources import ats
+
+    board = ats.board_from_url(final)
+    if board is not None and board.ats == "eightfold":
+        return board.host or "", board.token
+    parts = urlsplit(final)
+    if not parts.path.startswith("/careers") or not EIGHTFOLD_MARK.search(html or ""):
+        return None
+    named = EIGHTFOLD_DOMAIN.search(html)
+    domain = named.group(1) if named else ".".join(
+        (urlsplit(careers).hostname or "").split(".")[-2:])
+    return (parts.hostname or "", domain.lower()) if domain else None
+
+
+def eightfold_search_url(host: str, domain: str, role: str, country: str | None) -> str:
+    from jobengine.sweep.sources import ats
+
+    params = {"domain": domain, "query": role, "location": country or "", "start": 0,
+              "num": ats.EIGHTFOLD_PAGE, "sort_by": "relevance"}
+    return f"https://{host}{ats.EIGHTFOLD_APIS[0]}?{urlencode(params)}"
+
+
+def eightfold_job_url(host: str, domain: str, job_id: str) -> str:
+    from jobengine.sweep.sources import ats
+
+    return f"https://{host}{ats.EIGHTFOLD_APIS[0]}/{job_id}?{urlencode({'domain': domain})}"
+
+
+def _from_eightfold(deps: Deps, site: tuple[str, str], company: str, role: str,
+                    city: str | None, country: str | None) -> Found | None:
+    from jobengine import http
+    from jobengine.sweep.sources import ats
+
+    host, domain = site
+    try:
+        _final, body = deps.page(eightfold_search_url(host, domain, role, country))
+        positions = ats._eightfold_positions(json.loads(body))
+    except (http.HttpError, ValueError) as exc:
+        log.info("Eightfold jobs of %s not read: %s", company, exc)
+        return None
+    postings = []
+    for job in positions:
+        job_id = str(job.get("id") or job.get("display_job_id") or "")
+        title = str(job.get("name") or job.get("title") or job.get("posting_name") or "")
+        if not job_id or not title:
+            continue
+        link = str(job.get("canonicalPositionUrl") or job.get("positionUrl") or "")
+        url = urljoin(f"https://{host}", link) if link else \
+            f"https://{host}/careers/job/{job_id}?domain={domain}"
+        text = ats.html_to_text(job.get("job_description")) or ""
+        if len(text) < _full_min(deps) and same_title(title, role, city, country):
+            try:  # the job's own public call has its description
+                _final, body = deps.page(eightfold_job_url(host, domain, job_id))
+                text = ats.html_to_text(json.loads(body).get("job_description")) or text
+            except (http.HttpError, ValueError, AttributeError) as exc:
+                log.info("Eightfold job %s of %s not read: %s", job_id, company, exc)
+        postings.append(replace(_PostingStub, title=title, url=url, description=text,
+                                location_text=ats._eightfold_location(job)))
+    if _in_country(postings, city, country):
+        _listed()
+    return _pick(deps, postings, role, city, country, "company job system")
+
+
 def from_site(deps: Deps, careers: str, company: str, role: str, city: str | None,
               country: str | None, boards: dict[str, Any]) -> Found | None:
     """Open the careers page and look for the job like you would: its job board, its job
@@ -1082,6 +1169,11 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
         except http.HttpError as exc:
             log.info("careers page not read %s: %s", urlsplit(url).hostname, exc)
             continue
+        site = eightfold_site(final, html, careers)  # FETCH-18 step 1.3
+        if site is not None and site[0]:
+            found = _from_eightfold(deps, site, company, role, city, country)
+            if found is not None:
+                return found
         if job_list_page(html):
             _listed()
         found = _on_page(deps, final, html, company, role, city, country, how, boards, reads,
