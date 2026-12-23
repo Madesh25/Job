@@ -217,7 +217,7 @@ def _fill_details(s: Settings, client: NotionClient, config: ConfigStore, state:
 
 def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, today: date,
                 boards: tuple[str, ...], with_body: set[str], progress: Progress,
-                companies: list[TargetCompany]) -> Any:
+                companies: list[TargetCompany], first: set[str] | None = None) -> Any:
     """The direct job links pass with the real network and AI (sweep/job_links.py). Careers
     pages built by JavaScript are opened in a browser when Playwright is installed."""
     from jobengine.llm import make_llm
@@ -244,7 +244,7 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
                 llm=make_llm(s, config) if llm_allowed(s) else None, state=state, today=today,
                 careers=job_links.careers_of(companies), render=browser, config=config,
                 targets=companies),
-            boards, with_body, progress)
+            boards, with_body, progress, first)
     finally:
         if browser is not None:
             browser.close()
@@ -955,7 +955,7 @@ def run_sweep(
                 (s.sweep.get("gmail") or {}).get("sender_boards") or {},
                 fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
             found = deps.links(repo, config, state, today, boards, with_body, say,
-                               companies or deps.companies())
+                               companies or deps.companies(), set(new_rows))
             summary.direct_links = found.labels
             summary.direct_links_tried = found.tried
             summary.direct_links_again = getattr(found, "again", 0)

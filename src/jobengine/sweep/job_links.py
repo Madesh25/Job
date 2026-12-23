@@ -106,6 +106,11 @@ DEFAULT_WORKERS = 3  # companies looked up at the same time (sweep.job_links.wor
 # found). It stops starting new jobs after this many seconds (sweep.job_links.max_seconds);
 # the jobs not looked up are tried at the next /fetch, like those left when the searches end.
 DEFAULT_MAX_SECONDS = 150
+# FETCH-19 part E (23 Dec, DEV): about 13 look-ups start in 150 seconds, and some 227 jobs
+# waited (about 17 /fetch runs). The new jobs of this /fetch go first; the afternoon check
+# (also /runnow check) may go on with the backlog for sweep.job_links.backlog_seconds.
+DEFAULT_BACKLOG_SECONDS = 450
+BACKLOG_JOBS = ("scheduled check",)  # jobctl names of the runs with the longer limit
 _clock = time.monotonic  # tests replace it
 MAX_CANDIDATES = 4  # pages read for one AI answer
 MAX_SITE_PAGES = 10  # pages of one company's site read for one row
@@ -1690,7 +1695,8 @@ def blocks(found: Found, board: str, old_url: str | None) -> list[str]:
 
 
 def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
-        progress: Callable[[str], None] | None = None) -> Result:
+        progress: Callable[[str], None] | None = None,
+        first: set[str] | None = None) -> Result:
     """Give each open alert row of `boards` its own link on the company's site.
 
     Companies are looked up `workers` at a time (30 Oct, your idea: the searches and page
@@ -1735,6 +1741,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                  v.get("Role"))
     rows = [r for r in rows if not normalize.reposter(str(r[1]["Company"]), rules)]
     rows.sort(key=lambda r: str(r[1].get("Posted date") or ""), reverse=True)
+    if first:  # FETCH-19 E: the new jobs of this /fetch first, then the backlog
+        rows.sort(key=lambda r: r[0] not in first)
     tried = _remembered(deps.state, deps.today, "tried")
     no_board = _remembered(deps.state, deps.today, "no_board")
     sites = _sites(deps.state, deps.today)
@@ -1765,7 +1773,10 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     job_boards: dict[str, Any] = {}
     allowed = int(cfg.get("max_searches", DEFAULT_MAX_SEARCHES)) if deps.llm else 0
     searches = Budget(allowed)
-    deadline = _clock() + float(cfg.get("max_seconds", DEFAULT_MAX_SECONDS))
+    seconds = float(cfg.get("max_seconds", DEFAULT_MAX_SECONDS))
+    if CONTROL.running in BACKLOG_JOBS:  # FETCH-19 E: the afternoon check goes on longer
+        seconds = max(seconds, float(cfg.get("backlog_seconds", DEFAULT_BACKLOG_SECONDS)))
+    deadline = _clock() + seconds
     lock = threading.Lock()  # counters and Notion writes
 
     body_reads = 0

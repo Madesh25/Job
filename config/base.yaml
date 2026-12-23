@@ -466,6 +466,9 @@ sweep:
     # Seconds the lookup may start new jobs in one /fetch (FETCH-06, 14 Dec: over 4 of 11
     # minutes); jobs not looked up then are tried at the next /fetch.
     max_seconds: 150
+    # FETCH-19 E (23 Dec): the new jobs of the /fetch are looked up first; the afternoon
+    # check (also /runnow check) may go on with the jobs still waiting this many seconds.
+    backlog_seconds: 450
     # AI web searches per sweep: a company's careers page (remembered 60 days) or one job.
     max_searches: 40
     # Google's copy of a job whose site could not be checked (4 Nov). Off since 20 Nov (AI

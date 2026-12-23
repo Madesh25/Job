@@ -387,9 +387,11 @@ class SweepSummary:
         if self.new_checked:  # FETCH-18 step 3
             lines.append(f"\U0001F4C4 Full description for {self.new_full} of "
                          f"{self.new_checked} new jobs")
-        if self.direct_links_tried:
-            lines.append(f"\U0001F3AF Own job link found: {len(self.direct_links)} of "
-                         f"{self.direct_links_tried} jobs looked up")
+        if self.direct_links_tried:  # FETCH-19 E: the jobs looked up, and those left
+            done = max(0, self.direct_links_tried - self.direct_links_again)
+            lines.append(f"\U0001F3AF Own job link found: {len(self.direct_links)} of {done} "
+                         "looked up" + (f", {self.direct_links_again} wait for the next /fetch"
+                                        if self.direct_links_again else ""))
         if self.closed_jobs:
             lines.append(f"\U0001F9F9 Closed jobs taken off your list: {len(self.closed_jobs)}")
         lines.append(f"\U0001F501 Seen before: {self.updated + self.reposts} · "
@@ -479,13 +481,14 @@ class SweepSummary:
                 lines.append("Without one (they wait for /jd, with the reason):")
                 lines.extend(f"- {job}" for job in self.new_without[:30])
         if self.direct_links_tried:
+            done = max(0, self.direct_links_tried - self.direct_links_again)
             lines.append(f"\U0001F3AF Own job link found on the company's site (screening reads "
                          f"it, the autopilot can apply): {len(self.direct_links)} of "
-                         f"{self.direct_links_tried} alert jobs looked up")
+                         f"{done} alert jobs looked up")
             lines.extend(f"- {job}" for job in self.direct_links[:10])
             if self.direct_links_again:
-                lines.append(f"- {self.direct_links_again} not finished (this /fetch's searches "
-                             "or browser pages were used up): looked up again next /fetch")
+                lines.append(f"- {self.direct_links_again} wait for the next /fetch (this "
+                             "/fetch's time, searches or browser pages ran out)")
             if self.not_on_site_yet:
                 lines.append(f"- {self.not_on_site_yet} not on the company's own job list "
                              "(likely ghost jobs): not looked up again, they wait for /jd")
