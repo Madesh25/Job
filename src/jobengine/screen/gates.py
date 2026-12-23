@@ -114,16 +114,39 @@ def gate_seniority(row: JobRow, ext: Extraction, limit: int = MAX_YEARS) -> Gate
     return None
 
 
+# SCREEN-17 (23 Dec, CMT.AI in Dublin): "Flexible scheduling and work from home policy
+# depending on role and responsibilities" (a benefit) skipped an office job as Fully remote.
+# Gate 8 now needs a quote that says the job itself is remote.
+REMOTE_JOB = re.compile(
+    r"(?<!not )(?<!not a )\b(?:fully|completely|entirely|100 ?%?|full time)[ -]*remote\b"
+    r"|\bremote[ -]only\b"
+    r"|(?<!not )(?<!not a )\bremote (?:position|role|job|opportunity|contract|vacancy)\b"
+    r"|\b(?:this|the) (?:role|position|job) is (?:a )?(?:fully )?remote\b"
+    r"|\bwork(?:ing)? (?:fully )?remote(?:ly)? from anywhere\b"
+    r"|^(?:(?:location|work mode|workplace|work type|work model) )?remote(?: \w+){0,3}$"
+    r"|\b100 ?%? ?zdaln|\bw pe[lł]ni zdaln|\bvolledig (?:remote|op afstand)\b")
+NOT_REMOTE = re.compile(r"\bnot (?:an? )?(?:fully |completely |100 )?remote\b")
+# A remote option, a policy or a benefit is not a remote job: the job is judged.
+REMOTE_OPTION = re.compile(
+    r"\b(?:polic(?:y|ies)|flexib\w*|options?|optional|possib\w*|depend\w*|days? (?:a|per) "
+    r"week|occasional\w*|partly|partial\w*|up to|benefits?|allowance|can work|may work)\b")
+
+
 def gate_remote(ext: Extraction, remote_ok: bool = True) -> GateHit | None:
     """Phase 23 2-05 (8 Nov): the AI read "Remote" as the work mode from the description
     (quoted), but the row kept going (Inviso, Look4IT on Adzuna). A quote that also names
-    hybrid or an office keeps the job."""
+    hybrid or an office keeps the job. SCREEN-17 (23 Dec): so does a quote that does not say
+    the job is remote, or names a policy, an option or a benefit; the quote is in the note."""
     if remote_ok or ext.work_mode.value != "Remote":
         return None
-    quote = f" {canon(ext.work_mode.quote or '')} "
-    if any(f" {word} " in quote for word in OFFICE_WORDS):
+    said = " ".join(str(ext.work_mode.quote or "").split())
+    quote = canon(said)
+    if any(f" {word} " in f" {quote} " for word in OFFICE_WORDS):
         return None
-    return GateHit(8, fit.skip_reason(fit.FULLY_REMOTE), "remote job, you want office or hybrid")
+    if REMOTE_OPTION.search(quote) or NOT_REMOTE.search(quote) or not REMOTE_JOB.search(quote):
+        return None
+    return GateHit(8, fit.skip_reason(fit.FULLY_REMOTE),
+                   f'remote job ("{said[:100]}"), you want office or hybrid')
 
 
 def gate_language(ext: Extraction) -> GateHit | None:

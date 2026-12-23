@@ -275,6 +275,8 @@ def notion_value(kind: str, value: Any) -> dict[str, Any]:
     if kind in ("title", "rich_text"):
         return {kind: [{"type": "text", "text": {"content": clip(str(value))}}]}
     if kind == "select":
+        if value is None or value == "":  # SCREEN-17: an empty select clears the option
+            return {"select": None}
         return {"select": {"name": str(value)}}
     if kind == "date":
         return {"date": {"start": value.isoformat() if isinstance(value, date) else str(value)}}
