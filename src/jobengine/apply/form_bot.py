@@ -826,6 +826,15 @@ def _name_rules(answers: Sequence[Answer], rules: Any, site: str, country: str) 
             a.rule, a.rule_text = found.name, found.instruction
 
 
+def _saved_by_words(rule: Any, saved: Sequence[Mapping[str, str]]) -> str | None:
+    """FORM-RULES-2: your saved answer to a question with one of the row's words."""
+    for words in rule.words:
+        found = saved_for(words, saved)
+        if found:
+            return found
+    return None
+
+
 def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
                  saved: Sequence[Mapping[str, str]]) -> Answer | None:
     """FORM-RULES: the answer a row that takes over gives, or None (the code answers). A row
@@ -860,7 +869,10 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
             return Answer(f, value=f.options[index], option=index, source="rule", **tag)
         if f.options:
             return Answer(f, note=f"no option carries your phone's dialling code {why}", **tag)
-    if "salary" in rule.value_from.lower() and not fr.QUOTED.search(rule.value_from):
+    mine = _saved_by_words(rule, saved) if "/answers" in rule.value_from.lower() else None
+    if mine is not None:  # FORM-RULES-2: your /answers by the row's words, before Config
+        value = mine
+    elif "salary" in rule.value_from.lower() and not fr.QUOTED.search(rule.value_from):
         # FEAT-04's own rules: per month or year as the box asks, its currency, a number box
         value, note = salary_for(f.label, f.kind, values)
         if value is None:
@@ -875,9 +887,10 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
         value = fr.value_for(rule, f.label, values, None, saved_for(f.label, saved))
     if value is None:
         return None  # not set: the code's own answer (or its reason) stays
+    src = "saved" if mine is not None else "rule"  # your own words are named as yours
     if f.kind == "number":
         digits = value if re.fullmatch(r"\d+(?:\.\d+)?", value) else figure(value)
-        return Answer(f, value=digits, source="rule", **tag) if digits else None
+        return Answer(f, value=digits, source=src, **tag) if digits else None
     if f.kind in ("select", "radio"):
         index = choice(f.options, value)
         for other in alternatives(f.label, value) if index is None else []:
@@ -886,8 +899,8 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
                 break
         if index is None:
             return None  # no option matches the row's value: the code tries its own way
-        return Answer(f, value=f.options[index], option=index, source="rule", **tag)
-    return Answer(f, value=value, source="rule", **tag)
+        return Answer(f, value=f.options[index], option=index, source=src, **tag)
+    return Answer(f, value=value, source=src, **tag)
 
 
 def _plan(fields: Sequence[Field], values: Mapping[str, str],
@@ -958,7 +971,11 @@ def _plan(fields: Sequence[Field], values: Mapping[str, str],
 
             ruled = form_rules.match(rules, f.label, f.kind, f.options, site,
                                      str(values.get("job_country") or ""))
-            if ruled is not None and ruled.takes_over:
+            # FORM-RULES-2 (22 Dec, Zinkworks): your saved /answer for the question (it holds
+            # the approved Answer bank rows too) wins over a row: a row only decides what you
+            # have not answered yourself. A Never touch row still wins.
+            if ruled is not None and ruled.takes_over and (
+                    ruled.action == form_rules.NEVER or saved_for(f.label, saved) is None):
                 given = _rule_answer(f, ruled, values, saved)
                 if given is not None:
                     out.append(given)
