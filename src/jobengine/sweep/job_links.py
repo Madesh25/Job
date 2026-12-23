@@ -1081,11 +1081,112 @@ def _on_page(deps: Deps, final: str, html: str, company: str, role: str, city: s
         found = _pick(deps, postings, role, city, country, how)
         if found is not None:
             return found
+    data = page_data_postings(final, html)
+    if data:  # FETCH-19 part C: the jobs are in the page's own data (Next.js)
+        rules = normalize.Rules.from_config(deps.s.sweep)
+        if _in_country(data, city, country) and any(
+                normalize.title_scope(p.title, rules) is None for p in data):
+            _listed()
+        found = _pick(deps, data, role, city, country, f"{how} data")
+        if found is not None:
+            return found
     for url in title_links(final, html, role, city, country)[:MAX_JOB_LINKS]:
         found = _job_page(deps, url, company, role, city, country, how, reads, site)
         if found is not None:
             return found
     return None
+
+
+# FETCH-19 part C (23 Dec, Ubique Systems): its /careers shows 10 jobs as links, but all its
+# jobs, with their descriptions, are in the page's own data (Next.js: __NEXT_DATA__, or the
+# self.__next_f chunks of a newer site).
+NEXT_DATA = re.compile(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', re.S)
+NEXT_F = re.compile(r'self\.__next_f\.push\(\[\s*\d+\s*,\s*("(?:[^"\\]|\\.)*")\s*\]\)', re.S)
+DATA_TITLE = ("title", "jobTitle", "job_title", "positionTitle")
+DATA_TEXT = ("description", "jobDescription", "job_description", "descriptionHtml",
+             "content", "body")
+DATA_PLACE = ("location", "locations", "locationName", "location_name", "city", "country",
+              "countryName", "workplace", "office", "offices")
+DATA_LINK = ("url", "absoluteUrl", "absolute_url", "jobUrl", "job_url", "applyUrl", "href")
+MAX_DATA_JOBS = 2000
+
+
+def _data_blobs(html: str) -> list[Any]:
+    """The JSON of the page's own data: __NEXT_DATA__, and each JSON line of the
+    self.__next_f chunks ("5:{...}")."""
+    blobs: list[Any] = []
+    for match in NEXT_DATA.finditer(html or ""):
+        try:
+            blobs.append(json.loads(match.group(1)))
+        except ValueError:
+            continue
+    chunks = []
+    for match in NEXT_F.finditer(html or ""):
+        try:
+            chunks.append(json.loads(match.group(1)))
+        except ValueError:
+            continue
+    for line in "".join(c for c in chunks if isinstance(c, str)).splitlines():
+        head, _, rest = line.partition(":")
+        if not rest or not head.isalnum():
+            continue
+        try:
+            blobs.append(json.loads(rest))
+        except ValueError:
+            continue
+    return blobs
+
+
+def _place_text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return ", ".join(_place_text(v) for v in value.values() if isinstance(v, (str, dict)))
+    if isinstance(value, list):
+        return "; ".join(_place_text(v) for v in value)
+    return ""
+
+
+def _data_job(base: str, node: dict[str, Any]) -> _Posting | None:
+    from jobengine.sweep.sources import ats
+
+    title = next((node[k] for k in DATA_TITLE if isinstance(node.get(k), str)), "")
+    if not title.strip() or len(title) > MAX_LINE:
+        return None
+    text = next((node[k] for k in DATA_TEXT if isinstance(node.get(k), str)), "")
+    place = "; ".join(t for t in (_place_text(node.get(k)) for k in DATA_PLACE) if t)
+    link = next((node[k] for k in DATA_LINK if isinstance(node.get(k), str)), "")
+    slug = node.get("slug")
+    if link:
+        url = urljoin(base, link)
+    elif isinstance(slug, str) and slug.strip():
+        url = (urljoin(base, slug) if "/" in slug
+               else f"{base.split('?')[0].split('#')[0].rstrip('/')}/{slug.strip()}")
+    else:
+        return None
+    if not (text or place) or not url.startswith("https://"):
+        return None
+    return replace(_PostingStub, title=title.strip(), url=url, location_text=place,
+                   description=(ats.html_to_text(text) or "") if "<" in text else text)
+
+
+def page_data_postings(base: str, html: str) -> list[_Posting]:
+    """The jobs in the page's own data: a title, a link (or a slug), and a place or a
+    description. The same title and place rules apply as to any job list (_pick)."""
+    if "__NEXT_DATA__" not in (html or "") and "self.__next_f" not in (html or ""):
+        return []
+    out: dict[tuple[str, str], _Posting] = {}
+    stack: list[Any] = _data_blobs(html)
+    while stack and len(out) < MAX_DATA_JOBS:
+        node = stack.pop()
+        if isinstance(node, dict):
+            job = _data_job(base, node)
+            if job is not None:
+                out.setdefault((job.title, job.url), job)
+            stack.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            stack.extend(v for v in node if isinstance(v, (dict, list)))
+    return list(out.values())
 
 
 def _careers_url(url: str) -> bool:
