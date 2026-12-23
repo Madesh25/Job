@@ -674,9 +674,23 @@ def _full_min(deps: Deps) -> int:
     return int(deps.s.screening.get("full_min_chars", 600))
 
 
+def _oracle_text(deps: Deps, url: str) -> str | None:
+    """FETCH-18 step 1.1 (23 Dec, JPMorganChase 210788300): an Oracle job page is a JavaScript
+    app with no text; its own public detail call has the whole job (fulltext.from_api)."""
+    if fulltext.oracle_detail_url(url) is None:
+        return None
+    from types import SimpleNamespace
+
+    return fulltext.from_api(SimpleNamespace(url=url, company=urlsplit(url).hostname or ""),
+                             deps.page)
+
+
 def _page_text(deps: Deps, url: str) -> str | None:
     from jobengine import http
 
+    oracle = _oracle_text(deps, url)
+    if oracle:
+        return oracle
     try:
         _final, html = deps.page(url)
     except http.HttpError as exc:
@@ -944,6 +958,8 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
         log.info("job page %s is in another country than %s", final, country)
         return None
     text = fulltext.extract(html) or ""
+    if len(text) < _full_min(deps):  # FETCH-18 step 1.1: an Oracle page's own detail call
+        text = _oracle_text(deps, final) or _oracle_text(deps, url) or text
     if len(text) < _full_min(deps) and deps.render is not None and (
             getattr(deps.render, "left", 1) > 0):
         # A job page built by JavaScript (Zoho Recruit, 2 Nov: Technopride)
