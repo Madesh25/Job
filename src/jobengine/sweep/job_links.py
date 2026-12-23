@@ -83,7 +83,8 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 10  # 9: a list the browser could not open is no check; 10: FETCH-18
+LOOKUP_VERSION = 11  # 9: a list the browser could not open is no check; 10: FETCH-18;
+# 11: FETCH-19 (a job list counts only with jobs of your kind on it)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -824,6 +825,37 @@ def job_list_page(html: str) -> bool:
     return False
 
 
+def our_list(html: str, rules: normalize.Rules) -> bool:
+    """FETCH-19 part B (23 Dec, Picnic): a job list counts as this job's list only when it
+    links at least one job of your kind (sweep.title_include, not title_exclude). Picnic's
+    Dutch pages for delivery and warehouse jobs are job lists, but an AI Platform Engineer
+    is never on them, so a miss there is no sign of a ghost job."""
+    soup = BeautifulSoup(html, "html.parser")
+    for a in soup.find_all("a", href=True):
+        texts = [a.get_text(" ", strip=True)]
+        texts += [h.get_text(" ", strip=True) for h in a.find_all(["h2", "h3", "h4", "h5"])]
+        for text in texts:
+            title = TITLE_SPLIT.split(text)[0] if text else ""
+            if title and len(title) <= MAX_LINE and normalize.title_scope(title, rules) is None:
+                return True
+    return False
+
+
+# FETCH-19 part B: an English job list first ("/en/vacancies"), other languages last; the
+# order is otherwise the page's own.
+ENGLISH_PATH = re.compile(r"(?:^|/)en(?:[-_][a-z]{2})?(?:/|$)|[?&](?:lang|locale|hl)=en\b", re.I)
+OTHER_LANGUAGE_PATH = re.compile(r"(?:^|/)(?:nl|pl|de|fr|es|it|pt|sv|da|fi|cs|ga)(?:[-_][a-z]{2})?"
+                                 r"(?:/|$)", re.I)
+
+
+def _language_rank(url: str) -> int:
+    parts = urlsplit(url)
+    where = f"{parts.path}?{parts.query}"
+    if ENGLISH_PATH.search(where):
+        return 0
+    return 2 if OTHER_LANGUAGE_PATH.search(parts.path) else 1
+
+
 def _short() -> None:
     _SHORT.hit = True
 
@@ -899,7 +931,7 @@ def careers_links(base: str, html: str) -> list[str]:
             url = urljoin(base, href).split("#")[0]
             if url.startswith("https://") and url.rstrip("/") != base.rstrip("/"):
                 out.append(url)
-    return list(dict.fromkeys(out))
+    return sorted(dict.fromkeys(out), key=_language_rank)
 
 
 def title_links(base: str, html: str, role: str, city: str | None,
@@ -1232,6 +1264,11 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
     searched = [False]  # FETCH-18 step 1.4: the search box is used once per job
     follow = [MAX_LIST_FOLLOW]  # a job list's next pages (FETCH-18 step 1.6)
     deepest = MAX_DEPTH + (1 if _homepage(careers) else 0)  # a homepage: one more click
+    rules = normalize.Rules.from_config(deps.s.sweep)
+    # FETCH-19 B: the first page read is a homepage, or not a job list of your kind (Picnic's
+    # saved page was a Dutch list of technician jobs): a list of your kind found from it is
+    # saved as the careers page instead.
+    start_ours: list[bool | None] = [True if _homepage(careers) else None]
     while queue and reads[0] > 0:
         url, how, depth = queue.pop(0)
         if render.page_key(url) in seen:
@@ -1248,10 +1285,16 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
             found = _from_eightfold(deps, site, company, role, city, country)
             if found is not None:
                 return found
-        if job_list_page(html):
+        listing = job_list_page(html)
+        ours = listing and our_list(html, rules)
+        if start_ours[0] is None:
+            start_ours[0] = not ours
+        if ours:
             _listed()
-            if better is not None and not better and depth and _homepage(careers):
-                better.append(final)  # the job list a homepage leads to: the careers page
+            if better is not None and not better and depth and start_ours[0]:
+                # the job list of your kind a homepage (or a wrong saved page) leads to
+                better.append(final)
+        if listing:
             for link in page_links(final, html):
                 if follow[0] > 0 and render.page_key(link) not in seen and employer_page(
                         link, company):
@@ -1291,7 +1334,7 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                 # jobs were skipped as ghosts. A list the browser could not open is no check.
                 _partial()
             else:
-                if job_list_page(html):
+                if job_list_page(html) and our_list(html, rules):
                     _listed()
                 found = _on_page(deps, final, html, company, role, city, country, how, boards,
                                  reads, careers)
@@ -1689,6 +1732,24 @@ def blocks(found: Found, board: str, old_url: str | None) -> list[str]:
     return out
 
 
+TAKEN_BACK = ("the earlier note that it is not on the company's own job list is taken back "
+              "(the bot's look-up got better: the list it read may hold no jobs like this "
+              "one). The job is looked up once more.")
+
+
+def _take_back(deps: Deps, misses: dict[str, list[str]]) -> None:
+    """FETCH-19 part B (23 Dec): the jobs noted "not on its own job list (likely a ghost
+    job)" before a better look-up get a newer note that takes it back, so the autopilot no
+    longer leaves them alone (it reads only the latest site check note), and are looked up
+    once more. A job still missing then gets a new note."""
+    today = deps.today.isoformat()
+    for page_id in misses:
+        try:
+            deps.repo.append_body(page_id, [f"{NOTE} ({today}): {TAKEN_BACK}"])
+        except Exception as exc:  # a deleted page, or Notion did not answer: no harm
+            log.info("direct job links: ghost note not taken back on %s: %s", page_id, exc)
+
+
 def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         progress: Callable[[str], None] | None = None) -> Result:
     """Give each open alert row of `boards` its own link on the company's site.
@@ -1759,6 +1820,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         # came from the bugs fixed, and a second miss would skip the job by itself.
         log.info("direct job links: lookup version %s -> %s: %d jobs looked up again once",
                  saved.get("version"), LOOKUP_VERSION, len(tried))
+        _take_back(deps, misses)
         tried, no_board, misses, unread_rows = {}, {}, {}, {}
         sites = {k: v for k, v in sites.items() if v.get("url")}
     incomplete = _incomplete(deps.state, deps.today)
