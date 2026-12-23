@@ -1049,8 +1049,130 @@ def _from_workday(deps: Deps, url: str, company: str, role: str, city: str | Non
     return _pick(deps, postings, role, city, country, how)
 
 
+# FETCH-18 step 1.3 (23 Dec, Netflix): the job system runs on the company's own domain
+# (Eightfold at explore.jobs.netflix.net) and the bot stopped at jobs.netflix.com. An
+# Eightfold site found on the way is read through its public search and job calls, as pages
+# (the same public GETs its own page makes); the exact job had 5,131 characters there.
+EIGHTFOLD_MARK = re.compile(r"eightfold|vscdn\.net", re.I)
+EIGHTFOLD_DOMAIN = re.compile(r"[\"']domain[\"']\s*:\s*[\"']([\w.-]+\.[a-z]{2,})[\"']", re.I)
+
+
+@dataclass(frozen=True)
+class _Posting:
+    """A posting as _pick reads it (title, place, link, description)."""
+
+    title: str = ""
+    url: str = ""
+    location_text: str = ""
+    description: str = ""
+    description_is_snippet: bool = False
+
+
+_PostingStub = _Posting()
+
+
+def eightfold_site(final: str, html: str, careers: str) -> tuple[str, str] | None:
+    """(host, company domain) when the page is an Eightfold career site, else None."""
+    from jobengine.sweep.sources import ats
+
+    board = ats.board_from_url(final)
+    if board is not None and board.ats == "eightfold":
+        return board.host or "", board.token
+    parts = urlsplit(final)
+    if not parts.path.startswith("/careers") or not EIGHTFOLD_MARK.search(html or ""):
+        return None
+    named = EIGHTFOLD_DOMAIN.search(html)
+    domain = named.group(1) if named else ".".join(
+        (urlsplit(careers).hostname or "").split(".")[-2:])
+    return (parts.hostname or "", domain.lower()) if domain else None
+
+
+def eightfold_search_url(host: str, domain: str, role: str, country: str | None) -> str:
+    from jobengine.sweep.sources import ats
+
+    params = {"domain": domain, "query": role, "location": country or "", "start": 0,
+              "num": ats.EIGHTFOLD_PAGE, "sort_by": "relevance"}
+    return f"https://{host}{ats.EIGHTFOLD_APIS[0]}?{urlencode(params)}"
+
+
+def eightfold_job_url(host: str, domain: str, job_id: str) -> str:
+    from jobengine.sweep.sources import ats
+
+    return f"https://{host}{ats.EIGHTFOLD_APIS[0]}/{job_id}?{urlencode({'domain': domain})}"
+
+
+def _from_eightfold(deps: Deps, site: tuple[str, str], company: str, role: str,
+                    city: str | None, country: str | None) -> Found | None:
+    from jobengine import http
+    from jobengine.sweep.sources import ats
+
+    host, domain = site
+    try:
+        _final, body = deps.page(eightfold_search_url(host, domain, role, country))
+        positions = ats._eightfold_positions(json.loads(body))
+    except (http.HttpError, ValueError) as exc:
+        log.info("Eightfold jobs of %s not read: %s", company, exc)
+        return None
+    postings = []
+    for job in positions:
+        job_id = str(job.get("id") or job.get("display_job_id") or "")
+        title = str(job.get("name") or job.get("title") or job.get("posting_name") or "")
+        if not job_id or not title:
+            continue
+        link = str(job.get("canonicalPositionUrl") or job.get("positionUrl") or "")
+        url = urljoin(f"https://{host}", link) if link else \
+            f"https://{host}/careers/job/{job_id}?domain={domain}"
+        text = ats.html_to_text(job.get("job_description")) or ""
+        if len(text) < _full_min(deps) and same_title(title, role, city, country):
+            try:  # the job's own public call has its description
+                _final, body = deps.page(eightfold_job_url(host, domain, job_id))
+                text = ats.html_to_text(json.loads(body).get("job_description")) or text
+            except (http.HttpError, ValueError, AttributeError) as exc:
+                log.info("Eightfold job %s of %s not read: %s", job_id, company, exc)
+        postings.append(replace(_PostingStub, title=title, url=url, description=text,
+                                location_text=ats._eightfold_location(job)))
+    if _in_country(postings, city, country):
+        _listed()
+    return _pick(deps, postings, role, city, country, "company job system")
+
+
+# FETCH-18 step 1.6 (23 Dec): Ubique Systems' /careers lists 158 open positions over several
+# pages, and only the first was read; Picnic's homepage was kept as its careers page while
+# its jobs are two clicks on (jobs.picnic.app/en/vacancies). A job list's next pages are
+# followed (up to MAX_LIST_FOLLOW, on top of MAX_SITE_PAGES), a homepage gets one more click,
+# and the job list found from a homepage is remembered as the careers page.
+MAX_LIST_FOLLOW = 15
+NEXT_TEXT = re.compile(r"^(?:next(?: page)?|more jobs|load more|show more|[›»>]+|\d{1,2}|"
+                       r"następna|dalej|nast[eę]pna strona|volgende|weiter|suivant|siguiente)$",
+                       re.I)
+NEXT_HREF = re.compile(r"[?&](?:page|p|pg|pagenumber|page_number|offset|start|from)=\d+|"
+                       r"/page/\d+/?$", re.I)
+
+
+def page_links(base: str, html: str) -> list[str]:
+    """The links to a job list's other pages ("2", "Next", "?page=3", "/page/2")."""
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[str] = []
+    here = base.split("#")[0]
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        text = a.get_text(" ", strip=True)
+        if not href or href.startswith(("#", "mailto:", "javascript:")):
+            continue
+        if NEXT_TEXT.match(text) or (NEXT_HREF.search(href) and len(text) <= 12):
+            url = urljoin(base, href).split("#")[0]
+            if url.startswith("https://") and url != here and same_site(url, base):
+                out.append(url)
+    return list(dict.fromkeys(out))
+
+
+def _homepage(url: str) -> bool:
+    return urlsplit(url).path.strip("/") == ""
+
+
 def from_site(deps: Deps, careers: str, company: str, role: str, city: str | None,
-              country: str | None, boards: dict[str, Any]) -> Found | None:
+              country: str | None, boards: dict[str, Any],
+              better: list[str] | None = None) -> Found | None:
     """Open the careers page and look for the job like you would: its job board, its job
     links, its search box, then the pages it links to ("Careers", "Vacancies", ...), up to
     MAX_DEPTH clicks and MAX_SITE_PAGES pages. A careers page that shows its jobs only with
@@ -1072,6 +1194,8 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
     queue: list[tuple[str, str, int]] = [(careers, "careers page", 0)]
     seen: set[str] = set()
     searched = [False]  # FETCH-18 step 1.4: the search box is used once per job
+    follow = [MAX_LIST_FOLLOW]  # a job list's next pages (FETCH-18 step 1.6)
+    deepest = MAX_DEPTH + (1 if _homepage(careers) else 0)  # a homepage: one more click
     while queue and reads[0] > 0:
         url, how, depth = queue.pop(0)
         if render.page_key(url) in seen:
@@ -1083,8 +1207,23 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
         except http.HttpError as exc:
             log.info("careers page not read %s: %s", urlsplit(url).hostname, exc)
             continue
+        site = eightfold_site(final, html, careers)  # FETCH-18 step 1.3
+        if site is not None and site[0]:
+            found = _from_eightfold(deps, site, company, role, city, country)
+            if found is not None:
+                return found
         if job_list_page(html):
             _listed()
+            if better is not None and not better and depth and _homepage(careers):
+                better.append(final)  # the job list a homepage leads to: the careers page
+            for link in page_links(final, html):
+                if follow[0] > 0 and render.page_key(link) not in seen and employer_page(
+                        link, company):
+                    follow[0] -= 1
+                    reads[0] += 1
+                    queue.insert(0, (link, how, depth))
+                elif follow[0] <= 0 and render.page_key(link) not in seen:
+                    _partial()  # more pages than read: a miss is no sign of a ghost job
         found = _on_page(deps, final, html, company, role, city, country, how, boards, reads,
                          careers)
         if found is not None:
@@ -1122,11 +1261,11 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                                  reads, careers)
                 if found is not None:
                     return found
-        if depth >= MAX_DEPTH:
+        if depth >= deepest:
             continue
         ask = search_url(final, html, role)
         if ask:
-            queue.append((ask, "careers page search", MAX_DEPTH))
+            queue.append((ask, "careers page search", deepest))
         elif _may_search(deps, searched, renders, depth, html):
             # FETCH-18 step 1.4 (the user's yes, 23 Dec): a job search built with JavaScript
             # (no plain search link): the role is typed into its own search box (render.py)
@@ -1679,7 +1818,15 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             careers = careers_page(company, country, page_id)
             if careers:
                 careers_seen[page_id] = careers
-                found = from_site(deps, careers, company, role, city, country, job_boards)
+                better: list[str] = []
+                found = from_site(deps, careers, company, role, city, country, job_boards,
+                                  better)
+                key = company_key(company)
+                if better and key not in deps.careers:  # FETCH-18 step 1.6: not the homepage
+                    with lock:
+                        sites[key] = {"url": better[0], "date": deps.today.isoformat()}
+                    log.info("careers page of %s is now %s (its homepage led there)",
+                             company, better[0])
         # With a careers page read, a search for the exact job finds no more (30 Oct:
         # 0 of 20), so the searches go to the next companies instead.
         if found is None and not careers and search():
