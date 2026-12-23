@@ -25,8 +25,12 @@ FETCH-16 (21 Dec): rows whose title starts with a lead-in ("De Rijksoverheid zoe
 Privacy Infrastructure Engineer") lose it (normalize.without_lead_in), and their Dedupe key is
 built again.
 
+FETCH-17 (23 Dec): JustJoin IT rows saved as Poland with no city whose link names a place
+abroad ("...-porto-devops", "...-ad-dauha-devops") get Skip (reason Other) and a note naming
+the place, while still New or Screened (normalize.justjoin_city, the rule new rows follow).
+
 The pass runs until it has gone through every row once (Bot State `sweep.tidy_links`, now
-version 5, so it runs once more on DEV); a row that could not be written is tried at the next
+version 6, so it runs once more on DEV); a row that could not be written is tried at the next
 /fetch.
 """
 
@@ -39,7 +43,9 @@ from urllib.parse import urlsplit
 
 from jobengine.notion_repo import JobsRepo, select_filter
 from jobengine.sweep.normalize import (
+    Rules,
     dedupe_key,
+    justjoin_city,
     without_cut,
     without_lead_in,
     without_pay,
@@ -55,7 +61,7 @@ from jobengine.sweep.sources.gmail_alerts import (
 log = logging.getLogger("jobengine.sweep")
 
 KEY = "sweep.tidy_links"  # bot_state: {"version": n, "done": true}
-VERSION = 5  # 2: FETCH-09, cut titles; 3: FETCH-10, the pay; 4: FETCH-14; 5: FETCH-16
+VERSION = 6  # 2: FETCH-09; 3: FETCH-10, the pay; 4: FETCH-14; 5: FETCH-16; 6: FETCH-17
 EARLIER = "Earlier link"
 LEFT_OUT = "its mail tracking link, left out (FETCH-07)"
 
@@ -68,6 +74,7 @@ class Result:
     paid: list[str] = field(default_factory=list)  # "Company, Role": the pay left out (FETCH-10)
     placed: list[str] = field(default_factory=list)  # "Company, Role": no place (FETCH-14)
     led: list[str] = field(default_factory=list)  # "Company, Role": no lead-in (FETCH-16)
+    abroad: list[str] = field(default_factory=list)  # "Company, Role (place)": FETCH-17
     failed: int = 0
 
 
@@ -122,7 +129,24 @@ def _unpaid(values: dict[str, Any]) -> dict[str, Any]:
             "Dedupe key": dedupe_key(str(values.get("Company") or ""), clean, city, country)}
 
 
-def run(repo: JobsRepo, state: Any) -> Result:
+ABROAD_NOTE = ("Not in Poland (FETCH-17, {day}): the JustJoin IT link names {place}, not a "
+               "Polish city, so this job is outside your target countries. Skipped; if it is "
+               "in Poland after all, set the City and Screen verdict back.")
+OPEN_STATUSES = ("New", "Screened")
+
+
+def _abroad(values: dict[str, Any], rules: Rules | None) -> str:
+    """The place a saved JustJoin IT row's link names abroad, or "" (FETCH-17)."""
+    if rules is None or values.get("Board") != "JustJoin IT" or values.get("City") \
+            or values.get("Country") != "Poland" or values.get("Status") not in OPEN_STATUSES \
+            or values.get("Screen verdict") == "Skip":
+        return ""
+    country, _city, place = justjoin_city(str(values.get("URL") or ""), rules)
+    return place if country is None else ""
+
+
+def run(repo: JobsRepo, state: Any, rules: Rules | None = None,
+        day: str = "") -> Result:
     """Tidy the rows of the boards with a search page (IrishJobs). Once: see `done`."""
     result = Result()
     if done(state):
@@ -149,6 +173,13 @@ def run(repo: JobsRepo, state: Any) -> Result:
     for page_id, values in repo.query_rows(None):  # FETCH-10: every board
         label = f"{values.get('Company')}, {values.get('Role')}"
         try:
+            place = _abroad(values, rules)
+            if place:  # FETCH-17: a JustJoin IT job abroad saved as Poland
+                repo.update(page_id, {"Screen verdict": "Skip", "Skip reason": "Other"})
+                repo.append_body(page_id, [ABROAD_NOTE.format(day=day or "23 Dec",
+                                                              place=place.title())])
+                result.abroad.append(f"{label} ({place})")
+                continue
             props = _unpaid(values)
             if props:
                 repo.update(page_id, props)
@@ -161,9 +192,9 @@ def run(repo: JobsRepo, state: Any) -> Result:
     if state is not None and not result.failed:
         state.set(KEY, {"version": VERSION, "done": True})
     if result.urls or result.lines or result.titles or result.paid or result.placed \
-            or result.led:
+            or result.led or result.abroad:
         log.info("old rows tidied: %d URLs, %d earlier-link lines, %d cut titles, %d titles "
-                 "without the pay, %d without the place, %d without a lead-in",
-                 len(result.urls), result.lines, len(result.titles), len(result.paid),
-                 len(result.placed), len(result.led))
+                 "without the pay, %d without the place, %d without a lead-in, %d JustJoin IT "
+                 "jobs abroad skipped", len(result.urls), result.lines, len(result.titles),
+                 len(result.paid), len(result.placed), len(result.led), len(result.abroad))
     return result

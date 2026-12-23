@@ -642,6 +642,42 @@ def place_allowed(country: str | None, city: str | None, active: Iterable[str],
         country == REMOTE_COUNTRY and city == REMOTE_CITY and bool(rules.remote_regions))
 
 
+# FETCH-17 (23 Dec, /fetch on DEV): JustJoin IT alert jobs abroad (JellyLabs in Ad-Dauha,
+# emagine in Porto, Stockholm, Bengaluru) were saved as Poland with no city: the board's home
+# country is used when the card names no place. Its links end in "-<city>-<category>"
+# (".../jellylabs-tech-devops-engineer-sre-ad-dauha-devops"). When the card gives no city,
+# the city is read there: a Polish city the rules know keeps the job in Poland (with that
+# city); a remote link stays as it was; anything else is not taken as Poland, and the skip
+# names the place, so a Polish town the rules do not know is never lost without a note.
+JUSTJOIN_LINK = re.compile(r"justjoin\.it/(?:job-offer|offers)/([a-z0-9-]+)", re.I)
+JUSTJOIN_REMOTE = frozenset(("remote", "zdalnie", "zdalna", "zdalnie-remote"))
+
+
+def justjoin_place(url: str | None) -> list[str]:
+    """The words before the category at the end of a JustJoin IT link, or [] (another link)."""
+    found = JUSTJOIN_LINK.search(url or "")
+    if not found:
+        return []
+    words = [w for w in found.group(1).lower().split("-") if w]
+    return words[:-1] if len(words) > 1 else []  # the last word is the category ("devops")
+
+
+def justjoin_city(url: str | None, rules: Rules) -> tuple[str | None, str | None, str]:
+    """(country, city, place words) from a JustJoin IT link: a known Polish city, else
+    (None, None, the last place words) to name in the skip; ("", "", "") for no reading."""
+    words = justjoin_place(url)
+    if not words:
+        return "", "", ""
+    if words[-1] in JUSTJOIN_REMOTE:
+        return "", "", ""
+    for size in (3, 2, 1):
+        country, city = detect_location(" ".join(words[-size:]), rules)
+        if country and city:
+            return country, city, " ".join(words[-size:])
+    name = words[-2:] if len(words) >= 2 and len(words[-2]) <= 3 else words[-1:]
+    return None, None, " ".join(name)
+
+
 def normalize(
     raw: RawPosting, rules: Rules, active_countries: Iterable[str]
 ) -> Job | Skipped:
@@ -652,6 +688,14 @@ def normalize(
     if reposter(raw.company, rules):
         return Skipped(raw, REPOSTER)
     country, city = place(raw.location_text, rules, raw.location_area)
+    if city is None and raw.board == "JustJoin IT":  # FETCH-17: the city at the link's end
+        linked, linked_city, words = justjoin_city(raw.url, rules)
+        if linked:
+            country, city = linked, linked_city
+        elif linked is None:
+            foreign = foreign_place(words, "")
+            return Skipped(raw, f"country not active ({foreign})" if foreign else
+                           f"location not recognised ({words}, from the JustJoin IT link)")
     if country is None:
         return Skipped(raw, f"location not recognised ({raw.location_text or 'empty'})")
     if not place_allowed(country, city, active_countries, rules):

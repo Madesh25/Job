@@ -987,7 +987,7 @@ def run_sweep(
     # (IrishJobs), once; nothing is opened.
     if repo and not tidy_links.done(state):
         try:
-            tidy_links.run(repo, state)
+            tidy_links.run(repo, state, rules, f"{today:%d %b}")
         except Exception:  # never fail a sweep over the clean-up
             log.exception("tidying old tracking links failed")
 
