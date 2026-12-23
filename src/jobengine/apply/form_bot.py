@@ -1538,7 +1538,7 @@ async ({ref, value, permit, alts}) => {
 # apply/form_submit.py presses a Submit, after every check of the auto-submit gate.
 JUSTJOIN = ("justjoin.it",)
 OPEN_JS = r"""
-(pressed) => {
+({pressed, switched}) => {
   if (!/(^|\.)justjoin\.it$/.test(location.hostname)) { return 'not justjoin'; }
   const words = n => (n.innerText || n.value || n.textContent || '').replace(/\s+/g, ' ').trim();
   const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
@@ -1564,18 +1564,34 @@ OPEN_JS = r"""
   if (dialog) {
     /* APPLY-15: "Attach a message for the employer" only shows the message box. On
        JustJoin IT it is a switch: a label around a hidden input (or a role switch); a button
-       in older pages. It is pressed only while it is off. */
+       in older pages. It is pressed only while it is off. Fourth retest (22 Dec 00:01 IST):
+       the report said "message box shown" while the switch stayed off: what is said now is
+       what the page shows on the next pass (a box to type in, or not). */
     if ([...dialog.querySelectorAll('textarea')].some(shown)) {
-      return done.concat('open').join(', ');
+      return done.concat(switched ? 'message box shown' : 'open').join(', ');
     }
     const message = [...dialog.querySelectorAll('label, button, [role=button], [role=switch]')]
       .filter(shown).find(b => /^attach a message( for the employer)?$/i.test(words(b)) &&
         !b.form && b.type !== 'submit');
-    const on = message && (message.getAttribute('aria-checked') === 'true' ||
-      (message.control && message.control.checked));
-    if (!message || on) { return done.concat('open').join(', '); }
-    message.click();
-    return done.concat('message box shown').join(', ');
+    if (!message) {
+      return done.concat(switched ? 'message switch did not open' : 'open').join(', ');
+    }
+    const knob = message.control || message.querySelector('input, [role=switch]');
+    const on = message.getAttribute('aria-checked') === 'true' || !!(knob && (knob.checked ||
+      knob.getAttribute('aria-checked') === 'true'));
+    if (on) {  /* on: its box may still be on its way; never pressed off again */
+      return done.concat(switched > 2 ? 'message switch on, no message box' :
+        'waiting for the message box').join(', ');
+    }
+    if (!switched) {
+      message.click();
+      return done.concat('message switch pressed').join(', ');
+    }
+    if (switched === 1 && knob && knob !== message) {  /* still off: its own input, once */
+      knob.click();
+      return done.concat('message switch pressed again').join(', ');
+    }
+    return done.concat('message switch did not open').join(', ');
   }
   if (pressed) { return done.concat('waiting for the form').join(', '); }  /* Apply once */
   const apply = deep('button').filter(shown).find(b => /^(apply|aplikuj)$/i.test(words(b)) &&
@@ -1841,17 +1857,28 @@ def _wait_for_form(page: Any, before: Sequence[Field],
     return found
 
 
+MAX_OPEN_PASSES = 6
+OPEN_ENDS = ("message box shown", "message switch did not open", "message switch on, no "
+             "message box", "open", "no apply button", "not justjoin")
+
+
 def _open_justjoin(page: Any) -> str:
     """APPLY-15: decline the cookies, open the dialog, switch on its message box; up to three
     passes (the dialog can take a moment). One line for the report: what was done, once."""
     done: list[str] = []
-    for _ in range(3):
-        parts = str(page.evaluate(OPEN_JS, "opened" in done)).split(", ")
+    switched = 0
+    for _ in range(MAX_OPEN_PASSES):
+        parts = str(page.evaluate(OPEN_JS, {"pressed": "opened" in done,
+                                            "switched": switched})).split(", ")
         done += [p for p in parts if p and p not in done]
         page.wait_for_timeout(SETTLE_MS)
-        if parts[-1] in ("message box shown", "open", "no apply button", "not justjoin"):
+        if parts[-1] in ("message switch pressed", "message switch pressed again"):
+            switched += 1
+        elif parts[-1] == "waiting for the message box":
+            switched += 1 if switched else 0
+        elif parts[-1] in OPEN_ENDS:
             break
-    for quiet in ("open", "waiting for the form"):
+    for quiet in ("open", "waiting for the form", "waiting for the message box"):
         if len(done) > 1 and quiet in done:
             done.remove(quiet)
     return ", ".join(done) or "nothing to open"

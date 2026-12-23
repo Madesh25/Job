@@ -420,14 +420,18 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
     # APPLY-15 retest (21 Dec): and inside the opened dialog, "Attach a message for the
     # employer", which only shows the message box.
-    assert re.findall(r"\.click\(", opener) == [".click(", ".click(", ".click("]
+    # APPLY-15 fourth retest (22 Dec): when the label press left the switch off, its own
+    # input (the label's control) is pressed once; never one that is on.
+    assert re.findall(r"\.click\(", opener) == [".click(", ".click(", ".click(", ".click("]
+    assert "knob.click();" in opener and "switched === 1 && knob && knob !== message" in opener
+    assert "if (on) {" in opener
     assert "if (decline) { decline.click(); done.push('cookies declined'); }" in opener
     assert "apply.click();" in opener and "if (pressed) {" in opener  # the page's Apply once
     assert "message.click();" in opener and "b.type !== 'submit'" in opener
     # APPLY-15 third retest (21 Dec 22:32 IST): the message switch is a label around a hidden
     # input; it is pressed only while it is off, and only with exactly these words.
     assert "/^attach a message( for the employer)?$/i" in opener
-    assert "if (!message || on) {" in opener
+    assert "if (!message) {" in opener
     assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in opener
     assert "!b.form && !b.closest('form, [role=dialog], dialog')" in opener
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent|checkbox",
