@@ -473,6 +473,16 @@ sweep:
     # and 20 Nov while they were about half of each /fetch's Google searches (5,000 free a
     # month, then $14 per 1,000). Turn on again when /fetch logs show result links.
     google_copy: false
+    # FETCH-18 step 2 (your decision, 23 Dec): when the company's own site has nothing, the
+    # description is read from a copy on one of these public job boards, for reading and
+    # screening only (sweep/copy_boards.py); applying stays on the company's site. Never
+    # LinkedIn or JustJoin IT. A board is added only after its terms and robots.txt were
+    # checked, with the date of that check. NoFluffJobs: read by /fetch since 5 Oct (FETCH 4);
+    # its robots.txt is read and respected at every use; terms check date: still to be filled
+    # in by you.
+    copy_boards:
+      - board: NoFluffJobs
+        checked: ""
     # Careers pages built by JavaScript are opened in a browser, at most this many per
     # sweep (6 per job), when Playwright is installed (in every Docker build since 30 Oct).
     # Only short pages are opened: a long page is not one that JavaScript fills in.

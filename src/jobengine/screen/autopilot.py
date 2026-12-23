@@ -238,6 +238,26 @@ def _candidates(desk: Desk) -> tuple[list[JobRow], int]:
     return [r for r in desk.all_ranked() if r.screen_verdict in AUTO_VERDICTS], room
 
 
+# FETCH-18 step 2 (your decision, 23 Dec): a job whose company job list was read in full
+# without it ("not on <company>'s own job list (likely a ghost job ...)") keeps that note and
+# shows it in /pending, but the autopilot never approves it by itself: it waits for you.
+GHOST_LEFT = "left in /pending for you: not on the company's own job list (likely a ghost job)"
+
+
+def ghost_note(body: list[str]) -> str:
+    """The "not on its own job list" note of a page (job_links), or ""."""
+    return next((b for b in reversed(body) if b.startswith("Company site check (")
+                 and "own job list" in b and "ghost job" in b
+                 and "could not be checked" not in b), "")
+
+
+def _ghost(desk: Desk, row: JobRow) -> bool:
+    try:
+        return bool(desk.repo and ghost_note(desk.repo.read_body(row.page_id)))
+    except Exception:  # Notion did not answer: the job goes on as before
+        return False
+
+
 def _count_approval(desk: Desk) -> None:
     desk.state.set(DAY_KEY, {"date": desk.today().isoformat(),
                              "count": approved_today(desk) + 1})
@@ -381,6 +401,10 @@ def _finish(desk: Desk, lines: list[str], progress: Progress) -> list[Reply]:
     for row in rows:
         if done >= room:
             break
+        if _ghost(desk, row):  # FETCH-18 step 2: never approved by the autopilot itself
+            reports.append(JobReport(row.page_id, row.company, row.role,
+                                     row.screen_verdict or "", row.url, resume=GHOST_LEFT))
+            continue
         progress(f"Job {done + 1} of {min(room, len(rows))}: resume, contacts and drafts for "
                  f"{row.company}")
         report = _prepare_safely(desk, row)

@@ -246,6 +246,7 @@ class Result:
     deleted: list[str] = field(default_factory=list)  # reposted jobs deleted (4 Nov)
     boards_learned: list[str] = field(default_factory=list)  # job boards learned (13 Nov)
     same: list[str] = field(default_factory=list)  # the link is another row's: skipped (16 Nov)
+    copies: list[str] = field(default_factory=list)  # FETCH-18 step 2: read from a copy
 
 
 @dataclass
@@ -1673,7 +1674,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                      else "not on its job list" if getattr(_CHECK, "read", False)
                      else "its site could not be checked", closest())
             missing(page_id, values, company, role, board)
-            return None
+            return copy_of(page_id, company, role, city, country)
         learn(company, [found.url, careers])  # its job board is read in every /fetch now
         other = row_with_link(deps.repo, found.url, page_id)
         if other is not None and str(values.get("Screen verdict") or "Unscreened") == "Unscreened":
@@ -1704,6 +1705,27 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         log.info("%s row %s: direct link %s (%s)%s", board, page_id, found.url, found.how,
                  ", its description was on the page already" if has_it else "")
         return f"{company}, {role} ({found.how})"
+
+    def copy_of(page_id: str, company: str, role: str, city: Any, country: Any) -> str | None:
+        """FETCH-18 step 2 (your decision, 23 Dec): the company's site gave nothing, so a copy
+        on an allowed public job board is read, for reading and screening only. The row's URL
+        stays: auto-apply never opens the copy (copy_boards.py)."""
+        from jobengine.sweep import copy_boards
+
+        if not copy_boards.allowed(deps.s):
+            return None
+        found = copy_boards.find(deps.s, deps.page, company, role, city, country,
+                                 _full_min(deps), fulltext.blocked_hosts(deps.s))
+        if found is None:
+            return None
+        with lock:
+            deps.repo.append_body(page_id, copy_boards.blocks(found))
+            if with_body is not None:
+                with_body.add(page_id)
+            result.copies.append(f"{company}, {role} ({found.board})")
+        log.info("%s, %s: description read from its copy on %s (for reading only): %s",
+                 company, role, found.board, found.url)
+        return f"{company}, {role} (copy on {found.board}, for reading only)"
 
     def missing(page_id: str, values: dict[str, Any], company: str, role: str,
                 board: str) -> None:
