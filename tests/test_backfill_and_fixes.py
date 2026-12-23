@@ -28,8 +28,12 @@ def test_saved_rows_waiting_for_a_description_get_it():
     ])
     read = []
     filled = backfill.fill_waiting(repo, lambda url: read.append(url) or (url, PAGE), set())
-    assert filled == ["Co p1, DevOps Engineer"]
-    assert read == ["https://www.pracuj.pl/praca/x,oferta,1"]  # never LinkedIn, never p3/p4
+    # FETCH-18 step 1.2 (23 Dec): p3's page holds no full description (an empty source
+    # line), so it is read too; never LinkedIn, never p4 (screened)
+    assert filled == ["Co p1, DevOps Engineer", "Co p3, DevOps Engineer"]
+    assert read[0] == "https://www.pracuj.pl/praca/x,oferta,1"
+    assert all("adzuna.pl" in u for u in read[1:])  # p3's Adzuna page
+    assert not any("linkedin" in u or "oferta,4" in u for u in read)
     assert any("Kubernetes" in block for block in repo.rows["p1"]["body"])
     assert repo.rows["p2"]["body"] == []
 
