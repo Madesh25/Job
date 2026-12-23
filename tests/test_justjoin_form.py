@@ -157,6 +157,7 @@ def stubborn(input_works):
         f'</label><input type="checkbox" id="sw" {knob}>')
 
 
+@browser
 @pytest.mark.parametrize("input_works", [True, False])
 def test_the_report_says_what_the_switch_really_did(tmp_path, monkeypatch, input_works):
     monkeypatch.setattr(form_bot, "SETTLE_MS", 200)
