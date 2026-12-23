@@ -1049,8 +1049,43 @@ def _from_workday(deps: Deps, url: str, company: str, role: str, city: str | Non
     return _pick(deps, postings, role, city, country, how)
 
 
+# FETCH-18 step 1.6 (23 Dec): Ubique Systems' /careers lists 158 open positions over several
+# pages, and only the first was read; Picnic's homepage was kept as its careers page while
+# its jobs are two clicks on (jobs.picnic.app/en/vacancies). A job list's next pages are
+# followed (up to MAX_LIST_FOLLOW, on top of MAX_SITE_PAGES), a homepage gets one more click,
+# and the job list found from a homepage is remembered as the careers page.
+MAX_LIST_FOLLOW = 15
+NEXT_TEXT = re.compile(r"^(?:next(?: page)?|more jobs|load more|show more|[›»>]+|\d{1,2}|"
+                       r"następna|dalej|nast[eę]pna strona|volgende|weiter|suivant|siguiente)$",
+                       re.I)
+NEXT_HREF = re.compile(r"[?&](?:page|p|pg|pagenumber|page_number|offset|start|from)=\d+|"
+                       r"/page/\d+/?$", re.I)
+
+
+def page_links(base: str, html: str) -> list[str]:
+    """The links to a job list's other pages ("2", "Next", "?page=3", "/page/2")."""
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[str] = []
+    here = base.split("#")[0]
+    for a in soup.find_all("a", href=True):
+        href = str(a["href"]).strip()
+        text = a.get_text(" ", strip=True)
+        if not href or href.startswith(("#", "mailto:", "javascript:")):
+            continue
+        if NEXT_TEXT.match(text) or (NEXT_HREF.search(href) and len(text) <= 12):
+            url = urljoin(base, href).split("#")[0]
+            if url.startswith("https://") and url != here and same_site(url, base):
+                out.append(url)
+    return list(dict.fromkeys(out))
+
+
+def _homepage(url: str) -> bool:
+    return urlsplit(url).path.strip("/") == ""
+
+
 def from_site(deps: Deps, careers: str, company: str, role: str, city: str | None,
-              country: str | None, boards: dict[str, Any]) -> Found | None:
+              country: str | None, boards: dict[str, Any],
+              better: list[str] | None = None) -> Found | None:
     """Open the careers page and look for the job like you would: its job board, its job
     links, its search box, then the pages it links to ("Careers", "Vacancies", ...), up to
     MAX_DEPTH clicks and MAX_SITE_PAGES pages. A careers page that shows its jobs only with
@@ -1071,6 +1106,8 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
     renders = [MAX_RENDERS_PER_JOB]
     queue: list[tuple[str, str, int]] = [(careers, "careers page", 0)]
     seen: set[str] = set()
+    follow = [MAX_LIST_FOLLOW]  # a job list's next pages (FETCH-18 step 1.6)
+    deepest = MAX_DEPTH + (1 if _homepage(careers) else 0)  # a homepage: one more click
     while queue and reads[0] > 0:
         url, how, depth = queue.pop(0)
         if render.page_key(url) in seen:
@@ -1084,6 +1121,16 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
             continue
         if job_list_page(html):
             _listed()
+            if better is not None and not better and depth and _homepage(careers):
+                better.append(final)  # the job list a homepage leads to: the careers page
+            for link in page_links(final, html):
+                if follow[0] > 0 and render.page_key(link) not in seen and employer_page(
+                        link, company):
+                    follow[0] -= 1
+                    reads[0] += 1
+                    queue.insert(0, (link, how, depth))
+                elif follow[0] <= 0 and render.page_key(link) not in seen:
+                    _partial()  # more pages than read: a miss is no sign of a ghost job
         found = _on_page(deps, final, html, company, role, city, country, how, boards, reads,
                          careers)
         if found is not None:
@@ -1121,11 +1168,11 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                                  reads, careers)
                 if found is not None:
                     return found
-        if depth >= MAX_DEPTH:
+        if depth >= deepest:
             continue
         ask = search_url(final, html, role)
         if ask:
-            queue.append((ask, "careers page search", MAX_DEPTH))
+            queue.append((ask, "careers page search", deepest))
         for link in careers_links(final, html)[:MAX_LIST_PAGES + 1]:
             if employer_page(link, company) and _ours(link, careers, company):
                 queue.append((link, "careers page", depth + 1))
@@ -1646,7 +1693,15 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             careers = careers_page(company, country, page_id)
             if careers:
                 careers_seen[page_id] = careers
-                found = from_site(deps, careers, company, role, city, country, job_boards)
+                better: list[str] = []
+                found = from_site(deps, careers, company, role, city, country, job_boards,
+                                  better)
+                key = company_key(company)
+                if better and key not in deps.careers:  # FETCH-18 step 1.6: not the homepage
+                    with lock:
+                        sites[key] = {"url": better[0], "date": deps.today.isoformat()}
+                    log.info("careers page of %s is now %s (its homepage led there)",
+                             company, better[0])
         # With a careers page read, a search for the exact job finds no more (30 Oct:
         # 0 of 20), so the searches go to the next companies instead.
         if found is None and not careers and search():
