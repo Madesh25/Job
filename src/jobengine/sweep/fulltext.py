@@ -90,6 +90,23 @@ def blocked_hosts(s: Settings) -> tuple[str, ...]:
     return tuple(str(h).strip().lower() for h in cfg.get("blocked_hosts") or () if str(h).strip())
 
 
+def wants_json(url: str) -> bool:
+    """A job system's own detail or search call, which answers JSON only (FETCH-19 part A,
+    23 Dec: Oracle answers HTTP 406 to a request that does not accept JSON, and Eightfold's
+    search answers application/json, which a plain page reader refuses)."""
+    from jobengine.sweep.sources import ats
+
+    path = urlsplit(url).path
+    return API_PATH in path or any(path.startswith(api) for api in ats.EIGHTFOLD_APIS)
+
+
+def page_getter(s: Settings) -> PageGetter:
+    """The page reader of /fetch: public pages, never a blocked site, and JSON only for the
+    job systems' own calls (wants_json)."""
+    return lambda url: http.get_page(url, s=s, blocked=blocked_hosts(s),
+                                     accept_json=wants_json(url))
+
+
 # The answers of a site that refuses the bot (not a missing page: 404 is one job's problem).
 REFUSED = (401, 403)
 
