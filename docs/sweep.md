@@ -584,6 +584,25 @@ the company's site. What the look-up does now:
    once more. The /fetch summary says "Full description for X of Y new jobs" and lists each
    new job without one with its reason (up to 30; the Run Log page has them all).
 
+## FETCH-18 on real sites (FETCH-19, 23 Dec)
+
+The retest after FETCH-18 found 227 jobs still waiting. What changed:
+
+1. The page reader accepts JSON from the job systems' own calls (Oracle's detail call,
+   Eightfold's search). Oracle answered HTTP 406 without it.
+2. A careers page counts as the job's list only when it links at least one job of your kind
+   (`sweep.title_include`). A list of other jobs (Picnic's Dutch delivery and warehouse
+   pages) makes the job "could not be checked", never a ghost job. English lists are tried
+   first, and a careers page is saved only when it is such a list. The earlier ghost notes
+   are taken back once, and those jobs are looked up again.
+3. Jobs inside a careers page's own data (Next.js: `__NEXT_DATA__`, `self.__next_f`) are
+   read with the same title and place rules (Ubique Systems).
+4. When the look-up gets better, the saved jobs tried in the last 7 days are read again once.
+5. The new jobs of a /fetch are looked up first. The afternoon check (also `/runnow check`)
+   may go on with the jobs still waiting for `sweep.job_links.backlog_seconds` (450; a /fetch
+   keeps `max_seconds`, 150). The summary says "Own job link found: 2 of 13 looked up, 67
+   wait for the next /fetch".
+
 ## Closed jobs leave the list in every /fetch (10 Nov)
 
 Your request: a job whose link gives "404" should not stay in /pending. After the direct

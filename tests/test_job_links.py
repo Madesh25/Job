@@ -193,7 +193,7 @@ def test_a_fetch_runs_the_link_search_for_the_alert_boards():
     s = settings()
     calls = []
 
-    def links(repo, config, state, today, boards, with_body, progress, companies):
+    def links(repo, config, state, today, boards, with_body, progress, companies, first=None):
         calls.append(boards)
         assert companies  # Target Companies: their Careers URL comes first
         return job_links.Result(labels=["Dune Data, DevOps Engineer (web search)"], tried=2)
@@ -579,7 +579,9 @@ def test_a_job_cut_short_by_the_budget_is_looked_up_next_sweep():
 
 def test_the_summary_says_how_many_wait_for_the_next_fetch():
     summary = SweepSummary(direct_links=[], direct_links_tried=40, direct_links_again=12)
-    assert "12 not finished" in summary.friendly_text()
+    assert "12 wait for the next /fetch" in summary.friendly_text()  # FETCH-19 E
+    assert "0 of 28 alert jobs looked up" in summary.friendly_text()
+    assert "0 of 28 looked up, 12 wait for the next /fetch" in summary.short_text()
 
 
 def test_a_slow_source_is_left_out_and_the_fetch_goes_on(monkeypatch):

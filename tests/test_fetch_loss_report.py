@@ -202,7 +202,7 @@ def test_the_short_fetch_message_has_only_what_happened_and_what_needs_you():
         "✅ Job search finished", "",
         "\U0001F195 New jobs: 19 (\U0001F1F5\U0001F1F1 8 · \U0001F1F3\U0001F1F1 7 · "
         "\U0001F1EE\U0001F1EA 4)",
-        "\U0001F3AF Own job link found: 6 of 17 jobs looked up",
+        "\U0001F3AF Own job link found: 6 of 17 looked up",
         "\U0001F9F9 Closed jobs taken off your list: 32",
         "\U0001F501 Seen before: 67 · \U0001F6AB Not for you: 903", "",
         "⚠️ For you:",
