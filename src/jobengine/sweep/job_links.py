@@ -559,6 +559,7 @@ def _board_postings(deps: Deps, name: str, board: Any, role: str) -> list[Any]:
         return postings
     except http.HttpError as exc:
         log.info("job board of %s not read: %s", name, exc)
+        _unread(f"{name}'s job board", exc)
         return []
     except SafetyError as exc:  # 2 Nov: HSBC and Qualcomm (Eightfold) stopped the whole job
         log.info("job board of %s not read: %s", name, exc)
@@ -749,6 +750,14 @@ def _incomplete(state: Any, today: date) -> set[str]:
 def _partial() -> None:
     """The company's job list needed the browser, and no browser page was left for it."""
     _CHECK.partial = True
+
+
+def _unread(what: str, exc: Exception) -> None:
+    """FETCH-18 step 1.5 (23 Dec, Bayer): a job list that refused the bot or did not answer
+    (HTTP 401, 403, 429, 5xx, no answer) was not read: a miss is then no sign of a ghost job."""
+    status = getattr(exc, "status", None)
+    if status is None or status in REFUSED_STATUS or status >= 500:
+        _CHECK.unread = f"{what}: {f'HTTP {status}' if status else 'no answer'}"
 
 
 def _listed() -> None:
@@ -1450,6 +1459,8 @@ def _gone(deps: Deps, url: str) -> str | None:
 
 
 REFUSED_STATUS = (401, 403, 429)
+UNREAD = "unread"  # bot_state part: rows whose company job list did not answer, by day
+RETRY_UNREAD = 2  # times such a row is looked up again at the next /fetch
 
 
 def _noting_refusals(page: Callable[[str], Any]) -> Callable[[str], Any]:
@@ -1464,6 +1475,7 @@ def _noting_refusals(page: Callable[[str], Any]) -> Callable[[str], Any]:
                 refused = getattr(_CHECK, "refused", None)
                 if refused is not None:
                     refused.add(urlsplit(url).hostname or "")
+            _unread(urlsplit(url).hostname or url, exc)
             raise
     return read
 
@@ -1537,6 +1549,9 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     misses = {k: v for k, v in misses.items() if v}
     noted: dict[str, str] = {k: v for k, v in (saved.get("noted") or {}).items()
                              if str(v) > cutoff}
+    unread_rows: dict[str, list[str]] = {  # FETCH-18 step 1.5: lists that did not answer
+        k: [d for d in v if str(d) > cutoff] for k, v in (saved.get(UNREAD) or {}).items()
+        if isinstance(v, list)}
     incomplete = _incomplete(deps.state, deps.today)
     job_boards: dict[str, Any] = {}
     allowed = int(cfg.get("max_searches", DEFAULT_MAX_SEARCHES)) if deps.llm else 0
@@ -1712,9 +1727,32 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         today = deps.today.isoformat()
         unscreened = str(values.get("Screen verdict") or "Unscreened") == "Unscreened"
         seen = getattr(_CHECK, "seen", False)
+        unread = getattr(_CHECK, "unread", "")
         why = ""
         if seen:
             why = "the job is on its job list, but its page could not be read"
+        elif unread:
+            # FETCH-18 step 1.5 (23 Dec): Bayer's Workday answered HTTP 429 in that /fetch, and
+            # the page said "not on Bayer's own job list (likely a ghost job)". A refused or
+            # unread list is "could not be checked", and the job is looked up again at the
+            # next /fetch (at most RETRY_UNREAD times).
+            with lock:
+                days = unread_rows.setdefault(page_id, [])
+                if today not in days:
+                    days.append(today)
+                again = len(days) <= RETRY_UNREAD
+                if again:
+                    tried.pop(page_id, None)
+                    result.again += 1
+                result.unchecked += 1
+                if noted.get(page_id) != today:
+                    noted[page_id] = today
+                    deps.repo.append_body(page_id, [
+                        f"{NOTE} ({today}): {company}'s own site could not be checked (its "
+                        f"job list did not answer the bot: {unread}). "
+                        + ("It is looked up again at the next /fetch." if again else
+                           "The job waits for /jd.")])
+            return
         elif not getattr(_CHECK, "read", False):
             # P5 / F25-12 (4 Dec, Lufthansa Systems from Adzuna): the note did not say which
             # step failed; now it names the careers page that did not answer, or says none
@@ -1773,6 +1811,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             _CHECK.read = False
             _CHECK.seen = False
             _CHECK.partial = False
+            _CHECK.unread = ""
             _CHECK.refused = set()
             _SEEN.titles = {}
             try:
@@ -1801,5 +1840,6 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         deps.state.set(KEY, {"tried": tried, DESCRIBED: described, "no_board": no_board,
                              "sites": sites,
                              MISSES: misses, "noted": noted, "no_company": no_company,
+                             UNREAD: {k: v for k, v in unread_rows.items() if v},
                              "version": LOOKUP_VERSION})
     return result
