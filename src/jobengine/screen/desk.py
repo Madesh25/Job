@@ -1111,9 +1111,13 @@ class Desk:
                      "/jd <link> to screen it fully."]
         else:
             match = [gaps_line(row, body), why_line(row, body, self.irish_permits(row))]
+        from jobengine.screen.autopilot import ghost_note
+
+        ghost = ["\u26a0\ufe0f Not on the company's own job list when checked (likely a ghost "
+                 "job): the autopilot leaves it to you."] if ghost_note(body) else []
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
                  f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
-                 *([ADZUNA_ONLY] if adzuna else [])]
+                 *([ADZUNA_ONLY] if adzuna else []), *ghost]
         if row.url:
             lines.append(short_link(row.url) or row.url)
         keys = []
