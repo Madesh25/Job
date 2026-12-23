@@ -177,6 +177,8 @@ class Field:
     required: bool = False
     frame: int = 0  # index in page.frames (a form inside an iframe)
     hint: str = ""  # the field's own name, id and autocomplete ("first_name", "resume")
+    # APPLY-20 B: an upload named only by a button word: what is around it (full report)
+    context: str = ""
 
 
 def words_of(f: Field) -> str:
@@ -1202,6 +1204,12 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     if open_questions:
         lines += ["", "Answer a question once and every later form gets it, in your words:",
                   f"/answer {_short(question(open_questions[0].field.label))} = <your answer>"]
+    unnamed = [a.field for a in result.answers if a.field.kind == "file" and a.field.context]
+    if unnamed and not short:  # APPLY-20 B: what the page holds, for the next fix
+        lines += ["", "🔎 Upload boxes named only by a button word (what is around each, for "
+                  "the next fix):"]
+        lines += [f"- {_short(f.label) or '(no name)'}: {_short(f.context, 600)}"
+                  for f in unnamed]
     if result.blocked:
         lines += ["", f"🛡 Blocked {len(result.blocked)} request(s) the page tried to send "
                   "(nothing reaches the company in a dry run)."]
@@ -1339,6 +1347,26 @@ READ_JS = r"""
       }
     }
     return '';
+  };
+  // APPLY-20 part B (23 Dec, Egnyte on Jobvite, third try at the names): an upload still
+  // named only by a button word gets what is around it, 3 levels up: each box's tag, id and
+  // classes, its visible text and the text of the box just before it. Only words the page
+  // shows: a typed value is never in it (innerText holds no field values).
+  const BUTTON_ONLY = new RegExp('^((choose|select|browse|upload|attach|add|drop)' +
+    '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here)?$', 'i');
+  const seenText = n => n && !n.matches('style, script, noscript, template') && shown(n) ?
+    (n.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  const around = el => {
+    const out = [];
+    for (let p = el.parentElement, d = 0; p && p !== document.body && d < 3;
+      p = p.parentElement, d++) {
+      const cls = (p.getAttribute('class') || '').split(/\s+/).filter(Boolean).slice(0, 2);
+      const tag = p.tagName.toLowerCase() + (p.id ? '#' + p.id : '') +
+        (cls.length ? '.' + cls.join('.') : '');
+      const before = seenText(p.previousElementSibling);
+      out.push(tag + ' "' + seenText(p) + '"' + (before ? ' after "' + before + '"' : ''));
+    }
+    return out.join(' < ');
   };
   const labelOf = el => {
     const parts = [];
@@ -1479,8 +1507,9 @@ READ_JS = r"""
         if (shownValue) { options = text(shownValue) ? [text(shownValue)] : []; break; }
       }
     }
+    const context = kind === 'file' && (!label || BUTTON_ONLY.test(label)) ? around(el) : '';
     fields.push({ref: ref, kind: kind, label: label, options: options, required: required,
-      hint: hint});
+      hint: hint, context: context});
   }
   return {fields: fields, blockers: blockers, title: document.title || '',
           applyLinks: applyLinks};
@@ -2041,7 +2070,8 @@ def _read(page: Any, links: list[str] | None = None) -> tuple[list[Field], list[
             title = found.get("title") or ""
         fields = [Field(ref=f["ref"], kind=f["kind"], label=f["label"],
                         options=tuple(f.get("options") or ()), required=bool(f.get("required")),
-                        frame=index, hint=str(f.get("hint") or ""))
+                        frame=index, hint=str(f.get("hint") or ""),
+                        context=str(f.get("context") or ""))
                   for f in found.get("fields") or []]
         if len(fields) > len(best):
             best = fields
