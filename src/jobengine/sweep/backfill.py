@@ -81,7 +81,10 @@ def fill_waiting(
         if on_blocked and page_id in known:
             continue  # waits for /jd; the site will not answer next time either
         checked += 1
-        if repo.has_body(page_id):
+        # FETCH-18 step 1.2 (23 Dec, T-Mobile's NoFluffJobs link, 3,299 characters on its
+        # page): a row with only a snippet or a "Company site check" note has a body too, and
+        # was never read. Only a full newest description (SCREEN-09's mark) is done.
+        if _full_now(repo, page_id, full_min):
             continue
         label = f"{values.get('Company')}, {values.get('Role')}"
         if on_blocked:
