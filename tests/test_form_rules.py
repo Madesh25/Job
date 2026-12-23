@@ -139,7 +139,10 @@ def test_a_date_box_gets_only_a_date():
     dated = one(Field("a", "date", "Start date"), rules,
                 values={**VALUES, "earliest_start": "2027-02-01"})
     assert (dated.value, dated.source) == ("2027-02-01", "rule")
-    assert one(Field("a", "date", "Start date"), rules).source != "rule"
+    # APPLY-19 (22 Dec): no start date set: today plus the notice period (VALUES: 30 days)
+    from datetime import date, timedelta
+    assert one(Field("a", "date", "Start date"), rules).value == (
+        date.today() + timedelta(days=30)).isoformat()
 
 
 def test_choose_option_dial_code_from_your_phone():
