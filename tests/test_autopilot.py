@@ -51,7 +51,9 @@ def test_one_run_approves_builds_finds_contacts_and_drafts(tmp_path):
     assert "Autopilot done: 7 jobs approved (4 Apply high, 3 Apply normal)." in summary
     assert ("2. Vistula Cloud, DevOps Engineer (Apply high): resume saved, 4 contacts, "
             "DRY RUN: 4 drafts not created") in summary
-    assert "Drafts are in Gmail and never sent by themselves" in summary
+    # AUTO-MON-09 (23 Dec): a dry run creates no draft, and the summary says so
+    assert autopilot.DRAFTS_DRY_RUN in summary
+    assert "Drafts are in Gmail" not in summary
     # A job without a description goes back to /pending and does not use an approval.
     assert "Vistula Cloud, Platform Engineer (Apply normal): resume not built" in summary
     assert desk.repo.rows["already-screened"]["Status"] == "Screened"

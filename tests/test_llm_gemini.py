@@ -219,7 +219,9 @@ def test_batch_screens_at_once_when_screening_runs_on_gemini():
     deps = fake_deps(s)
     deps.llm(None).batch_ok = lambda _stage: False
     got = batch.submit(s, deps, date(2026, 10, 1))
-    assert got.errors[0] == batch.NO_GEMINI_BATCH
+    # the fake AI has no model name: the line still says why (AUTO-MON-09)
+    assert got.errors[0] == batch.NO_GEMINI_BATCH.format(model="a model without a batch")
+    assert "Config model.score" not in got.errors[0]
     assert {r.page_id: r.verdict for r in got.results} == normal
     assert deps.state.get(batch.STATE_KEY) is None  # no batch waits
 

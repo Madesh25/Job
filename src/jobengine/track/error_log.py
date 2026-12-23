@@ -71,6 +71,12 @@ CAUSES: tuple[tuple[str, re.Pattern[str]], ...] = (
         r"|token has been expired|token expired|authentication", re.I)),
     ("Refuses the bot (403)", re.compile(
         _code("403") + r"|forbidden|refused the bot|blocks the bot|access denied", re.I)),
+    # AUTO-MON-09 (22 Dec): a Notion table the bot cannot see answers 404 too: it is not
+    # gone, it is not connected to the bot's integration.
+    ("Notion table not connected to the bot (404)", re.compile(
+        r"(?:api\.notion\.com|data_sources?/|databases?/|notion)\S*.*(?:" + _code("404") +
+        r"|object_not_found)|object_not_found|form rules not read.*\b404\b"
+        r"|" + _code("404") + r".*(?:api\.notion\.com|data_sources?/)", re.I)),
     ("Page gone (404)", re.compile(_code("404|410") + r"|not found|page gone", re.I)),
     # 20 Nov: "browser page did not answer in 60 s" was Other.
     ("Timeout", re.compile(r"timed? ?out|timeout|deadline|did not answer in|no answer in",
