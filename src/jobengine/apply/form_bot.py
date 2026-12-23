@@ -39,7 +39,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -826,6 +826,56 @@ def _name_rules(answers: Sequence[Answer], rules: Any, site: str, country: str) 
             a.rule, a.rule_text = found.name, found.instruction
 
 
+# APPLY-19 (22 Dec, Egnyte on Jobvite): "What is your current availability to join our team?"
+# cleared the notice period typed into it (a date box, or a list). A date box gets a date:
+# apply.earliest_start when it is one, else today plus your notice period; a list gets the
+# option nearest your notice period.
+_PERIOD = re.compile(r"(\d+)\s*(?:-\s*\d+\s*)?(day|week|month|dni|dzie|tydz|tygod|mies|"
+                     r"dag|we{1,2}k|maand)", re.I)
+_NOW = re.compile(r"\b(immediate\w*|asap|right away|now|at once|od zaraz|natychmiast|direct)\b",
+                  re.I)
+
+
+START_WORDS = re.compile(r"\b(start\w*|availab\w*|join\w*|notice|earliest|begin\w*)\b")
+
+
+def notice_days(text: str | None) -> int | None:
+    """Days in a notice period ("90 days", "3 months", "2 weeks", "immediately"), or None."""
+    words = str(text or "")
+    found = _PERIOD.search(words)
+    if found:
+        unit = found.group(2).lower()
+        size = 30 if unit.startswith(("month", "mies", "maand")) else \
+            7 if unit.startswith(("week", "tydz", "tygod", "wee", "wek")) else 1
+        return int(found.group(1)) * size
+    return 0 if _NOW.search(words) else None
+
+
+def start_date(values: Mapping[str, str], today: date | None = None) -> str:
+    """The first day you can start, as YYYY-MM-DD: apply.earliest_start when it is a date,
+    else today plus the notice period; "" when neither says."""
+    start = str(values.get("earliest_start") or "").strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start):
+        return start
+    days = notice_days(values.get("notice_period"))
+    if days is None:
+        return ""
+    return ((today or date.today()) + timedelta(days=days)).isoformat()
+
+
+def nearest_period(options: Sequence[str], days: int) -> int | None:
+    """The option whose period is nearest `days` (a tie: the longer one), or None."""
+    best: tuple[int, int] | None = None
+    for i, option in enumerate(options):
+        have = notice_days(option)
+        if have is None or norm(option).startswith("select"):
+            continue
+        gap = (abs(have - days), -have)
+        if best is None or gap < (abs(best[1] - days), -best[1]):
+            best = (i, have)
+    return best[0] if best else None
+
+
 def _dial_answer(f: Field, values: Mapping[str, str], tag: Mapping[str, str],
                  why: str) -> Answer:
     """APPLY-18: a phone's country list gets your own phone's dialling code, never the job's
@@ -902,10 +952,9 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
             return Answer(f, note=f"{note or NO_SALARY_SET} {why}", **tag)
         if f.kind not in ("select", "radio"):
             return Answer(f, value=value, source="rule", **tag)
-    elif f.kind == "date":  # a date box takes only a date: apply.earliest_start when it is one
-        start = str(values.get("earliest_start") or "").strip()
-        return (Answer(f, value=start, source="rule", **tag)
-                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", start) else None)
+    elif f.kind == "date":  # a date box takes only a date (APPLY-19)
+        start = start_date(values)
+        return Answer(f, value=start, source="rule", **tag) if start else None
     else:
         value = fr.value_for(rule, f.label, values, None, saved_for(f.label, saved))
     if value is None:
@@ -920,6 +969,8 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
             index = choice(f.options, other)
             if index is not None:
                 break
+        if index is None and notice_days(value) is not None:  # APPLY-19: "3 months" for 90 days
+            index = nearest_period(f.options, notice_days(value) or 0)
         if index is None:
             return None  # no option matches the row's value: the code tries its own way
         return Answer(f, value=f.options[index], option=index, source=src, **tag)
@@ -1031,12 +1082,22 @@ def _plan(fields: Sequence[Field], values: Mapping[str, str],
             # an answer the box cleared ("the form cleared it"). The reason, never the AI.
             out.append(Answer(f, note=NO_SALARY_SET))
             continue
+        if value is None and f.kind == "date" and START_WORDS.search(norm(f.label)):
+            value, source = start_date(values) or None, "profile"  # APPLY-19: a start date
         if value is None:
             out.append(Answer(f, note=PERSONAL_NOTE if PERSONAL.search(norm(f.label))
                               else "no answer yet"))
             continue
         if source == "profile" and value == values.get("english"):
             value = without_note(value)  # the note is for you, not the form
+        if f.kind == "date" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+            # APPLY-19: a date box clears words ("90 days"): a start date, or the reason
+            start = start_date(values) if START_WORDS.search(norm(f.label)) else ""
+            if not start:
+                out.append(Answer(f, note="a date box, and your answer is not a date: fill it "
+                                          "yourself"))
+                continue
+            value = start
         if f.kind == "number" and not re.fullmatch(r"\d+(?:\.\d+)?", value.strip()):
             # APPLY-12 retest (21 Dec, Zinkworks): a saved salary answer with words and a
             # figure was typed into a digits-only box ("the form did not take the answer").
@@ -1098,6 +1159,13 @@ def _why(a: Answer) -> str:
     return SOURCES.get(a.source, a.source) + (f"; Form rule: {a.rule}" if a.rule else "")
 
 
+def _what_was_typed(a: Answer) -> str:
+    """APPLY-19: a box that cleared the answer says what kind of box it is and what was typed."""
+    if a.note != CLEARED_NOTE or not (a.value or "").strip():
+        return ""
+    return f' (a {a.field.kind} box; "{_short(a.value or "", 40)}" was typed)'
+
+
 def report(result: Result, job: str = "", short: bool = False) -> str:
     """The Telegram text: what was filled and from where, what is left for you. `short`
     (S10, 23 Nov): without the list of filled fields (the screenshot shows them, the full
@@ -1129,7 +1197,7 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     if left:
         lines.append("")
         lines += [f"{'❗' if a.field.required else '❓'} {_short(a.field.label)}: {a.note}"
-                  for a in left]
+                  + _what_was_typed(a) for a in left]
     open_questions = [a for a in left if a.note.startswith("no answer yet")]
     if open_questions:
         lines += ["", "Answer a question once and every later form gets it, in your words:",
@@ -1256,13 +1324,17 @@ READ_JS = r"""
   const headingBefore = (el, skip) => {
     const fillable = 'input:not([type=hidden]):not([type=submit]):not([type=button]), ' +
       'textarea, select';
-    for (let n = el, d = 0; n && n !== document.body && d < 6; n = n.parentElement, d++) {
+    // APPLY-19 retest (22 Dec 00:02 IST, Egnyte): an upload was named "}" (the last line
+    // of a <style> block): only words a person sees count, with at least two letters.
+    const UNSEEN = 'style, script, noscript, template, link, meta';
+    for (let n = el, d = 0; n && n !== document.body && d < 8; n = n.parentElement, d++) {
       for (let s = n.previousElementSibling; s; s = s.previousElementSibling) {
+        if (s.matches(UNSEEN) || !shown(s)) { continue; }
         if (s.matches(fillable) || s.querySelector(fillable)) { return ''; }
         const lines = (s.innerText || '').replace(ICON_TEXT, ' ').split('\n')
           .map(t => t.replace(/\s+/g, ' ').trim())
-          .filter(t => t && t.length <= 80 && !skip.test(t) && !ID_ONLY.test(t) &&
-            !UPLOAD_FROM.test(t));
+          .filter(t => t && t.length <= 80 && /[A-Za-z\u00c0-\u024f].*[A-Za-z\u00c0-\u024f]/.test(t)
+            && !skip.test(t) && !ID_ONLY.test(t) && !UPLOAD_FROM.test(t));
         if (lines.length) { return lines[lines.length - 1]; }
       }
     }
