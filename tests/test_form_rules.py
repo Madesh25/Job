@@ -265,3 +265,40 @@ def test_rules_form_and_test_commands(desk):  # noqa: F811
 def test_rules_form_without_a_table(desk):  # noqa: F811
     desk.form_rules_rows = None
     assert "no Form rules table" in talk(desk, "/rules form").sent[0][1]
+
+
+# ---------------------------------------------------------------- FORM-RULES-2
+
+
+SALARY_ROW = row("Expected salary (yearly)", "expected salary; salary expectations",
+                 **{"Value from": "your /answers start: the salary for the job's country"})
+
+
+def test_your_saved_answer_wins_over_a_row():
+    """FORM-RULES-2 (22 Dec 00:11 IST, Zinkworks): a new-style row decided before your saved
+    answer, and an empty Config salary row wiped it out."""
+    rules = rules_of(SALARY_ROW)
+    box = Field("s", "number", "What is your expected salary range for this role?")
+    saved = [{"q": "What is your expected salary range?", "a": "my saved words 123"}]
+    got = one(box, rules, values={}, saved=saved)
+    assert (got.value, got.source, got.note) == ("123", "saved", "")
+    assert got.rule == "Expected salary (yearly)"  # the row is still named
+    assert "(your saved answer; Form rule: Expected salary (yearly))" in form_bot.report(
+        Result(url="u", answers=[got]))
+    without = one(box, rules, values={}, saved=[])  # no saved answer: the row decides
+    assert without.value is None and "Form rule: Expected salary (yearly)" in without.note
+
+
+def test_a_never_touch_row_still_wins_over_a_saved_answer():
+    rules = rules_of(row("Referral", "referral code", "Never touch"))
+    got = one(Field("r", "text", "Referral code"), rules,
+              saved=[{"q": "Referral code", "a": "ABC"}])
+    assert got.value is None and got.note == "left alone (Form rule: Referral)"
+
+
+def test_a_rows_answers_are_looked_up_by_its_own_words_before_config():
+    rules = rules_of(SALARY_ROW)
+    box = Field("s", "text", "Expected salary (gross, EUR)")  # not your question's words
+    saved = [{"q": "Salary expectations", "a": "my saved words"}]
+    got = one(box, rules, values={}, saved=saved)
+    assert (got.value, got.source) == ("my saved words", "saved")
