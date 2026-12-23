@@ -97,7 +97,7 @@ def test_written_properties_for_a_clean_job(s, deps):
     assert row["Salary"] == "16 000 - 21 000 PLN gross per month"
     assert row["Years required"] == "3+ years"
     assert row["Tech stack"] == ["Kubernetes", "Terraform", "AWS"]
-    assert "Skip reason" not in row and "Gaps" not in row
+    assert row.get("Skip reason") == "" and "Gaps" not in row  # SCREEN-18: "" clears it
     body = row["body"]
     start = body.index("Screening (V16, 2026-10-01)")
     assert body[start + 1:start + 5] == [
@@ -114,7 +114,7 @@ def test_written_properties_for_a_clean_job(s, deps):
 def test_skip_rows_record_reason_and_gaps(s, deps):
     run(s, deps)
     go = deps.repo.rows["pl-learning-go"]
-    assert (go["Screen verdict"], go.get("Skip reason")) == ("Apply normal", None)
+    assert (go["Screen verdict"], go.get("Skip reason")) == ("Apply normal", "")  # cleared
     assert go["Gaps"] == "Go services in production"  # the tool once, inside its requirement
     assert go["Contract type"] == "Both"
     polish = deps.repo.rows["pl-polish-required"]  # "Fluent Polish is required": no AI used

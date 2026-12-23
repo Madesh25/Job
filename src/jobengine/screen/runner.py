@@ -338,6 +338,10 @@ def plan_props(
         props["Status"] = "Screened"
     if result.skip_reason:
         props["Skip reason"] = result.skip_reason
+    elif result.verdict != "Skip":
+        # SCREEN-18 (23 Dec): a job screened again keeps no old Skip reason ("" clears it;
+        # notion_repo leaves a None out of the write)
+        props["Skip reason"] = ""
     props["Language required"] = language_required(ext)
     props["Contract type"] = contract_type(row.country, ext)
     props["Sponsorship"] = SPONSORSHIP_LABELS.get(ext.sponsorship_value, "Not mentioned")
@@ -628,12 +632,36 @@ def remote_rescreen(deps: ScreenDeps) -> list[JobRow]:
         if values.get("Status") != "Screened" or values.get("Screen verdict") != "Skip" \
                 or str(values.get("City") or "") == "Remote":
             continue
-        deps.repo.update(pid, {"Screen verdict": "Unscreened", "Skip reason": None})
-        out.append(job_row(pid, {**values, "Screen verdict": "Unscreened", "Skip reason": None}))
+        # SCREEN-18: "" clears the select; None was left out of the write by notion_repo
+        deps.repo.update(pid, {"Screen verdict": "Unscreened", "Skip reason": ""})
+        out.append(job_row(pid, {**values, "Screen verdict": "Unscreened", "Skip reason": ""}))
     deps.state.set(REMOTE_RESCREEN_KEY, {"done": True})
     if out:
         log.info("SCREEN-17: %d jobs skipped as Fully remote are screened again", len(out))
     return out
+
+
+# SCREEN-18 (23 Dec): the jobs SCREEN-17 screened again (Leaseweb, Dot Collective, two of
+# CMT.AI) got their new verdict but kept "Fully remote" as Skip reason: cleared once.
+SKIP_REASON_CLEAN_KEY = "screen.skip_reason_clean"  # bot_state: {"done": true}
+
+
+def clean_skip_reasons(deps: ScreenDeps) -> int:
+    """Once: an old Skip reason on a job whose verdict is no longer Skip is cleared."""
+    assert deps.repo is not None
+    if not deps.write or deps.state is None or (deps.state.get(SKIP_REASON_CLEAN_KEY) or {}).get(
+            "done"):
+        return 0
+    cleaned = 0
+    for pid, values in deps.repo.query_rows(select_filter("Skip reason", fit.FULLY_REMOTE)):
+        if values.get("Screen verdict") in ("Skip", "Unscreened", None, ""):
+            continue
+        deps.repo.update(pid, {"Skip reason": ""})
+        cleaned += 1
+    deps.state.set(SKIP_REASON_CLEAN_KEY, {"done": True})
+    if cleaned:
+        log.info("SCREEN-18: the old Skip reason cleared on %d screened jobs", cleaned)
+    return cleaned
 
 
 def screen_pending(
@@ -652,6 +680,7 @@ def screen_pending(
     used = daily.used_today(deps.state, today)
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
     again = remote_rescreen(deps)
+    clean_skip_reasons(deps)
     every = unscreened_rows(deps, today)
     first = {r.page_id for r in again}
     rows = again + [r for r in every if in_scope(r, scope, today) and r.page_id not in first]

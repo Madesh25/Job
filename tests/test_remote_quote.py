@@ -87,7 +87,7 @@ def test_jobs_skipped_as_fully_remote_are_screened_again_once():
     again = runner.remote_rescreen(Deps(repo, state))
     assert [r.page_id for r in again] == ["cmt"]
     assert repo.rows["cmt"]["Screen verdict"] == "Unscreened"
-    assert repo.rows["cmt"]["Skip reason"] is None
+    assert repo.rows["cmt"]["Skip reason"] == ""  # SCREEN-18: "" clears it in Notion
     assert repo.rows["cmt"]["Status"] == "Screened"
     for pid in ("board-remote", "applied", "dutch"):  # the board said Remote; past Screened
         assert repo.rows[pid]["Screen verdict"] == "Skip"
