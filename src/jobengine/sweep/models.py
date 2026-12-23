@@ -318,6 +318,9 @@ class SweepSummary:
     no_company: list[str] = field(default_factory=list)  # the alert showed no company
     reposted: list[str] = field(default_factory=list)  # reposting sites' jobs deleted (4 Nov)
     details_filled: list[str] = field(default_factory=list)  # Target Companies columns (5 Nov)
+    new_checked: int = 0  # FETCH-18 step 3: new jobs whose page was read at the end
+    new_full: int = 0  # ... with a full description
+    new_without: list[str] = field(default_factory=list)  # "Company, Role (place): why"
     not_on_site_yet: int = 0  # not on the company's site at the first check
     site_unchecked: int = 0  # the company's site could not be checked
     tidied: tuple[int, int, int] | None = None  # old descriptions: checked, rewritten, left
@@ -381,6 +384,9 @@ class SweepSummary:
             for c in (self.countries or sorted(self.new_by_country)))
         lines = ["✅ Job search finished", "",
                  f"\U0001F195 New jobs: {self.new}" + (f" ({flags})" if flags else "")]
+        if self.new_checked:  # FETCH-18 step 3
+            lines.append(f"\U0001F4C4 Full description for {self.new_full} of "
+                         f"{self.new_checked} new jobs")
         if self.direct_links_tried:
             lines.append(f"\U0001F3AF Own job link found: {len(self.direct_links)} of "
                          f"{self.direct_links_tried} jobs looked up")
@@ -391,7 +397,10 @@ class SweepSummary:
         if self.workday_line:
             lines.append(f"\U0001F3E2 {self.workday_line}")
         todo = []
-        if self.wait_for_jd():
+        if self.new_without:  # FETCH-18 step 3: each with its reason in the Run Log page
+            todo.append(f"{len(self.new_without)} new job(s) without a full description wait "
+                        "for /jd: the Run Log page lists each with its reason")
+        elif self.wait_for_jd():
             todo.append(f"{self.wait_for_jd()} new job(s) wait for /jd (the bot could not "
                         "read their page)")
         if self.not_written:
@@ -463,6 +472,12 @@ class SweepSummary:
             lines.append(f"\U0001F517 Descriptions taken from the same job on another site "
                          f"(alerts, Adzuna snippets; no /jd needed): {len(self.linkedin_filled)}")
             lines.extend(f"- {job}" for job in self.linkedin_filled)
+        if self.new_checked:  # FETCH-18 step 3
+            lines.append(f"\U0001F4C4 Full description for {self.new_full} of "
+                         f"{self.new_checked} new jobs")
+            if self.new_without:
+                lines.append("Without one (they wait for /jd, with the reason):")
+                lines.extend(f"- {job}" for job in self.new_without[:30])
         if self.direct_links_tried:
             lines.append(f"\U0001F3AF Own job link found on the company's site (screening reads "
                          f"it, the autopilot can apply): {len(self.direct_links)} of "

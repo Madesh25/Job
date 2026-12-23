@@ -40,6 +40,15 @@ A row is looked up once (kept ONCE_DAYS, longer than a posting lives). Only a ro
 stopped because this sweep's searches or browser pages were used up is tried again at the
 next sweep: it was not really looked up.
 A form behind a login or a captcha is still yours to send: the autopilot stops there.
+
+FETCH-18 (23 Dec): a public job should not stay without its description. Oracle pages are
+read from their own data, a snippet row is looked up like an empty one, a refused job list
+is tried again twice and never counts as a check, a careers page is followed up to 15 links
+deep (and its next pages), Eightfold job systems are read, a careers page with a search box
+is searched for the role (typing only, never Submit or Apply), and a job that is on no own
+site gets a copy from an allowed job board (copy_boards, for reading only). When
+LOOKUP_VERSION goes up, the jobs still waiting are looked up once more. The /fetch summary
+says "Full description for X of Y new jobs" and gives the reason for each job without one.
 """
 
 from __future__ import annotations
@@ -74,7 +83,7 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 9  # 9: a job list the browser could not open is no check
+LOOKUP_VERSION = 10  # 9: a list the browser could not open is no check; 10: FETCH-18
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -247,6 +256,7 @@ class Result:
     boards_learned: list[str] = field(default_factory=list)  # job boards learned (13 Nov)
     same: list[str] = field(default_factory=list)  # the link is another row's: skipped (16 Nov)
     copies: list[str] = field(default_factory=list)  # FETCH-18 step 2: read from a copy
+    waiting: dict[str, str] = field(default_factory=dict)  # FETCH-18 step 3: page id -> why
 
 
 @dataclass
@@ -1553,6 +1563,16 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     unread_rows: dict[str, list[str]] = {  # FETCH-18 step 1.5: lists that did not answer
         k: [d for d in v if str(d) > cutoff] for k, v in (saved.get(UNREAD) or {}).items()
         if isinstance(v, list)}
+    if saved and saved.get("version") != LOOKUP_VERSION:
+        # FETCH-18 step 3 (23 Dec): the lookup got better (Oracle pages, job systems on the
+        # company's domain, next pages, search boxes, refused lists, copies), so the jobs and
+        # companies not found before are looked up again, once. The version was saved but
+        # never read until now. The one-miss ghost counts are dropped this time: those misses
+        # came from the bugs fixed, and a second miss would skip the job by itself.
+        log.info("direct job links: lookup version %s -> %s: %d jobs looked up again once",
+                 saved.get("version"), LOOKUP_VERSION, len(tried))
+        tried, no_board, misses, unread_rows = {}, {}, {}, {}
+        sites = {k: v for k, v in sites.items() if v.get("url")}
     incomplete = _incomplete(deps.state, deps.today)
     job_boards: dict[str, Any] = {}
     allowed = int(cfg.get("max_searches", DEFAULT_MAX_SEARCHES)) if deps.llm else 0
@@ -1734,6 +1754,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if found is None:
             return None
         with lock:
+            result.waiting.pop(page_id, None)  # it has a description now
             deps.repo.append_body(page_id, copy_boards.blocks(found))
             if with_body is not None:
                 with_body.add(page_id)
@@ -1759,6 +1780,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             # unread list is "could not be checked", and the job is looked up again at the
             # next /fetch (at most RETRY_UNREAD times).
             with lock:
+                result.waiting[page_id] = f"its job list did not answer the bot ({unread})"
                 days = unread_rows.setdefault(page_id, [])
                 if today not in days:
                     days.append(today)
@@ -1789,6 +1811,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                    "list' line): put the right Careers URL in Target Companies")
         if why:
             with lock:
+                result.waiting[page_id] = why
                 result.unchecked += 1
                 if page_id in noted:
                     return
@@ -1801,6 +1824,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             days = misses.setdefault(page_id, [])
             if today not in days:
                 days.append(today)
+            result.waiting[page_id] = "not on the company's own job list (likely a ghost job)"
             if len(days) < MISSES_TO_SKIP:
                 result.not_yet += 1
                 deps.repo.append_body(page_id, [

@@ -562,6 +562,28 @@ you (the autopilot stops there and says so).
   Unscreened row is skipped; a screened row keeps its verdict. The summary lists them the
   first time ("Alert jobs without a company name"); /add brings one back with its link.
 
+## Jobs stay without a description although it is public (FETCH-18, 23 Dec)
+
+The testing chat found most new jobs without a description although the job is public on
+the company's site. What the look-up does now:
+
+1. Oracle job pages are read from the page's own data (they show no text without it).
+2. A row with only an alert snippet is looked up like a row with no description.
+3. A job list that refused the bot (403, 429) is tried again at the next two sweeps, and a
+   refused list is never a check, so the job is never called a ghost job for it.
+4. A careers page is followed further: up to 15 links, its next pages, and the homepage's
+   careers link when the saved one is a dead end. The best page found is kept.
+5. Eightfold job systems are read through their own job search.
+6. A careers page with a search box is searched for the role in the browser: the bot types
+   the role and presses Enter, never Submit or Apply.
+7. A job that is on no own site gets a copy from an allowed job board
+   (`sweep.job_links.copy_boards`, for reading only, never LinkedIn). The page says
+   "copy on {board}, for reading only", and the autopilot does not apply through it; a
+   likely ghost job keeps its warning on the desk card.
+8. When the look-up gets better (`LOOKUP_VERSION`), the jobs still waiting are looked up
+   once more. The /fetch summary says "Full description for X of Y new jobs" and lists each
+   new job without one with its reason (up to 30; the Run Log page has them all).
+
 ## Closed jobs leave the list in every /fetch (10 Nov)
 
 Your request: a job whose link gives "404" should not stay in /pending. After the direct
