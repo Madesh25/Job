@@ -8,7 +8,8 @@ documented API, never its pages; no key, no account; a generic User-Agent; below
 
 - One request per search term (`sweep.freehire.search_terms`) for all your countries at
   once (countries=pl,nl,ie), the jobs posted in the last `posted_within_days`, newest first,
-  100 a page, a second page only when the first was full (`max_pages`).
+  100 a page, the next page only when the answer was full, before any job was left out
+  (`max_pages`, 4; FETCH-31).
 - Left out: a job from a blocked source (`skip_sources`: LinkedIn, JustJoin IT, pracuj.pl and
   the others) or with a link on a blocked host, a closed one, one without a company name.
   The usual /fetch rules then apply as for every source: titles, countries, no remote,
@@ -40,7 +41,7 @@ SEARCH_TERMS = ("devops engineer", "site reliability engineer", "platform engine
                 "cloud engineer", "kubernetes engineer", "infrastructure engineer",
                 "devsecops engineer")
 PAGE_SIZE = 100
-MAX_PAGES = 2
+MAX_PAGES = 4  # FETCH-31: pages 2 to 4 held 507 more postings on 24 Dec
 POSTED_WITHIN_DAYS = 3
 COUNTRY_NAMES = {code: name for name, code in freehire.COUNTRY_CODES.items()}
 
@@ -83,18 +84,20 @@ def fetch(s: Settings, client: freehire.Client | None = None) -> SourceResult:
     skip, blocked = freehire.skip_sources(s), blocked_hosts(s)
     countries = list(freehire.COUNTRY_CODES)
     seen: set[str] = set()
-    left_out = 0
+    left_out = read = 0
     for term in terms:
         for page in range(pages):
             try:
-                hits = client.search(s, term, countries, PAGE_SIZE,
-                                     {**extra, "offset": page * PAGE_SIZE})
+                hits, count = client.search_page(s, term, countries, PAGE_SIZE,
+                                                 {**extra, "offset": page * PAGE_SIZE})
             except freehire.Stopped as exc:
-                result.notes.append(f"freehire.me: {exc}; the next /fetch asks again")
+                result.notes.append(f"freehire.me: {exc}; the next /fetch asks again "
+                                    f"({read} page(s) read before)")
                 return result
             except http.HttpError as exc:
                 result.notes.append(f"freehire.me: {term} not read (HTTP {exc.status or '?'})")
                 break
+            read += 1
             for hit in hits:
                 if hit.slug in seen:
                     continue
@@ -107,10 +110,13 @@ def fetch(s: Settings, client: freehire.Client | None = None) -> SourceResult:
                     left_out += 1
                     continue
                 result.postings.append(posting)
-            if len(hits) < PAGE_SIZE:
+            if count < PAGE_SIZE:  # FETCH-31: the answer's own size, before any left out
                 break
     log.info("freehire.me: %d postings, %d left out (blocked source, closed or no company)",
              len(result.postings), left_out)
+    result.notes.append(f"freehire.me: {read} page(s) read for {len(terms)} search terms, "
+                        f"{len(result.postings)} postings, {left_out} left out (blocked "
+                        "source, closed or no company)")
     if not result.postings:
         result.notes.append("freehire.me: no new jobs for your search terms")
     return result

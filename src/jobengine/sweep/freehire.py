@@ -122,8 +122,19 @@ def _date(value: Any) -> date | None:
         return None
 
 
+# FETCH-31: a company name that is a web address ("hdpc.fa.us2.oraclecloud.com/") is no name.
+WEB_ADDRESS = re.compile(r"^(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:[/:?#]\S*)?$", re.I)
+
+
+def company_name(value: Any) -> str:
+    """The posting's company, "" when there is none or it is a web address."""
+    name = str(value or "").strip()
+    return "" if not name or WEB_ADDRESS.match(name) else name
+
+
 def to_hit(item: Any) -> Hit | None:
-    if not isinstance(item, dict) or not item.get("title") or not item.get("company"):
+    if not isinstance(item, dict) or not item.get("title") or not company_name(
+            item.get("company")):
         return None
     return Hit(
         slug=str(item.get("public_slug") or ""),
@@ -165,6 +176,12 @@ class Client:
                extra: dict[str, Any] | None = None) -> list[Hit]:
         """Open postings for `q` in `country` (a name, or several: any of them), full text.
         `extra`: more documented parameters (posted_within_days, sort, order, offset)."""
+        return self.search_page(s, q, country, limit, extra)[0]
+
+    def search_page(self, s: Any, q: str, country: str | list[str] | None, limit: int = 20,
+                    extra: dict[str, Any] | None = None) -> tuple[list[Hit], int]:
+        """search(), and how many items the answer held before any was left out (FETCH-31:
+        a full page of 100 with 10 items without a company is still a full page)."""
         if not enabled(s):
             raise Stopped("freehire.me is switched off (sweep.freehire.enabled)")
         cfg = config(s)
@@ -199,7 +216,8 @@ class Client:
         if isinstance(meta, dict) and (meta.get("ignored_params") or meta.get("ignored_values")):
             log.info("freehire.me ignored %s %s", meta.get("ignored_params"),
                      meta.get("ignored_values"))
-        return [hit for hit in (to_hit(item) for item in data or []) if hit is not None]
+        items = data if isinstance(data, list) else []
+        return [hit for hit in (to_hit(item) for item in items) if hit is not None], len(items)
 
     def _fetch(self, s: Any, url: str, params: dict[str, Any], headers: dict[str, str]) -> Any:
         if self._get is not None:
