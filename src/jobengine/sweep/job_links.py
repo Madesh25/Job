@@ -83,9 +83,10 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 13  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 14  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
-# 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts)
+# 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
+# 14: FETCH-22 C (names without branch words; a site found by name must name the company)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -507,7 +508,7 @@ def names_company(url: str, html: str, company: str, site: str = "") -> bool:
     host = (urlsplit(url).hostname or "").lower()
     if site and same_site(url, site):
         return True
-    name = canon_company(without_region(company))
+    name = canon_company(search_name(company))
     if name_in_host(host, name):
         return True
     return bool(name) and any(a in host for a in ATS_HOSTS) and f" {name} " in (
@@ -1520,7 +1521,9 @@ def _site_ok(deps: Deps, url: str, company: str, refused: list[str] | None = Non
         if refused is not None and getattr(exc, "status", None) in (401, 403):
             refused.append(urlsplit(url).hostname or url)
         return False
-    return employer_page(final, company) and names_company(final, html, company)
+    # FETCH-22 C: a careers page found by a search counts only when its text names the company
+    return (employer_page(final, company) and names_company(final, html, company)
+            and text_names(html, company))
 
 
 def _board_link(url: str) -> bool:
@@ -1540,6 +1543,38 @@ def _checked(deps: Deps, url: str, company: str, refused: list[str] | None = Non
     return url if _site_ok(deps, url, company, refused) else ""
 
 
+# FETCH-22 C (24 Dec): words that are no part of the name people search for: a branch
+# ("Oddział w Polsce"), "Bank Abp" (Nordea), and short legal forms after the long ones
+# add_link.short_company already cuts ("Sp. z o.o.", "Prosta Spółka Akcyjna").
+_BRANCH_TAIL = re.compile(
+    r"[\s,]+(?:oddzia[łl] w polsce|bank abp|abp|nv/sa|n\.v\./s\.a\.|s\.a\.|sa|ag|se|oyj|"
+    r"asa|plc)\s*$", re.I)
+
+
+def search_name(company: str) -> str:
+    """The company as people search for it: no region tag, legal form or branch words
+    ("TOYOTA MOTOR EUROPE NV/SA ODDZIAŁ W POLSCE" -> "TOYOTA MOTOR EUROPE", "Nordea Bank
+    Abp" -> "Nordea")."""
+    from jobengine.screen.add_link import short_company
+
+    value = short_company(without_region(company))
+    while True:
+        shorter = short_company(_BRANCH_TAIL.sub("", value)).strip(" ,")
+        if shorter == value or not shorter:
+            return value
+        value = shorter
+
+
+def text_names(html: str, company: str) -> bool:
+    """The page's own text names the company (FETCH-22 C: a site found only by its name may
+    belong to another firm: 'Link Group', 'TGS', 'Global Payments', Robin AI and Robin Radar)."""
+    from jobengine.sweep.normalize import dedupe_company
+
+    name = dedupe_company(search_name(company))  # "Capgemini Polska" is named "Capgemini"
+    text = canon(BeautifulSoup(html, "html.parser").get_text(" "))
+    return bool(name) and f" {name} " in f" {text} "
+
+
 GUESS_COUNTRY = {"Poland": "pl", "Netherlands": "nl", "Ireland": "ie"}
 
 
@@ -1548,7 +1583,7 @@ def guessed_sites(company: str, country: str | None) -> list[str]:
     /jobs): the careers addresses a company commonly uses, tried before any AI search."""
     from jobengine.sweep.sources.ats import name_slugs
 
-    slugs = name_slugs(without_region(company))
+    slugs = name_slugs(search_name(company))
     if not slugs:
         return []
     slug = slugs[0]
@@ -1565,14 +1600,12 @@ def guess_site(deps: Deps, company: str, country: str | None) -> str:
     so the page must also name the company in its text."""
     from jobengine import http
 
-    name = canon_company(without_region(company))
     for url in guessed_sites(company, country):
         try:
             _final, html = deps.page(url)
         except http.HttpError:
             continue
-        text = f" {canon(BeautifulSoup(html, 'html.parser').get_text(' '))} "
-        if not name or f" {name} " not in text:
+        if not text_names(html, company):
             log.info("guessed careers page %s does not name %s", url, company)
             continue
         found = _checked(deps, url, company)
@@ -1589,7 +1622,7 @@ def find_site(deps: Deps, company: str, country: str | None, key: str,
     sweep's budget (the job system search when the site refuses the bot)."""
     from jobengine.llm import LLMError
 
-    user = f"Company: {without_region(company)}\nCountry: {country or 'not given'}"
+    user = f"Company: {search_name(company)}\nCountry: {country or 'not given'}"
     try:
         raw, sources = deps.llm.complete_json_with_search(STAGE, SITE_SYSTEM, user,
                                                           max_tokens=400, max_uses=2, key=key)
@@ -1619,7 +1652,7 @@ def find_board(deps: Deps, company: str, country: str | None, key: str,
     reading it."""
     from jobengine.llm import LLMError
 
-    user = f"Company: {without_region(company)}\nCountry: {country or 'not given'}"
+    user = f"Company: {search_name(company)}\nCountry: {country or 'not given'}"
     try:
         raw, sources = deps.llm.complete_json_with_search(STAGE, BOARD_SYSTEM, user,
                                                           max_tokens=300, max_uses=2,
@@ -1648,7 +1681,7 @@ def from_search(deps: Deps, company: str, role: str, city: str | None,
     from jobengine import http
     from jobengine.llm import LLMError
 
-    user = (f"Company: {without_region(company)}\nJob title: {role}\n"
+    user = (f"Company: {search_name(company)}\nJob title: {role}\n"
             f"City: {city or 'not given'}\nCountry: {country or 'not given'}")
     try:
         raw, sources = deps.llm.complete_json_with_search(STAGE, SYSTEM, user, max_tokens=600,
@@ -1798,7 +1831,7 @@ def from_google(deps: Deps, company: str, role: str, city: str | None,
     enough and names the role; the refusing site itself is never opened."""
     from jobengine.llm import LLMError
 
-    user = (f"Company: {without_region(company)}\nJob title: {role}\n"
+    user = (f"Company: {search_name(company)}\nJob title: {role}\n"
             f"City: {city or 'not given'}\nCountry: {country or 'not given'}")
     try:
         model = copy_model(deps.s)
