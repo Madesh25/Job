@@ -61,6 +61,7 @@ HELP_TEXT = (
     "/screen batch - send them at half price, answers later\n"
     "/screen collect - save the answers of that batch\n"
     "/jd <url> - paste a job's description, then /done; or send its saved page (a file)\n"
+    "/jd <company job link> - read the page and fill the job that waits for it\n"
     "/jd - jobs of the last 3 days without a description, by board: send each saved page\n"
     "/add <job link> - save a job from a company's own site, resume and Target Companies\n"
     "/newcompanies - companies hiring for your roles, not in Target Companies\n"
@@ -223,6 +224,7 @@ TAP_TOASTS = {"ap": "Checking the job link, then building your resume...",
               "fc": "Adding it and rebuilding...", "ct": "Finding contacts...",
               "dr": "Writing Gmail drafts...", "fx": "Finding contacts and writing drafts...",
               "fr": "Listing those jobs...", "li": "Working on that job...",
+              "jl": "Reading the job page...",
               "jb": "Loading that board's jobs...", "jd": "Loading the boards...",
               "ra": "Saving the resume...", "rb": "Building the resume again...",
               "cl": "Building the resume again with Claude...",
