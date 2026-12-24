@@ -129,7 +129,8 @@ NOT_EMPLOYER = ("glassdoor.", "indeed.", "talent.com", "jobted.", "careerjet.", 
                 "learn4good.", "trabajo.", "efinancialcareers.", "dice.com", "himalayas.",
                 "remoteok.", "weworkremotely.", "nofluffjobs.", "justjoin.", "pracuj.",
                 "theprotocol.", "bulldogjob.", "irishjobs.", "jobs.ie", "nationalevacaturebank.",
-                "iamexpat.", "werkzoeken.", "jobbird.", "intermediair.", "linkedin.")
+                "iamexpat.", "werkzoeken.", "jobbird.", "intermediair.", "linkedin.",
+                "freehire.")
 # Job systems that host many employers' pages: the page itself must name the company.
 ATS_HOSTS = ("myworkdayjobs.com", "greenhouse.io", "lever.co", "smartrecruiters.com",
              "ashbyhq.com", "recruitee.com", "teamtailor.com", "personio.", "workable.com",

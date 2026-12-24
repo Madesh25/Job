@@ -301,7 +301,7 @@ OPEN_ASK = "domain_ask:open"  # the latest open question, for a domain sent as p
 MAX_OPTIONS = 3
 URL_HOST = re.compile(r"https?://([a-z0-9.-]+\.[a-z]{2,})", re.I)
 EMAIL_HOST = re.compile(r"[\w.+-]+@([a-z0-9.-]+\.[a-z]{2,})", re.I)
-NOT_COMPANY = ("adzuna.", "jooble.", "europa.eu", "justjoin.it", "nofluffjobs.com",
+NOT_COMPANY = ("adzuna.", "jooble.", "europa.eu", "freehire.", "justjoin.it", "nofluffjobs.com",
                "pracuj.pl", "theprotocol.it", "bulldogjob.pl", "irishjobs.ie", "jobs.ie",
                "jobsireland.ie", "iamexpat.nl", "indeed.", "nationalevacaturebank.nl",
                "linkedin.", "lnkd.in", "glassdoor.", "google.", "goo.gl", "bit.ly", "t.co",

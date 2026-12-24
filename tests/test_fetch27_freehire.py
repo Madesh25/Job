@@ -179,3 +179,17 @@ def test_the_lookup_saves_the_copy_and_keeps_the_rows_url(freehire_quiet):
     assert any(b.startswith("Description source: copy on freehire.me (Workday), for reading "
                             "only (https://freehire.me/jobs/") for b in page_["body"])
     assert result.copies == ["Dune Data, DevOps Engineer (freehire.me (Workday))"]
+
+
+def test_freehire_pages_are_never_opened_only_its_api():
+    from jobengine import safety
+    from jobengine.contacts.linkedin_notes import note_link
+    from jobengine.sweep.dedupe import link_rank
+    from jobengine.track.expired_check import openable
+
+    page = "https://freehire.me/jobs/cloud-engineer-advanced-fincons-group-haij4sk6"
+    with pytest.raises(safety.SafetyError, match="only its API is used"):
+        safety.assert_page_fetch_allowed(page, S)
+    safety.assert_fetch_allowed(freehire.API, S)  # the API is on safety.allowed_hosts
+    assert link_rank(page) == 1  # never replaces a company or board link
+    assert not openable(page) and note_link(page) == ""
