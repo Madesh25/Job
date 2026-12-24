@@ -975,6 +975,23 @@ def run_sweep(
         except Exception:  # never fail a sweep over the cross-match
             log.exception("LinkedIn cross-match failed")
 
+    # Pass 3a (FETCH-30 A, 24 Dec): freehire.me is asked for every waiting job first; the slow
+    # look-up below reached only about 9 jobs in its time and the copy check was its last step.
+    if repo and freehire.enabled(s):
+        from jobengine.sweep import freehire_pass
+
+        try:
+            quick = freehire_pass.run(s, repo, state, today,
+                                      fulltext.Config.from_settings(s).full_min,
+                                      fulltext.blocked_hosts(s), progress=say)
+            summary.freehire_asked = quick.asked
+            summary.freehire_filled = quick.filled
+            with_body.update(quick.page_ids)
+            if quick.stopped:
+                summary.notes.append(f"freehire.me: {quick.stopped}")
+        except Exception:  # never fail a sweep over the quick pass
+            log.exception("freehire.me quick pass failed")
+
     # Pass 3b: alert rows get their own link on the company's site (28 Oct), so screening has
     # the description and the autopilot can open the form.
     waiting_why: dict[str, str] = {}  # FETCH-18 step 3: page id -> why it has no description

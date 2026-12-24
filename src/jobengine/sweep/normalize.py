@@ -174,6 +174,16 @@ _WHOLE_WORDS = frozenset(
     "senior junior mid medior principal staff head intern trainee".split())
 
 
+# FETCH-30 C (24 Dec): "Cloudflare Platform Engineer | 1", "Kubernetes Platform Engineer / 1":
+# a running number some boards add ("24/7" stays).
+_COUNTER_END = re.compile(r"(?<![\d/|])\s*[|/]\s*\d{1,2}\s*$")
+
+
+def without_counter(title: str) -> str:
+    """The title without a "| 1" ending."""
+    return _COUNTER_END.sub("", title or "")
+
+
 def without_cut(title: str) -> str:
     """The title without an alert's cut ending, or the title itself."""
     text = title or ""
@@ -237,8 +247,8 @@ def saved_role(title: str, company: str | None, city: str | None = None,
     /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06), and
     the job's own city or country at the end (FETCH-14), and a lead-in such as "De
     Rijksoverheid zoekt:" (FETCH-16)."""
-    title = without_place(without_lead_in(without_cut(without_pay(
-        " ".join((title or "").split())))), city, country)
+    title = without_place(without_lead_in(without_cut(without_pay(without_counter(
+        " ".join((title or "").split()))))), city, country)
     found = re.search(r"\s+@\s+(.+)$", title)
     if not found or not company:
         return title
@@ -254,7 +264,7 @@ def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     "@ Company" ending of the title)."""
     place = canon_city(city) if city else canon(country)
     role = _without_company(canon_title(without_place(_AT_COMPANY.sub("", without_lead_in(
-        without_cut(without_pay(title or "")))), city, country)), company)
+        without_cut(without_pay(without_counter(title or ""))))), city, country)), company)
     return f"{dedupe_company(company)}|{role}|{place}"
 
 

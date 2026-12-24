@@ -146,18 +146,63 @@ def _in_country(hit: Any, country: str) -> bool:
     return bool(hit.location.strip()) and job_links.in_place(hit.location, None, country)
 
 
+OWN_SYSTEMS = ("ats", "company")  # a hit from the company's own job system or site
+SEEN_DAYS = 14  # FETCH-30 B: such a hit seen open this recently still counts, whatever its age
+
+
+def _squash(name: str) -> str:
+    import re
+
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _in_location(hit: Any, city: str | None) -> bool:
+    """The row's city is named in the hit's own location ("PL - GDANSK ...")."""
+    from jobengine.sweep.normalize import canon, canon_city
+
+    if not city:
+        return False
+    words = set(canon(hit.location).split()) | {canon_city(c) for c in hit.cities}
+    return canon_city(city) in {canon_city(w) for w in words} or canon(city) in words
+
+
+def same_company(hit: Any, company: str, role: str, city: str | None,
+                 country: str | None) -> bool:
+    """The hit's company is the row's. FETCH-30 C (24 Dec), names as job systems write them,
+    only for a hit from the company's own job system (source_type ats): "inetum2" is Inetum
+    and "Soprasteria1" Sopra Steria (digits at the end and spaces left out); "mobility" is
+    Mobility Global only with the exact title and the row's city in the hit's location."""
+    import re
+
+    from jobengine.sweep import job_links
+    from jobengine.sweep.normalize import dedupe_company
+
+    want = dedupe_company(company)
+    if dedupe_company(hit.company) == want:
+        return True
+    if hit.source_type != "ats" or not want:
+        return False
+    plain = _squash(re.sub(r"\d+$", "", hit.company.strip()))
+    if plain and plain == _squash(want):
+        return True
+    first = want.split()[0]
+    return (len(want.split()) > 1 and _squash(hit.company) == _squash(first)
+            and len(first) > 2 and job_links.same_title(hit.title, role, city, country)
+            and _in_location(hit, city))
+
+
 def freehire_fits(s: Any, hit: Any, company: str, role: str, city: str | None, country: str,
-                  full_min: int, blocked: tuple[str, ...], seen: date | None) -> str:
+                  full_min: int, blocked: tuple[str, ...], seen: date | None,
+                  today: date | None = None) -> str:
     """Why the hit is not the job ("" when it is)."""
     from jobengine.sweep import freehire, job_links
-    from jobengine.sweep.normalize import dedupe_company
 
     max_age = int(freehire.config(s).get("max_age_days") or MAX_AGE_DAYS)
     if freehire.blocked_source(hit, freehire.skip_sources(s), blocked):
         return f"copy from {hit.source or 'a blocked board'}"
     if hit.closed:
         return "closed"
-    if dedupe_company(hit.company) != dedupe_company(company):
+    if not same_company(hit, company, role, city, country):
         return "another company"
     if not job_links.same_title(hit.title, role, city, country):
         return "another title"
@@ -166,15 +211,30 @@ def freehire_fits(s: Any, hit: Any, company: str, role: str, city: str | None, c
     if not _in_city(hit, city):
         return "another city"
     if hit.posted and (seen or date.today()).toordinal() - hit.posted.toordinal() > max_age:
-        return "too old"
+        # FETCH-30 B: still open is what counts. A hit from the company's own job system or
+        # site that freehire.me saw open in the last SEEN_DAYS days is taken whatever its
+        # posting date; a copy from another board keeps the 60 days.
+        recent = hit.last_seen is not None and (
+            (today or date.today()).toordinal() - hit.last_seen.toordinal() <= SEEN_DAYS)
+        if hit.source_type not in OWN_SYSTEMS or not recent:
+            return "too old"
     if len(hit.text) < full_min:
         return "text too short"
     return ""
 
 
-def _freehire(s: Any, page: PageGetter, company: str, role: str, city: str | None,
+def freehire_copy(s: Any, company: str, role: str, city: str | None, country: str | None,
+                  full_min: int, blocked: tuple[str, ...], seen: Any = None,
+                  today: date | None = None) -> Copy | None:
+    """The freehire.me copy of one job, or None (FETCH-30: the quick pass before the
+    look-up). No page is ever read: the API only."""
+    return _freehire(s, None, company, role, city, country, full_min, blocked, _day(seen),
+                     today)
+
+
+def _freehire(s: Any, page: PageGetter | None, company: str, role: str, city: str | None,
               country: str | None, full_min: int, blocked: tuple[str, ...],
-              seen: date | None = None) -> Copy | None:
+              seen: date | None = None, today: date | None = None) -> Copy | None:
     """freehire.me's API for the company and role in the row's country (one request)."""
     import re
 
@@ -189,7 +249,8 @@ def _freehire(s: Any, page: PageGetter, company: str, role: str, city: str | Non
         return None
     fits = []
     for hit in hits:
-        why = freehire_fits(s, hit, company, role, city, country, full_min, blocked, seen)
+        why = freehire_fits(s, hit, company, role, city, country, full_min, blocked, seen,
+                            today)
         if why:
             if hit.title and why not in ("another company", "another title"):
                 log.info("freehire.me hit %s, %s left out: %s", hit.company, hit.title, why)
@@ -223,11 +284,21 @@ def _day(value: Any) -> date | None:
         return None
 
 
+def own_job_number(posting_ids: Any) -> bool:
+    """FETCH-30 A.4: the row holds the company's own job number (an "ats:" posting id): it
+    is read from that job system, never from a copy (Swisscom's "DevOps Fullstack Engineer"
+    is a Trust and Identity job; freehire.me had an older Swisscom job with the same title
+    from another team)."""
+    return any(part.strip().startswith("ats:") for part in str(posting_ids or "").split(","))
+
+
 def find(s: Any, page: PageGetter, company: str, role: str, city: str | None,
          country: str | None, full_min: int, blocked: tuple[str, ...] = (),
-         seen: Any = None) -> Copy | None:
+         seen: Any = None, posting_ids: Any = None) -> Copy | None:
     """The first copy of the job on an allowed board, or None. `seen`: the day the job was
-    found (First seen), for the age check."""
+    found (First seen), for the age check. A row with its own job number gets no copy."""
+    if own_job_number(posting_ids):
+        return None
     for board in allowed(s):
         try:
             found = READERS[board](s, page, company, role, city, country, full_min, blocked,

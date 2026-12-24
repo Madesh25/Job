@@ -311,6 +311,9 @@ class SweepSummary:
     workday_line: str = ""  # LOG-08: "Workday: 10 of 35 sites read; 25 in the next runs"
     full_tried: int = 0
     linkedin_filled: list[str] = field(default_factory=list)  # sweep/crossmatch.py
+    # FETCH-30 A: waiting jobs asked at freehire.me before the look-up, and those filled.
+    freehire_asked: int = 0
+    freehire_filled: list[str] = field(default_factory=list)
     direct_links: list[str] = field(default_factory=list)  # sweep/job_links.py
     direct_links_tried: int = 0
     direct_links_again: int = 0  # searches or browser pages ran out: next sweep
@@ -399,6 +402,9 @@ class SweepSummary:
                  f"\U0001F195 New jobs: {self.new}" + (f" ({flags})" if flags else "")]
         if self.new_checked or self.rate_total:  # FETCH-18 step 3, FETCH-26 A
             lines.append(f"\U0001F4C4 {self.rate_line()}")
+        if self.freehire_asked:  # FETCH-30 A
+            lines.append(f"\U0001F4C4 From freehire.me for waiting jobs: "
+                         f"{len(self.freehire_filled)} of {self.freehire_asked} asked")
         if self.direct_links_tried:  # FETCH-19 E: the jobs looked up, and those left
             done = max(0, self.direct_links_tried - self.direct_links_again)
             lines.append(f"\U0001F3AF Own job link found: {len(self.direct_links)} of {done} "
@@ -486,6 +492,11 @@ class SweepSummary:
             lines.append(f"\U0001F517 Descriptions taken from the same job on another site "
                          f"(alerts, Adzuna snippets; no /jd needed): {len(self.linkedin_filled)}")
             lines.extend(f"- {job}" for job in self.linkedin_filled)
+        if self.freehire_asked:  # FETCH-30 A
+            lines.append(f"\U0001F4C4 Descriptions from freehire.me for waiting jobs (for "
+                         f"reading only): {len(self.freehire_filled)} of "
+                         f"{self.freehire_asked} asked")
+            lines.extend(f"- {job}" for job in self.freehire_filled[:30])
         if self.new_checked or self.rate_total:  # FETCH-18 step 3, FETCH-26 A
             lines.append(f"\U0001F4C4 {self.rate_line()}")
             if self.new_without:

@@ -592,6 +592,17 @@ the company's site. What the look-up does now:
    freehire.me (Workday), for reading only (<freehire link>)". At most 50 requests a minute;
    on HTTP 429 no more requests that /fetch; a failure never stops /fetch. Its own switch:
    `sweep.freehire.enabled`.
+   FETCH-30 (24 Dec): freehire.me is asked first, for every waiting job of the last 14 days
+   (Unscreened, open, one of your countries, no full description yet; Adzuna, NoFluffJobs and
+   LinkedIn rows alike), right after the new jobs are saved and before the slow look-up
+   (sweep/freehire_pass.py): newest first, at most 80 requests and 120 seconds a /fetch, a
+   job without a result asked again after 2 days, never a row with its own job number
+   (`ats:` in Posting IDs). Still open counts: a hit from the company's own job system or site
+   (source_type ats or company) that freehire.me saw open in the last 14 days is taken
+   whatever its posting date; copies from other boards keep the 60 days. Names as job systems
+   write them count for an ats hit ("inetum2" is Inetum, "Soprasteria1" Sopra Steria;
+   "mobility" is Mobility Global only with the exact title and the row's city in its
+   location), and a "| 1" or "/ 1" title ending is left out, in the Dedupe key too.
 8. When the look-up gets better (`LOOKUP_VERSION`), the jobs still waiting are looked up
    once more. The /fetch summary says "Full description for X of Y new jobs" and lists each
    new job without one with its reason (up to 30; the Run Log page has them all).

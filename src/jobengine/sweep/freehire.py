@@ -74,6 +74,7 @@ class Hit:
     closed: bool
     text: str
     links: tuple[str, ...]  # apply_url, url, source_url: only to check the hosts
+    last_seen: date | None = None  # FETCH-30 B: when freehire.me last saw it open
 
     @property
     def page(self) -> str:
@@ -125,9 +126,11 @@ def _date(value: Any) -> date | None:
 def to_hit(item: Any) -> Hit | None:
     if not isinstance(item, dict) or not item.get("title") or not item.get("company"):
         return None
+    from jobengine.sweep.normalize import without_counter
+
     return Hit(
         slug=str(item.get("public_slug") or ""),
-        title=str(item.get("title") or "").strip(),
+        title=without_counter(str(item.get("title") or "")).strip(),
         company=str(item.get("company") or "").strip(),
         location=str(item.get("location") or ""),
         countries=tuple(str(c).lower() for c in item.get("countries") or []),
@@ -139,6 +142,7 @@ def to_hit(item: Any) -> Hit | None:
         text=str(item.get("description") or "").strip(),
         links=tuple(str(item.get(k)) for k in ("apply_url", "url", "source_url")
                     if item.get(k)),
+        last_seen=_date(item.get("last_seen_at")) if item.get("last_seen_at") else None,
     )
 
 
