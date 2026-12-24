@@ -161,15 +161,19 @@ class Client:
             self.stopped = ""
             self.requests = 0
 
-    def search(self, s: Any, q: str, country: str | None, limit: int = 20) -> list[Hit]:
-        """Open postings for `q` (the company and the role) in `country`, full text."""
+    def search(self, s: Any, q: str, country: str | list[str] | None, limit: int = 20,
+               extra: dict[str, Any] | None = None) -> list[Hit]:
+        """Open postings for `q` in `country` (a name, or several: any of them), full text.
+        `extra`: more documented parameters (posted_within_days, sort, order, offset)."""
         if not enabled(s):
             raise Stopped("freehire.me is switched off (sweep.freehire.enabled)")
         cfg = config(s)
-        params: dict[str, Any] = {"q": q, "limit": limit, "description_format": "text"}
-        code = COUNTRY_CODES.get(country or "")
-        if code:
-            params["countries"] = code
+        params: dict[str, Any] = {"q": q, "limit": limit, "description_format": "text",
+                                  **(extra or {})}
+        names = [country] if isinstance(country, str) else list(country or [])
+        codes = [COUNTRY_CODES[n] for n in names if n in COUNTRY_CODES]
+        if codes:
+            params["countries"] = ",".join(codes)
         headers = {"User-Agent": str(cfg.get("user_agent") or USER_AGENT),
                    "Accept": "application/json"}
         gap = 60.0 / max(1, min(int(cfg.get("per_minute") or PER_MINUTE), 59))

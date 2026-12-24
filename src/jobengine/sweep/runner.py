@@ -32,6 +32,7 @@ from jobengine.sweep import (
     fakes,
     filter_watch,
     fit,
+    freehire,
     fulltext,
     inbox_tidy,
     job_links,
@@ -69,11 +70,12 @@ from jobengine.sweep.normalize import (
 )
 from jobengine.sweep.rank import Ranker
 from jobengine.sweep.sources import adzuna, ats, gmail_alerts, iamexpat, jooble, nofluffjobs
+from jobengine.sweep.sources import freehire as freehire_source
 from jobengine.track import day_ledger, expired_check, run_log
 
 log = logging.getLogger("jobengine.sweep")
 
-SOURCES = ("gmail", "adzuna", "jooble", "nofluffjobs", "iamexpat", "ats")
+SOURCES = ("gmail", "adzuna", "jooble", "nofluffjobs", "iamexpat", "freehire", "ats")
 # A source still running after this is left out of the /fetch (sweep.source_minutes): one
 # slow source no longer holds up the others (30 Oct: /fetch hung until /end).
 DEFAULT_SOURCE_MINUTES = 10
@@ -82,7 +84,7 @@ Progress = Callable[[str], None]
 
 # Plain names for the Telegram messages.
 SOURCE_LABELS = {"gmail": "Email alerts", "adzuna": "Adzuna", "jooble": "Jooble",
-                 "nofluffjobs": "NoFluffJobs", "iamexpat": "IamExpat",
+                 "nofluffjobs": "NoFluffJobs", "iamexpat": "IamExpat", "freehire": "freehire.me",
                  "ats": "Company career sites"}
 PROGRESS_EVERY = 25
 # bot_state key read by /sources and /health (Module 07).
@@ -119,6 +121,7 @@ class SweepDeps:
     jooble: Callable[[], SourceResult] = lambda: SourceResult(name="jooble")
     nofluffjobs: Callable[[], SourceResult] = lambda: SourceResult(name="nofluffjobs")
     iamexpat: Callable[[], SourceResult] = lambda: SourceResult(name="iamexpat")
+    freehire: Callable[[], SourceResult] = lambda: SourceResult(name="freehire")
     # (repo, config, state, today, boards, with_body, progress, companies) ->
     # job_links.Result: the alert rows' own links on the company's site (28 Oct). None: not
     # looked up. `companies`: Target Companies, whose Careers URL is used first (30 Oct).
@@ -175,6 +178,7 @@ def real_deps(s: Settings) -> SweepDeps:
         jooble=lambda: jooble.fetch(s),
         nofluffjobs=lambda: nofluffjobs.fetch(s),
         iamexpat=lambda: iamexpat.fetch(s),
+        freehire=lambda: freehire_source.fetch(s),
         links=lambda *args: _find_links(s, *args),
         details=lambda *args: _fill_details(s, client, *args),
         closed_page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
@@ -953,6 +957,8 @@ def run_sweep(
             boards = crossmatch.waiting_boards(
                 (s.sweep.get("gmail") or {}).get("sender_boards") or {},
                 fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
+            if freehire.enabled(s):  # FETCH-29: its rows link to freehire, never applied there
+                boards += (freehire_source.BOARD,)
             found = deps.links(repo, config, state, today, boards, with_body, say,
                                companies or deps.companies(), set(new_rows))
             summary.direct_links = found.labels
