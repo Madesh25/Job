@@ -103,6 +103,24 @@ def test_the_bot_runs_it_on_sunday_and_keeps_it_for_the_audit():
     assert d.state.get(board_watch.KEY)["ok"] == 1
 
 
+def test_the_check_says_please_wait_first():
+    """3 Dec (Phase 24): commands wait behind the check, so it says so before it starts."""
+    d = fake_desk(prod_settings(), FAKE_TODAY, now=Clock())
+    told = []
+    d.notify = told.append
+    d.board_reader = lambda today, folder: [check("Acme")]
+    d._track_now = lambda: datetime(2026, 11, 1, 5, tzinfo=UTC)  # 10:30 in India, Sunday
+    d.board_check_tick()
+    [notice] = told
+    assert notice.text.startswith("🔎 Weekly job board check started: ")
+    assert notice.text.endswith(
+        "Target Companies to look at, this takes a few minutes. Commands you send now are "
+        "answered as soon as it ends.")
+    told.clear()
+    d.board_check_tick()
+    assert told == []  # not again when it is not due
+
+
 def test_not_on_the_dev_bot_by_default():
     d = fake_desk(settings(), FAKE_TODAY, now=Clock())
     d.board_reader = lambda today, folder: [check("Acme")]

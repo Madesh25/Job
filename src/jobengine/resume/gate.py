@@ -13,6 +13,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 from jobengine.reference import Reference
+from jobengine.resume import bullet_words
+from jobengine.resume.bullet_words import MAX_TERM_WORDS, Allowed
 from jobengine.resume.master import LONG_DASHES, frozen_diff, render_html
 from jobengine.resume.models import MasterResume, Plan, PlanRow, SkillRow
 from jobengine.resume.sections import SectionPlan
@@ -22,12 +24,12 @@ MIN_MAIN_ROWS = 5
 MIN_ALSO_ROWS = 1
 MAX_WORDS_PER_BULLET = 8
 MAX_WORDS_TOTAL = 25
-MAX_TERM_WORDS = 4
 CONNECTOR_WORDS = frozenset(
     "and with using for on in the a an via to of across including through into by its "
     "their".split()
 )
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+NOT_THERE = "does not say you used"
 STRIP_CHARS = ".,;:()[]\"'!?"
 
 
@@ -71,27 +73,28 @@ def word_diff(bullet_id: str, original: str, new: str) -> BulletDiff:
     return diff
 
 
-def _in_text(phrase: str, text: str) -> bool:
-    key = canon(phrase)
-    return bool(key) and f" {key} " in f" {canon(text)} "
-
-
 def chunk_errors(
     bullet_id: str, chunk: Chunk, original: str, reference: Reference, connectors: frozenset[str],
+    allowed: Allowed | None = None,
 ) -> list[str]:
-    """Every inserted chunk needs a backed term (or one already in the bullet); every other
-    word must be a connector."""
+    """Every inserted chunk needs a term that belongs in this bullet (bullet_words.fits); every
+    other word must be a connector. With `allowed` None a skill of yours is enough."""
     words = [w for w in (_clean(w) for w in chunk.words) if w]
     has_term = False
     i = 0
     while i < len(words):
         for n in range(min(MAX_TERM_WORDS, len(words) - i), 0, -1):
             phrase = " ".join(words[i:i + n])
-            if reference.lookup(phrase) or _in_text(phrase, original):
+            if (bullet_words.fits(bullet_id, phrase, original, reference, allowed or {})
+                    or (allowed is None and reference.lookup(phrase))):
                 has_term = True
                 i += n
                 break
         else:
+            yours = next((p for n in range(min(MAX_TERM_WORDS, len(words) - i), 0, -1)
+                          if reference.lookup(p := " ".join(words[i:i + n]))), None)
+            if yours is not None:  # RESUME-11: yours, but not in this piece of work
+                return [f"{bullet_id}: this bullet {NOT_THERE} {yours!r} there; leave it out"]
             if words[i].casefold() not in connectors:
                 return [f"{bullet_id}: inserted word {words[i]!r} is not a backed term or a "
                         "connector word"]
@@ -163,7 +166,7 @@ def skill_errors(master: MasterResume, plan: Plan, reference: Reference) -> list
                 errors.append(f"skills: {item!r} is a known gap in Term Map ((none))")
             elif reference.skill_level(item) == "Learning" and not reference.lookup(item):
                 errors.append(f"skills: {item!r} is only a Learning skill")
-            elif not reference.lookup(item):
+            elif not (reference.lookup(item) or reference.category_backing(item)):
                 errors.append(f"skills: {item!r} is not backed by Skills Inventory "
                               "(Production or Hands-on) or an Active Term Map row")
     return errors
@@ -179,6 +182,7 @@ def bullet_errors(
     connectors: Iterable[str] = CONNECTOR_WORDS,
     max_per_bullet: int = MAX_WORDS_PER_BULLET,
     max_total: int = MAX_WORDS_TOTAL,
+    allowed: Allowed | None = None,
 ) -> list[str]:
     errors: list[str] = []
     connector_set = frozenset(w.casefold() for w in connectors)
@@ -197,7 +201,8 @@ def bullet_errors(
         if diff.inserted > max_per_bullet:
             errors.append(f"{edit.id}: +{diff.inserted} words, at most {max_per_bullet} per bullet")
         for chunk in diff.chunks:
-            errors.extend(chunk_errors(edit.id, chunk, bullet.text, reference, connector_set))
+            errors.extend(chunk_errors(
+                edit.id, chunk, bullet.text, reference, connector_set, allowed))
         if Counter(NUMBER_RE.findall(bullet.text)) != Counter(NUMBER_RE.findall(edit.text)):
             errors.append(f"{edit.id}: a number changed (metrics must stay as in the master)")
     if total > max_total:
@@ -217,10 +222,13 @@ def check(
     connectors: Iterable[str] = CONNECTOR_WORDS,
     max_per_bullet: int = MAX_WORDS_PER_BULLET,
     max_total: int = MAX_WORDS_TOTAL,
+    allowed: Allowed | None = None,
 ) -> list[str]:
-    """All integrity errors for a plan; empty means pass."""
+    """All integrity errors for a plan; empty means pass. `allowed` (RESUME-11) turns on the
+    rule for a new resume: bullet id -> the words you allowed in it beyond its own text."""
     errors = skill_errors(master, plan, reference)
-    errors += bullet_errors(master, plan, reference, connectors, max_per_bullet, max_total)
+    errors += bullet_errors(master, plan, reference, connectors, max_per_bullet, max_total,
+                            allowed)
     texts = [r.label for r in plan.skills_main + plan.skills_also]
     texts += [i for r in plan.skills_main + plan.skills_also for i in r.items]
     texts += [e.text for e in plan.bullet_edits]

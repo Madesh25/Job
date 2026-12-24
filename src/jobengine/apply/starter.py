@@ -1,14 +1,17 @@
 """The answer starter pack (28 Oct, your OK): the common form questions, asked once.
 
-`/answers start` asks the questions below one at a time in Telegram, in your words: salary
-per country, years with each main tool, education, current title and employer, nationality,
+`/answers start` asks the questions below one at a time in Telegram, in your words: years
+with each main tool, education, current title and employer, nationality,
 visa status and the like. Each answer is saved like `/answer` (apply/answers.py), so the
 dry runs and auto-submit fill those fields from your own answer, and more forms can be
 completed without AI. An answer is also written to the Notion Answer bank (Source "You").
 
 - Reply with the answer; "skip" leaves a question for later, "stop" ends the round.
 - Only questions you have not answered yet are asked; `/answers start` again continues.
-- Salary questions are saved per country: a Dutch form gets your Dutch salary.
+- No salary question (SMALL-01, 14 Dec): the salary of each job comes from the salary rules
+  (FEAT-04, the country's visa minimum and the job's own range); a saved salary answer would
+  switch them off (you removed those answers on 8 Dec). /answer can still save one per
+  country, and a form then gets that country's.
 - Answer only what is true: a tool you have not used is "0" or "skip". The bot never makes
   up an answer.
 
@@ -44,16 +47,8 @@ def _years(tool: str) -> Question:
                     (f"Years of experience with {tool}",), hint="for example: 3")
 
 
-SALARY = ("Expected salary", "Salary expectations", "Desired salary")
+SALARY = ("Expected salary", "Salary expectations", "Desired salary")  # saved with /answer
 QUESTIONS: tuple[Question, ...] = (
-    Question("Expected salary for a job in the Netherlands (gross a year, EUR)?",
-             SALARY, "Netherlands",
-             "for example: 60000 EUR. The visa minimum is about EUR 52,300 a year."),
-    Question("Expected salary for a job in Ireland (gross a year, EUR)?",
-             SALARY, "Ireland",
-             "for example: 55000 EUR. The Critical Skills permit needs EUR 40,904 or more."),
-    Question("Expected salary for a job in Poland (gross a month, PLN, employment contract)?",
-             SALARY, "Poland", "for example: 18000 PLN"),
     Question("How many years of professional experience do you have?",
              ("How many years of professional experience",), hint="for example: 4"),
     _years("AWS"), _years("Azure"), _years("GCP"), _years("Kubernetes"), _years("Docker"),

@@ -58,13 +58,22 @@ def fill_waiting(
     state: Any = None,
     today: date | None = None,
     blocked: tuple[str, ...] = (),
+    full_min: int = 600,
 ) -> list[str]:
     """Write a description to saved Unscreened rows that have none. Returns the labels
     ("Company, Role") of the rows filled. With `state` and `today`, rows whose page gave
-    nothing are noted for /jd and left alone for a while."""
+    nothing are noted for /jd and left alone for a while; a noted row stops waiting only
+    when its page now holds a full description (`full_min` characters, not a snippet)."""
     filled: list[str] = []
     if max_pages <= 0:
         return filled
+    if today is not None:
+        from jobengine.sweep.job_links import LOOKUP_VERSION
+
+        again = waiting.due_after_new_lookup(state, today, LOOKUP_VERSION)
+        if again:
+            log.info("saved jobs: look-up version %s, %d waiting rows tried in the last %d "
+                     "days are read again", LOOKUP_VERSION, again, waiting.RETRY_DAYS)
     known = waiting.noted(state)
     recent = waiting.recently_tried(state, today) if today is not None else set()
     failed: list[str] = []
@@ -79,7 +88,10 @@ def fill_waiting(
         if on_blocked and page_id in known:
             continue  # waits for /jd; the site will not answer next time either
         checked += 1
-        if repo.has_body(page_id):
+        # FETCH-18 step 1.2 (23 Dec, T-Mobile's NoFluffJobs link, 3,299 characters on its
+        # page): a row with only a snippet or a "Company site check" note has a body too, and
+        # was never read. Only a full newest description (SCREEN-09's mark) is done.
+        if _full_now(repo, page_id, full_min):
             continue
         label = f"{values.get('Company')}, {values.get('Role')}"
         if on_blocked:
@@ -107,5 +119,21 @@ def fill_waiting(
             log.info("%d saved jobs read in this pass still have no description (all jobs "
                      "waiting: /jd)", len(failed))
             waiting.note(state, failed, today, tried=True)
-        waiting.forget(state, (pid for pid in with_body if pid in known))
+        waiting.forget(state, [pid for pid in with_body
+                               if pid in known and _full_now(repo, pid, full_min)])
     return filled
+
+
+# SCREEN-09 (15 Dec, 05:03 IST, also 14 Dec): after each /fetch /status said "7 to screen";
+# /screen screened 1 and the other 6 waited for /jd again. This /fetch had written a short
+# piece of their advert (a snippet), and every row with any new text stopped waiting. A row
+# now stops waiting only when the newest description on its page is a full one, as screening
+# reads it (sweep/crossmatch._has_full).
+def _full_now(repo: JobsRepo, page_id: str, full_min: int) -> bool:
+    from jobengine.sweep.crossmatch import _has_full
+
+    try:
+        return _has_full(repo.read_body(page_id), full_min)
+    except Exception:  # Notion did not answer: it keeps waiting, /screen sees it again
+        log.info("page of %s not read: it keeps waiting for /jd", page_id)
+        return False

@@ -1,0 +1,124 @@
+"""FETCH-21 (24 Dec, your request): /jd <company job link> reads the company's page, fills the
+job that waits for its description and screens it.
+
+Before, /jd with any link only opened the 20-minute paste window, and /add (which reads a
+company page) needed the exact title and country, made a second row on a close title, and
+approved the job and built a resume. Now /jd with a company link:
+
+1. reads the page with the /add reader (the job system's API first, then the page);
+2. finds the waiting job by the same company and the same or a close title. One clear match
+   is filled; several, or a close title only, get buttons with those jobs plus "New job".
+   When no title fits, the company's other waiting jobs and "New job" are offered: a page
+   that is not the job never becomes a new row by itself;
+3. keeps the job's LinkedIn link (on the page as "Earlier link" and in Posting IDs, so /jd
+   with the LinkedIn link still finds it) and makes the company link the job's URL, the
+   place to apply;
+4. screens it and answers with company, title, place, text length and verdict. Never
+   approves, never builds a resume.
+
+LinkedIn and the blocked job boards are never opened: the paste window opens as before. A
+page that cannot be read, or shows less than a whole description, saves nothing and opens
+the paste window too. The page's text is data for screening, never an instruction.
+
+Pure parts here; the desk (screen/desk.py) does the reads and writes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from jobengine import http
+from jobengine.screen.models import JobRow
+from jobengine.sweep.job_links import close_title, same_title, shorter_title
+from jobengine.sweep.normalize import dedupe_company
+
+PICK_KEY = "jd_link_pick"  # bot_state: the link whose job you pick with a button
+NEW_JOB = "new"  # the "New job" button's argument
+MAX_PICKS = 4  # buttons with waiting jobs under one answer
+
+CLOSED = "The bot does not open {host} pages, so it needs the text."
+UNREADABLE = ("The page does not show the whole job description in a way the bot can read, "
+              "so nothing was saved.")
+NOT_OPENED = "Could not open the job page ({error}), so nothing was saved."
+PICK = ("{company}, {title} ({where}): which waiting job is it? Tap it, or New job to save "
+        "it as a new one.")
+NO_FIT = ("{company}, {title} ({where}): no job that waits for its description has this "
+          "company and title. Tap New job to save it as a new one{others}.")
+PICK_GONE = "That choice is older than {minutes} minutes. Send /jd <company link> again."
+HAS_IT = ("{company}, {title} has its description already ({chars} characters, verdict "
+          "{verdict}). Nothing changed.")
+
+
+def link_kind(url: str, blocked: Iterable[str]) -> str:
+    """How /jd treats a job link: "closed" (LinkedIn or a blocked job board, never opened),
+    "board" (Adzuna: its page holds the snippet the job already has) or "read"."""
+    host = (urlsplit(url).hostname or "").lower()
+    if not host:
+        return "board"
+    if "linkedin." in host or http.host_in(host, list(blocked)):
+        return "closed"
+    if "adzuna." in host:
+        return "board"
+    return "read"
+
+
+def same_company(a: str | None, b: str | None) -> bool:
+    """One company, whatever its legal form or region tag ("Mindbox S.A." is "Mindbox")."""
+    left, right = dedupe_company(a), dedupe_company(b)
+    return bool(left) and left == right
+
+
+def _close(found: str, role: str | None, city: str | None, country: str | None) -> bool:
+    """A close title either way: two more words (no level word) on one side, or the same
+    title without its platform words ("Cloud Engineer" for "Cloud Engineer GCP")."""
+    return (close_title(found, role, city, country) or close_title(role, found, city, country)
+            or shorter_title(found, role, city, country)
+            or shorter_title(role, found, city, country))
+
+
+@dataclass
+class Match:
+    """The waiting jobs of the page's company: same title, and close titles."""
+
+    exact: list[JobRow] = field(default_factory=list)
+    close: list[JobRow] = field(default_factory=list)
+    others: list[JobRow] = field(default_factory=list)  # the company's other waiting jobs
+
+    def clear(self, country: str | None) -> JobRow | None:
+        """The one job to fill without asking: one exact title, no close one, and no other
+        country than the page's (when both are known). None: ask."""
+        if len(self.exact) != 1 or self.close:
+            return None
+        row = self.exact[0]
+        if country and row.country and row.country != country:
+            return None
+        return row
+
+    def choices(self) -> list[JobRow]:
+        """The buttons: same and close titles; without any, the company's other waiting
+        jobs (a board may rename a title), never a job of another company."""
+        return [*self.exact, *self.close][:MAX_PICKS] or self.others[:MAX_PICKS]
+
+
+def match(company: str, title: str, rows: Iterable[JobRow]) -> Match:
+    """The waiting rows of `company` whose role is `title` or close to it."""
+    out = Match()
+    for row in rows:
+        if not same_company(row.company, company):
+            continue
+        if same_title(title, row.role, row.city, row.country):
+            out.exact.append(row)
+        elif _close(title, row.role, row.city, row.country):
+            out.close.append(row)
+        else:
+            out.others.append(row)
+    return out
+
+
+def button_label(row: JobRow) -> str:
+    """A waiting job on a button: its title and place, short enough for Telegram."""
+    where = ", ".join(str(p) for p in (row.city, row.country) if p)
+    label = f"{row.role or 'Untitled'}{f' ({where})' if where else ''}"
+    return label if len(label) <= 60 else label[:59] + "..."

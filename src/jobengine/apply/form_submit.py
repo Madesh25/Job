@@ -32,7 +32,16 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from jobengine.apply.form_bot import CONSENT, RESUME, Answer, Result, Sending, norm, words_of
+from jobengine.apply.form_bot import (
+    AI_AIMED_NOTE,
+    CONSENT,
+    RESUME,
+    Answer,
+    Result,
+    Sending,
+    norm,
+    words_of,
+)
 
 log = logging.getLogger("jobengine.apply")
 
@@ -60,11 +69,25 @@ def tick_privacy(config: Any) -> bool:
     return (config.get(TICK_PRIVACY_KEY) or "false").strip().lower() == "true"
 
 
+# APPLY-15 (your decision, 21 Dec 19:55 IST): sending JustJoin IT's form ticks "I'm creating
+# a Rocket ID profile and I accept the Terms of Service and Privacy Policy" (sending creates
+# a Rocket ID account); never its marketing box. Only ever at the Submit of the auto-submit gate.
+ROCKET_ID = re.compile(r"\brocket ?id\b")
+
+
 def privacy_box(a: Answer, allowed: bool) -> bool:
-    """A required privacy consent box the bot may tick (with Config apply.tick_privacy)."""
+    """A required privacy consent box the bot may tick (with Config apply.tick_privacy), or
+    JustJoin IT's Rocket ID box (APPLY-15)."""
     label = norm(a.field.label)
-    return (allowed and a.field.kind == "checkbox" and a.field.required
-            and bool(PRIVACY.search(label)) and not NEVER_TICK.search(label))
+    if a.field.kind != "checkbox":
+        return False
+    if ROCKET_ID.search(label):
+        return True
+    if a.source == "consent":  # APPLY-16: mandatory by its mark, whatever it says (named)
+        return allowed
+    if NEVER_TICK.search(label):
+        return False
+    return allowed and a.field.required and bool(PRIVACY.search(label))
 
 
 def blockers(answers: Sequence[Answer], allowed_privacy: bool) -> list[str]:
@@ -72,11 +95,19 @@ def blockers(answers: Sequence[Answer], allowed_privacy: bool) -> list[str]:
     out = []
     for a in answers:
         f, label = a.field, " ".join(a.field.label.split())[:60] or "a field"
+        if a.note == AI_AIMED_NOTE:  # APPLY-10: a trap for AI-filled forms, required or not
+            out.append(f"a question aimed at an AI: \"{label}\" (yours to answer)")
+            continue
         if a.source == "ai" and a.value is not None:
             out.append(f"a new AI answer for \"{label}\" (approve the dry run first)")
             continue
         if f.kind == "file" and RESUME.search(words_of(f)) and a.source != "resume":
             out.append("the resume is not attached")
+            continue
+        if a.source == "consent" and not privacy_box(a, allowed_privacy):
+            # APPLY-16: the dry run ticks a mandatory consent (your rule); sending with it
+            # still needs your Config apply.tick_privacy = true, as before.
+            out.append(f"a required consent box: \"{label}\"")
             continue
         answered = a.value is not None and not a.note
         if not f.required or answered:
@@ -101,12 +132,16 @@ def _form_of(frame: Any, answers: Sequence[Answer]) -> Any:
     for a in answers:
         if a.value is None or a.note:
             continue
-        form = frame.locator(f'[data-je-field="{a.field.ref}"]').locator("xpath=ancestor::form[1]")
-        try:
-            if form.count() == 1:
-                return form
-        except Exception:
-            continue
+        field_at = frame.locator(f'[data-je-field="{a.field.ref}"]')
+        # APPLY-15 (JustJoin IT): the form is a dialog, its "Apply" apart from the page's own
+        for box in ("xpath=ancestor::form[1]",
+                    "xpath=ancestor::*[@role='dialog' or self::dialog][1]"):
+            form = field_at.locator(box)
+            try:
+                if form.count() == 1:
+                    return form
+            except Exception:
+                continue
         break
     return frame
 

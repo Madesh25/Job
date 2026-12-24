@@ -45,7 +45,7 @@ BOARD_HOSTS = ("linkedin.", "adzuna.", "jooble.", "nofluffjobs.", "justjoin.", "
                "irishjobs.", "jobs.ie", "iamexpat.", "indeed.", "glassdoor.", "theprotocol.",
                "bulldogjob.", "solid.jobs", "rocketjobs.", "nationalevacaturebank.",
                "monsterboard.", "welcometothejungle.", "jobsireland.", "europa.eu",
-               "google.", "lnkd.in")
+               "google.", "lnkd.in", "freehire.")
 
 
 def company_key(name: str | None) -> str:

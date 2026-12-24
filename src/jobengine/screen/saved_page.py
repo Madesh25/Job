@@ -132,9 +132,19 @@ def job_part(text: str) -> str:
     return (rest[:end.start()] if end else rest).strip()
 
 
+# P14 / F25-31 (4 Dec, Lufthansa): a saved page kept "Apply now" and a bare date line twice.
+_NOISE_LINE = re.compile(r"^(?:apply(?: now| here)?|aplikuj(?: teraz)?|solliciteer(?: nu)?|"
+                         r"\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{2,4})$", re.I)
+
+
+def _without_noise(text: str) -> str:
+    return "\n".join(line for line in text.split("\n")
+                     if not _NOISE_LINE.match(line.strip(" •·-")))
+
+
 def description(html: str) -> str:
     """The job description in a saved page ("" when none is found)."""
-    text = _description(html)
+    text = _without_noise(_description(html))
     part = job_part(text)
     return part if len(part) >= MIN_PART else text
 

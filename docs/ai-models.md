@@ -29,6 +29,10 @@ The Config rows are changed with your OK at go-live (P10-53).
 Rules the code keeps whatever the Config says:
 - **DeepSeek never runs a web search** (it has none): a DeepSeek model in `model.strategy`
   or `model.people` is replaced by Haiku. Before 25 Oct DeepSeek only screened.
+- **Too few requirements:** when a full description gives fewer than 2 named requirements,
+  screening asks once more (quote each one word for word), then once on Haiku when screening
+  runs on DeepSeek or Gemini; the answer naming the most is kept (AI-MIX-05, 8 Dec). A
+  requirement like "major public cloud providers" is backed by your best Cloud skill.
 - **Rebuild with Claude:** when DeepSeek or Gemini wrote a resume, its preview has one more button. It
   builds the next version with Claude (Config `model.resume_rebuild`, Haiku when not set).
 - **/update on Gemini:** Google gives every search result as a redirect link. The bot opens
@@ -66,12 +70,29 @@ Google retired the 2.5 models in October 2026: use the names above.
   JSON twice) is sent again to Haiku. The cost line then says "N calls failed,
   claude-haiku-4-5 answered". An outage never stops the bot. The cost line also names the
   non-Claude model used ("with gemini-3.5-flash-lite").
-- Local and dev use `llm.force_model` for every AI job, whatever the Config says: dev uses
-  Haiku; the PC uses `gemini-3.5-flash-lite` on Vertex AI since 28 Oct (see below). A failed
-  Gemini call and "Rebuild with Claude" use Haiku there.
+- DeepSeek gets twice the stage's room, at least 1,024 tokens, and all 8,000 for a long
+  answer (a stage that asks for 1,500 or more: /prep, screening, form answers, resumes;
+  AI-MIX-07). It is paid per token written, so the room costs nothing unless used. An answer cut at the limit is asked again once with
+  8,000 (AI-MIX-03, 8 Dec: the mail detail pick came back cut on DEV, and /prep was cut at
+  1,500 and again at 3,000). The log line shows `finish=` and `reasoning_tokens=` for each
+  call.
+- Local uses `llm.force_model` for every AI job, whatever the Config says: the PC uses
+  `gemini-3.5-flash-lite` on Vertex AI since 28 Oct (see below). A failed Gemini call and
+  "Rebuild with Claude" use Haiku there.
+- DEV runs the AI mix since 8 Dec (AI-MIX-01) from `llm.stage_models` in `config/dev.yaml`,
+  not from the Notion Config `model.*` rows, which prod shares: `deepseek-v4-flash` for
+  screening, mail, replies, resumes, cover letters, /prep and form answers,
+  `gemini-3.5-flash-lite` for strategy, people and /fetch searches, and the Config row for
+  any stage the map leaves out. The quick check (`model.check`) stays on Claude. A failed
+  DeepSeek or Gemini call is answered by Haiku, as in prod. /status says "DEV mix" and
+  /health has a DeepSeek line (the key and the balance; the balance call is free). Prod
+  refuses to start with `llm.stage_models` set.
 - The half-price batch exists only on Claude. When `model.score` is Gemini or DeepSeek,
   `/screen batch` and /autopilot screen at once instead; both cost less at full price than
   the Haiku batch.
+- /update counts a Gemini answer without tips as a failed call, so Haiku searches instead
+  (AI-MIX-04, 8 Dec: Gemini gave "0 tips to review" on DEV). Tips are also read when Gemini
+  names the list or the tip field otherwise (no JSON mode with Google Search).
 - Gemini calls go through `jobengine.http`, so `generativelanguage.googleapis.com` and
   `aiplatform.googleapis.com` are on `safety.allowed_hosts`. Prompts are never logged.
 
@@ -89,7 +110,12 @@ Setup (done 28 Oct in project job-search-engine-509510):
 2. A service account `job-engine-ai` with only the role Vertex AI User (`roles/aiplatform.user`).
    Not the runner account: that one can read the bot's secrets.
 3. An API key bound to that service account, restricted to the Agent Platform API, in `.env`
-   as `VERTEX_API_KEY` (never in a chat). For Cloud Run later: secret `vertex-api-key`.
+   as `VERTEX_API_KEY` (never in a chat).
+4. Cloud Run: the same key as the secret `vertex-api-key` (`gcloud secrets create vertex-api-key
+   --data-file=-`, typed by you), listed in `optional_secrets` of `infra/terraform/terraform.tfvars`
+   so the runtime accounts may read it. The next deploy logs "Mounting optional secret
+   vertex-api-key" (dev and prod). Without it Cloud Run has no Gemini and every `gemini-...`
+   stage falls back to Claude Haiku.
 
 `/health` shows "Google AI: ..., Vertex AI, paid by your Google Cloud credit: OK" after one
 tiny call, or why Google refused it. When the credit ends, Google charges nothing unless

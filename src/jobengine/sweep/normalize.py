@@ -120,21 +120,168 @@ def dedupe_company(company: str | None) -> str:
     return DEDUPE_ALIASES.get(value, value)
 
 
+# 20 Nov audit: Adzuna ends a title with "@ Company" ("DevOps Engineer (GitLab CI/CD) @
+# Sopra Steria Poland"), so the same job from LinkedIn ("Sopra Steria", "DevOps Engineer
+# (GitLab CI/CD)") had another key and was saved twice (Netflix's Data Platform job too).
+_AT_COMPANY = re.compile(r"\s+@\s+.*$")
+
+
+def _without_company(title: str, company: str | None) -> str:
+    """A canonical title without the company's name at its end ("... sopra steria poland"),
+    as an "@ Company" ending leaves it; the title alone stays when nothing else is left."""
+    words = title.split()
+    for name in dict.fromkeys(filter(None, (canon_company(without_region(company)),
+                                             canon(company), dedupe_company(company)))):
+        tail = name.split()
+        if len(words) > len(tail) and words[-len(tail):] == tail:
+            return " ".join(words[:-len(tail)])
+    return title
+
+
+# FETCH-06 (14 and 15 Dec): Adzuna Netherlands puts the pay at the end of the title: PGGM
+# "Data Platform Engineer - Investment Management It Infrastructure - <amount> A Month",
+# RevoData "... <amount> A Year". It went into Role, the Apply pack and the Dedupe key.
+_MONEY = r"(?:[€$£]|eur|pln|zł|zl|usd|gbp)"
+_AMOUNT = rf"{_MONEY}?\s*\d[\d.,\s]*k?\s*{_MONEY}?"
+# FETCH-09 (15 Dec): Dutch and Polish endings too: Capgemini "Devops Engineer - <amount> -
+# <amount> Per Maand" (Adzuna NL), "... PLN/mies.", "... miesięcznie". The amount must come
+# first, so a title word like "uur" alone never goes.
+_PER = (r"(?:(?:a|an|per|/|na|op)\s*"
+        r"(?:month|year|annum|hour|day|week|maand|jaar|jaarbasis|uur|dag|mnd|"
+        r"miesiąc|mies|rok|godz|h)\b\.?|miesięcznie|rocznie|godzinowo)")
+_PAY = re.compile(
+    rf"\s*[-|,\u2013]?\s*{_AMOUNT}(?:\s*(?:-|\u2013|to|tot)\s*{_AMOUNT})?"
+    rf"\s*(?:brutto|netto|gross)?\s*{_PER}.*$",
+    re.IGNORECASE)
+
+
+def without_pay(title: str) -> str:
+    """The title without a pay ending ("- €4,500 A Month"); the title itself when nothing
+    else would be left."""
+    return _PAY.sub("", title or "").strip(" -|,") or (title or "")
+
+
+# FETCH-08 (14 Dec): IrishJobs alerts shorten long titles: Reperio's "Cloud DevOps Engineer
+# (AWS, EKS, Terr..." was saved so. The cut part goes: an open bracket never closed with all
+# after it, else the cut last word ("Senior Site Reliability Engin..." -> "Senior Site
+# Reliability"). A title without the ellipsis stays as it is.
+_CUT_END = re.compile(r"\s*(?:\.{3}|\u2026)\s*$")
+# A last word that is whole: "Cloud Engineer..." keeps Engineer.
+_WHOLE_WORDS = frozenset(
+    "engineer engineers developer developers architect administrator admin specialist lead "
+    "manager consultant analyst devops sre cloud platform infrastructure security operations "
+    "ops reliability aws azure gcp kubernetes linux network systems system data backend "
+    "senior junior mid medior principal staff head intern trainee".split())
+
+
+# FETCH-30 C (24 Dec): "Cloudflare Platform Engineer | 1", "Kubernetes Platform Engineer / 1":
+# a running number some boards add ("24/7" stays).
+_COUNTER_END = re.compile(r"(?<![\d/|])\s*[|/]\s*\d{1,2}\s*$")
+
+
+def without_counter(title: str) -> str:
+    """The title without a "| 1" ending."""
+    return _COUNTER_END.sub("", title or "")
+
+
+def without_cut(title: str) -> str:
+    """The title without an alert's cut ending, or the title itself."""
+    text = title or ""
+    found = _CUT_END.search(text)
+    if not found:
+        return text
+    head = text[:found.start()]
+    if head.count("(") > head.count(")"):
+        kept = head[:head.rfind("(")]
+    elif head.rsplit(" ", 1)[-1].strip(".,").casefold() in _WHOLE_WORDS:
+        kept = head
+    else:
+        kept = head.rsplit(" ", 1)[0] if " " in head.strip() else head
+    return kept.strip(" -|,/&") or text
+
+
+# FETCH-14 (16 Dec, Solas IT Recruitment on LinkedIn): "Azure Platform Engineer / Dev Ops
+# Engineer \u2013 Dublin" kept the city in Role, and the Dedupe key had it twice
+# ("...dev ops engineer dublin|dublin"): the same job from a source without "\u2013 Dublin" would
+# be saved again. A last part that is the job's own city or country goes: after " - ", " | ",
+# a comma or in brackets. A dash inside a word ("Dev-Ops") is not a separator.
+_PLACE_TAIL = re.compile(
+    r"(?:\s+[-\u2013\u2014|]\s+|\s*,\s*|\s*\()\s*([^-\u2013\u2014|,()]+?)\s*\)?\s*$")
+
+
+def without_place(title: str, city: str | None, country: str | None) -> str:
+    """The title without its job's own city or country at the end ("\u2013 Dublin",
+    ", Ireland", "(Dublin)"); the title itself when nothing else would be left."""
+    text = title or ""
+    places = {canon_city(city), canon(city), canon(country)} - {""}
+    for _ in range(2):  # "- Dublin, Ireland": the country, then the city
+        found = _PLACE_TAIL.search(text)
+        if not found or not ({canon_city(found.group(1)), canon(found.group(1))} & places):
+            break
+        text = text[:found.start()]
+    return text.strip(" -|,/") or (title or "")
+
+
+# FETCH-16 (21 Dec, a LinkedIn alert): Role "De Rijksoverheid zoekt: Privacy Infrastructure
+# Engineer" ("the national government is looking for:"): a lead-in before the title, in Dutch
+# or English, goes from Role and the Dedupe key. Only before a colon, and only with a word of
+# looking or hiring in it; "Engineer: Platform" stays as it is.
+_LEAD_IN = re.compile(
+    r"^\s*(?:[^:]{0,60}?\b(?:zoekt|zoeken|zoek|gezocht|seeks|seeking|wanted|hiring|"
+    r"looking for|is looking|are looking|we want|vacature|vacancy|szuka|szukamy|"
+    r"poszukujemy|sucht|suchen)\b[^:]{0,20}?|(?:vacature|vacancy|job|new job|new role))"
+    r"\s*:\s*(?=\S)", re.IGNORECASE)
+
+
+def without_lead_in(title: str) -> str:
+    """The title without a lead-in such as "De Rijksoverheid zoekt:" or "We are hiring:";
+    the title itself when nothing else would be left."""
+    text = title or ""
+    return _LEAD_IN.sub("", text, count=1).strip() or text
+
+
+def saved_role(title: str, company: str | None, city: str | None = None,
+               country: str | None = None) -> str:
+    """The title as the row's Role: without an "@ Company" ending that names the posting's
+    company (FETCH-01, 9 Dec: "GCP Platform Engineer (B2B) @ Reply Polska" was saved whole;
+    /jd hid it, the row kept it). Any other "@" stays. A pay ending goes too (FETCH-06), and
+    the job's own city or country at the end (FETCH-14), and a lead-in such as "De
+    Rijksoverheid zoekt:" (FETCH-16)."""
+    title = without_place(without_lead_in(without_cut(without_pay(without_counter(
+        " ".join((title or "").split()))))), city, country)
+    found = re.search(r"\s+@\s+(.+)$", title)
+    if not found or not company:
+        return title
+    tail, name = canon_company(found.group(1)), canon_company(company)
+    if tail and name and (tail == name or tail in name or name in tail):
+        return title[:found.start()].strip() or title
+    return title
+
+
 def dedupe_key(company: str, title: str, city: str | None, country: str) -> str:
     """V16 company-role-city key, all parts canonical (a "(IE)" style tag, a legal suffix
-    and a trailing country or generic word of the company are left out)."""
+    and a trailing country or generic word of the company are left out, and so is an
+    "@ Company" ending of the title)."""
     place = canon_city(city) if city else canon(country)
-    return f"{dedupe_company(company)}|{canon_title(title)}|{place}"
+    role = _without_company(canon_title(without_place(_AT_COMPANY.sub("", without_lead_in(
+        without_cut(without_pay(without_counter(title or ""))))), city, country)), company)
+    return f"{dedupe_company(company)}|{role}|{place}"
 
 
 def index_key(dedupe: str, company: str | None) -> str:
     """The key an existing row is found by: its stored Dedupe key, with the company part
     rebuilt from its Company the way dedupe_key builds it now (rows saved before 8 Nov have
-    the older company part)."""
+    the older company part), and the company's name left out of the end of the title part
+    (rows saved before 20 Nov kept an Adzuna "@ Company" ending)."""
     if not company:
         return dedupe
     _, sep, rest = dedupe.partition("|")
-    return f"{dedupe_company(company)}{sep}{rest}" if sep else dedupe
+    if not sep:
+        return dedupe
+    role, sep2, place = rest.partition("|")
+    if sep2:
+        rest = f"{_without_company(role, company)}{sep2}{place}"
+    return f"{dedupe_company(company)}{sep}{rest}"
 
 
 # 13 Nov (fetch idea 6): one job under two titles was two rows (Lepaya "DevSecOps" from
@@ -143,15 +290,58 @@ def index_key(dedupe: str, company: str | None) -> str:
 VARIANT_WORDS = frozenset({"engineer", "inzynier"})
 
 
+# FETCH-15 (16 Dec, /fetch 15:42): Adzuna gave ITDS's "Mid-Level Kubernetes & Cloud DevOps
+# Engineer" as "Mid-Level Kubernetes & Cloud", and Experis's "DevOps Engineer (Python,
+# AI/GenAI, Kubernetes)" as "DevOps Engineer Python": other keys, saved twice. At one company
+# and place, a title whose words are all in the other's is the same job, unless the longer one
+# adds a seniority ("DevOps Engineer" and "Senior DevOps Engineer" stay two) or the shorter is
+# too short to tell (fewer than 3 words).
+SENIORITY_WORDS = frozenset("senior sr junior jr lead principal staff head intern trainee "
+                            "mid medior regular chief expert graduate".split())
+MIN_SHORT_WORDS = 3
+
+
+def same_job_titles(a: str, b: str) -> bool:
+    """Two canonical titles (a Dedupe key's title part) of one job: see SENIORITY_WORDS.
+    FETCH-15 retest (21 Dec, ITDS Krakow): Adzuna cut "Engineer" to "Eng": the shorter
+    title's last word may be the start of a word of the other ("eng" for "engineer")."""
+    la, lb = a.split(), b.split()
+    short_list, long_list = (la, lb) if len(set(la)) <= len(set(lb)) else (lb, la)
+    short, long_ = set(short_list), set(long_list)
+    last = short_list[-1] if short_list else ""
+    if last not in long_ and len(last) >= 3:
+        whole = [w for w in long_list if w.startswith(last)]
+        if len(whole) == 1:
+            short = (short - {last}) | {whole[0]}
+    if len(short) < MIN_SHORT_WORDS or short == long_ or not short <= long_:
+        return False
+    return not (long_ - short) & SENIORITY_WORDS
+
+
+# FETCH-20 (23 Dec, DEV): 'JPMorgan Chase' (its own site) and 'JPMorganChase' (a LinkedIn
+# alert) saved the same Dublin job twice: the keys differed only by a space. When two keys
+# are compared, the company part is read without spaces; the Dedupe key itself is not changed.
+def _firm(company: str) -> str:
+    return company.replace(" ", "")
+
+
+def key_parts(key: str) -> tuple[str, str, str]:
+    """(company without spaces, title, place) of a Dedupe key, for comparing two keys."""
+    company, _, rest = key.partition("|")
+    title, _, place = rest.partition("|")
+    return _firm(company), title, place
+
+
 def variant_key(key: str) -> str:
     """A Dedupe key with "engineer" left out of its title part: "lepaya|devsecops|amsterdam"
-    for both "DevSecOps" and "DevSecOps Engineer". A title of only such words is kept."""
+    for both "DevSecOps" and "DevSecOps Engineer". A title of only such words is kept. The
+    company part is without spaces (FETCH-20: "jpmorganchase" for "JPMorgan Chase")."""
     company, sep, rest = key.partition("|")
     title, sep2, place = rest.partition("|")
     if not sep or not sep2:
         return key
     words = [w for w in title.split() if w not in VARIANT_WORDS]
-    return f"{company}|{' '.join(words) or title}|{place}"
+    return f"{_firm(company)}|{' '.join(words) or title}|{place}"
 
 
 def _has_term(text: str, terms: Iterable[str]) -> str | None:
@@ -171,7 +361,9 @@ def seniority(title: str) -> str:
 
 # 23 Oct: "3 to 5 years" (and Polish "od 3 do 5 lat") read as no years at all; only a dash
 # joined a range.
-_RANGE = re.compile(rf"(\d{{1,2}})\s*(?:{_DASH}|\s(?:to|do)\s)\s*(\d{{1,2}})\s*"
+# P14 / F25-31 (4 Dec, Lufthansa): "2-4+ years" was read as "4+ years": the "+" after a
+# range's second number is allowed, so the range (and its low 2) counts.
+_RANGE = re.compile(rf"(\d{{1,2}})\s*(?:{_DASH}|\s(?:to|do)\s)\s*(\d{{1,2}})\s*\+?\s*"
                     r"(?:years?|yrs?|lat[a]?)\b")
 _PLUS = (
     re.compile(r"(\d{1,2})\s*\+\s*(?:years?|yrs?|lat[a]?)\b"),
@@ -222,13 +414,16 @@ def _year_options(description: str | None) -> list[tuple[int, str]]:
     optional: list[tuple[int, str]] = []
     for segment in segments(_digits(description)):
         found: list[tuple[int, str]] = []
+        spans: list[tuple[int, int]] = []
         for m in _RANGE.finditer(segment):
             low, high = int(m.group(1)), int(m.group(2))
             if 0 < low < high <= 20:
                 found.append((low, f"{low}-{high} years"))
-        for pattern in _PLUS:
+                spans.append(m.span())
+        for pattern in _PLUS:  # not the "4+" of a range "2-4+ years" (P14)
             found.extend((int(m.group(1)), f"{int(m.group(1))}+ years")
-                         for m in pattern.finditer(segment))
+                         for m in pattern.finditer(segment)
+                         if not any(a <= m.start() < b for a, b in spans))
         if not found:
             patterns = [_YEARS_OF]
             if _EXPERIENCE_WORD.search(segment):
@@ -423,10 +618,82 @@ def place(location_text: str, rules: Rules, area: Iterable[str] = ()
     return country, city
 
 
+# 20 Nov: a JustJoin IT alert for "Hybrid Role - Platform Engineer Microsoft 365 in Pune, IN"
+# was saved as Poland with no city: JustJoin IT lists Polish jobs, so its home country is
+# used when the card's place is unknown. A place in the title or on the card that names
+# another country is that country. Checked only when no city of yours was found, so
+# "London or Dublin" stays a Dublin job.
+FOREIGN_PLACES: Mapping[str, tuple[str, ...]] = {
+    "India": ("india", "pune", "bangalore", "bengaluru", "hyderabad", "chennai", "mumbai",
+              "noida", "gurgaon", "gurugram", "new delhi", "delhi", "kolkata", "ahmedabad"),
+    "United States": ("usa", "united states"),
+    "United Kingdom": ("united kingdom", "england", "scotland"),
+    "Ukraine": ("ukraine", "kyiv", "kiev", "lviv", "kharkiv"),
+    "Philippines": ("philippines", "manila"),
+    "Mexico": ("mexico",),
+    "Brazil": ("brazil", "brasil"),
+    "Canada": ("canada",),
+}
+# A country code after a comma at the end ("in Pune, IN", "Austin, TX, US"): upper case only.
+FOREIGN_CODES = {"IN": "India", "US": "United States", "USA": "United States",
+                 "UK": "United Kingdom", "GB": "United Kingdom", "UA": "Ukraine",
+                 "PH": "Philippines", "MX": "Mexico", "BR": "Brazil"}
+_CODE_AT_END = re.compile(r",\s*([A-Z]{2,3})\s*\)?\s*$")
+
+
+def foreign_place(*texts: str) -> str | None:
+    """The other country a title or place names ("in Pune, IN" -> India), or None."""
+    for text in texts:
+        match = _CODE_AT_END.search(text or "")
+        if match and match.group(1) in FOREIGN_CODES:
+            return FOREIGN_CODES[match.group(1)]
+        value = canon(text or "")
+        for country, names in FOREIGN_PLACES.items():
+            if value and _has_term(value, names):
+                return country
+    return None
+
+
 def place_allowed(country: str | None, city: str | None, active: Iterable[str],
                   rules: Rules) -> bool:
     return country in set(active) or (
         country == REMOTE_COUNTRY and city == REMOTE_CITY and bool(rules.remote_regions))
+
+
+# FETCH-17 (23 Dec, /fetch on DEV): JustJoin IT alert jobs abroad (JellyLabs in Ad-Dauha,
+# emagine in Porto, Stockholm, Bengaluru) were saved as Poland with no city: the board's home
+# country is used when the card names no place. Its links end in "-<city>-<category>"
+# (".../jellylabs-tech-devops-engineer-sre-ad-dauha-devops"). When the card gives no city,
+# the city is read there: a Polish city the rules know keeps the job in Poland (with that
+# city); a remote link stays as it was; anything else is not taken as Poland, and the skip
+# names the place, so a Polish town the rules do not know is never lost without a note.
+JUSTJOIN_LINK = re.compile(r"justjoin\.it/(?:job-offer|offers)/([a-z0-9-]+)", re.I)
+JUSTJOIN_REMOTE = frozenset(("remote", "zdalnie", "zdalna", "zdalnie-remote"))
+
+
+def justjoin_place(url: str | None) -> list[str]:
+    """The words before the category at the end of a JustJoin IT link, or [] (another link)."""
+    found = JUSTJOIN_LINK.search(url or "")
+    if not found:
+        return []
+    words = [w for w in found.group(1).lower().split("-") if w]
+    return words[:-1] if len(words) > 1 else []  # the last word is the category ("devops")
+
+
+def justjoin_city(url: str | None, rules: Rules) -> tuple[str | None, str | None, str]:
+    """(country, city, place words) from a JustJoin IT link: a known Polish city, else
+    (None, None, the last place words) to name in the skip; ("", "", "") for no reading."""
+    words = justjoin_place(url)
+    if not words:
+        return "", "", ""
+    if words[-1] in JUSTJOIN_REMOTE:
+        return "", "", ""
+    for size in (3, 2, 1):
+        country, city = detect_location(" ".join(words[-size:]), rules)
+        if country and city:
+            return country, city, " ".join(words[-size:])
+    name = words[-2:] if len(words) >= 2 and len(words[-2]) <= 3 else words[-1:]
+    return None, None, " ".join(name)
 
 
 def normalize(
@@ -439,17 +706,29 @@ def normalize(
     if reposter(raw.company, rules):
         return Skipped(raw, REPOSTER)
     country, city = place(raw.location_text, rules, raw.location_area)
+    if city is None and raw.board == "JustJoin IT":  # FETCH-17: the city at the link's end
+        linked, linked_city, words = justjoin_city(raw.url, rules)
+        if linked:
+            country, city = linked, linked_city
+        elif linked is None:
+            foreign = foreign_place(words, "")
+            return Skipped(raw, f"country not active ({foreign})" if foreign else
+                           f"location not recognised ({words}, from the JustJoin IT link)")
     if country is None:
         return Skipped(raw, f"location not recognised ({raw.location_text or 'empty'})")
     if not place_allowed(country, city, active_countries, rules):
         return Skipped(raw, f"country not active ({country})")
+    if city is None:
+        foreign = foreign_place(raw.title, raw.location_text)
+        if foreign and foreign not in set(active_countries):
+            return Skipped(raw, f"country not active ({foreign})")
     if not rules.remote_jobs and remote_only(raw.location_text, raw.title, city):
         return Skipped(raw, REMOTE_ONLY)
     return Job(
         source=raw.source,
         board=raw.board,
         company=raw.company.strip(),
-        role=raw.title.strip(),
+        role=saved_role(raw.title, raw.company, city, country),
         city=city,
         country=country,
         url=raw.url,
@@ -461,6 +740,7 @@ def normalize(
         posting_ref=f"{raw.source}:{raw.posting_id}",
         description=raw.description or None,
         description_is_snippet=raw.description_is_snippet,
+        description_origin=raw.description_origin,
         experience=experience(raw.description),
     )
 

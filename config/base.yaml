@@ -14,6 +14,9 @@ notion:
     # 🤝 LinkedIn Connections (23 Oct): one table for every env, written only when you send
     # your LinkedIn export (safety.connections_write_target).
     linkedin_connections: "d660c1d1-3ca9-41d9-b24a-88b2c0fb78c3"
+    # Form rules (21 Dec, FORM-RULES): one table for every env, written only by you; the dry
+    # run reads it for each form (apply/form_rules.py).
+    form_rules: "43d6edc2-b0d4-81f1-bd58-000b5597fb54"
   pages:
     resume_build_spec: "3e46edc2-b0d4-812b-82ea-d1766061390d"
     cold_mail_templates: "3e46edc2-b0d4-8130-bdee-c62ac751d774"
@@ -65,6 +68,8 @@ safety:
     - vertexaisearch.cloud.google.com
     # DeepSeek, only when Config model.score names a deepseek-... model (llm.py)
     - api.deepseek.com
+    # freehire.me's public job API (your approval, 24 Dec; sweep/freehire.py): its API only
+    - freehire.me
   # Any subdomain of these (Workday boards are <tenant>.<wdN>.myworkdayjobs.com).
   allowed_host_suffixes:
     - myworkdayjobs.com
@@ -171,6 +176,8 @@ apply_pack:
         without a labour market test."
       salary_floor: "EUR 4,357 a month gross, about EUR 52,300 a year before holiday pay
         (Highly Skilled Migrant minimum under 30, 2026)"
+      # FEAT-04 (8 Dec): the expected salary is never below this plus 10% (apply/salary.py).
+      visa_min: {amount: 4357, currency: EUR, period: month}
     Ireland:
       permit: "I need an Irish employment permit. DevOps is on the Critical Skills Occupations
         List: a Critical Skills Employment Permit (from EUR 40,904 with a relevant degree,
@@ -179,6 +186,9 @@ apply_pack:
       salary_floor: "EUR 40,904 a year for a Critical Skills Employment Permit (relevant degree),
         EUR 36,605 for a General Employment Permit (DETE minimums from 1 March 2026; basic pay
         only, bonuses do not count)"
+      # FEAT-04: the Critical Skills minimum with a relevant degree (the lowest a DevOps
+      # permit route needs); without a relevant degree it is EUR 68,911.
+      visa_min: {amount: 40904, currency: EUR, period: year}
 interview:
   # /prep and /thanks (apply/interview.py). Notion Config interview.ask (one question per line)
   # and interview.thanks win when set.
@@ -290,6 +300,10 @@ resume:
   # One string: in a YAML list the word "on" would be read as true.
   connector_words: "and with using for on in the a an via to of across including through into by
     its their"
+  # RESUME-11: tools you really used in the work of one experience bullet, although its text
+  # does not name them; only these may be added there. Counted as in the preview, for example
+  # "XERAGO 1: Docker; PDSVISION 4: Python". Notion Config resume.bullet_tools wins when set.
+  bullet_tools: ""
   out_dir: out
   # Per job (resume/header.py): the headline's first part becomes the job's title when it is
   # one of these (your approved titles), and the relocation line names the job's place.
@@ -300,6 +314,19 @@ resume:
   # (or " | ") separates the parts.
   relocation_template: "Chennai, India | Open to relocate to {country}"
 contacts:
+  # LOG-18 (25 Nov, your rules): how many contacts a job gets, written by screening in the
+  # job's "Contacts to find" column (you may change it before Approve). With connections at
+  # the company: 1 email (the recruiter, else a hiring manager) and referral asks to them.
+  # Notion Config contacts.find.apply_high / apply_low / with_connections win over these.
+  # 3 Dec: contact finders left out of every look-up and of /credits. Your decision is in
+  # Notion Config contacts.providers_off = snov (Snov's free plan answers HTTP 403
+  # "FreePlan" to every API call); "none" there turns all on. Config wins over this list.
+  providers_off: []
+  find:
+    on: true        # false (or Config contacts.find.on = false): contacts.per_job for all
+    apply_high: 3   # recruiter, hiring manager, team lead
+    apply_low: 2    # recruiter, hiring manager
+    with_connections: 1
   # Hunter's new credits come on this day of each month (hunter.io/usage, 23 Oct). Used for
   # the leftover run (contacts/connection_lookup.py) when Hunter's answer has no reset date.
   hunter_renewal_day: 23
@@ -430,16 +457,50 @@ sweep:
     recheck_days: 3
     linkedin_days: 30
     workers: 5
+  # Empty Target Companies columns of the companies the bot added (Tier, Careers URL, ATS
+  # platform), one AI search each. 20 Nov (AI cost): 5 a /fetch instead of 20; most found
+  # nothing or only a homepage.
+  company_details:
+    max_per_run: 5
   job_links:
     enabled: true
     max_rows: 40
+    # Seconds the lookup may start new jobs in one /fetch (FETCH-06, 14 Dec: over 4 of 11
+    # minutes); jobs not looked up then are tried at the next /fetch.
+    max_seconds: 150
+    # FETCH-19 E (23 Dec): the new jobs of the /fetch are looked up first; the afternoon
+    # check (also /runnow check) may go on with the jobs still waiting this many seconds.
+    backlog_seconds: 450
     # AI web searches per sweep: a company's careers page (remembered 60 days) or one job.
     max_searches: 40
+    # Google's copy of a job whose site could not be checked (4 Nov). Off since 20 Nov (AI
+    # cost): Gemini gives "0 result links" for these searches, so 0 of 26 were found on 19
+    # and 20 Nov while they were about half of each /fetch's Google searches (5,000 free a
+    # month, then $14 per 1,000). Turn on again when /fetch logs show result links.
+    google_copy: false
+    # FETCH-18 step 2 (your decision, 23 Dec): when the company's own site has nothing, the
+    # description is read from a copy on one of these public job boards, for reading and
+    # screening only (sweep/copy_boards.py); applying stays on the company's site. Never
+    # LinkedIn or JustJoin IT. A board is added only after its terms and robots.txt were
+    # checked, with the date of that check. NoFluffJobs: read by /fetch since 5 Oct (FETCH 4);
+    # its robots.txt is read and respected at every use; terms check date: still to be filled
+    # in by you.
+    # freehire.me (FETCH-27): terms and API guide read on 24 Dec, approved by you that day;
+    # its own switch and limits are under sweep.freehire.
+    copy_boards:
+      - board: NoFluffJobs
+        checked: ""
+      - board: freehire.me
+        checked: 2026-12-24
     # Careers pages built by JavaScript are opened in a browser, at most this many per
-    # sweep (2 per job), when Playwright is installed (in every Docker build since 30 Oct).
+    # sweep (6 per job), when Playwright is installed (in every Docker build since 30 Oct).
     # Only short pages are opened: a long page is not one that JavaScript fills in.
     browser: true
-    max_rendered: 40
+    # 17 Nov (FEAT-01, measured): 3 browsers read 26 job pages in 15 s instead of 46 s, at
+    # about 880 MB with the app (each browser about 170 MB more). 4 would leave too little of
+    # Cloud Run's 2 GB for heavy pages.
+    max_rendered: 120
+    browsers: 3
     # Companies looked up at the same time (your idea of 30 Oct): searches and page reads
     # are mostly waiting. All jobs of one company stay on one worker.
     workers: 3
@@ -482,6 +543,11 @@ sweep:
     - devsecops
     - cloud ops
     - cloudops
+    # F27-07 (7 Dec, Full test 2 B-01, your choice): "Dev Ops Engineer C" (Rabobank) and
+    # Meta's "Production Engineer" (an SRE-type role) were "title not in scope". A factory
+    # "production engineer" is dropped later by screening.
+    - dev ops
+    - production engineer
     # 13 Nov (fetch idea 5): Polish titles for cloud and platform jobs ("Inżynier ds.
     # chmury", "Inżynier platformy chmurowej"); DevOps, SRE and Kubernetes titles are the
     # same words in Polish and Dutch.
@@ -489,6 +555,14 @@ sweep:
     - chmurowy
     - chmurowej
     - inzynier platformy
+    # LOG-07 (24 Nov test log, /fetchreport): close roles dropped as "title not DevOps-type":
+    # CI/CD Engineer (NetApp), AI Platform & Deployment Engineer (Devire), Cloud Security
+    # Engineer (Darize). Screening still judges each one on its description.
+    - ci cd
+    - cicd
+    - deployment engineer
+    - cloud security
+    - mlops
   title_exclude:
     - lead
     - principal
@@ -611,6 +685,49 @@ sweep:
         Hengelo: [hengelo]
         Oss: [oss]
         Harderwijk: [harderwijk]
+        # F27-05 / F27-07 (7 Dec, Full test 2 B-01, your choice): "DevOps Engineer |
+        # CowManager | Harmelen (Hybrid)" was "place not recognised". Harmelen and other
+        # towns near the big cities that job alerts name.
+        Harmelen: [harmelen]
+        Maarssen: [maarssen]
+        IJsselstein: [ijsselstein]
+        Vianen: [vianen]
+        Bunnik: [bunnik]
+        De Bilt: [de bilt, bilthoven]
+        Driebergen: [driebergen]
+        Culemborg: [culemborg]
+        Barneveld: [barneveld]
+        Bussum: [bussum]
+        Naarden: [naarden]
+        Weesp: [weesp]
+        Zaandam: [zaandam, zaanstad]
+        Purmerend: [purmerend]
+        Hoorn: [hoorn]
+        Uithoorn: [uithoorn]
+        Aalsmeer: [aalsmeer]
+        Badhoevedorp: [badhoevedorp]
+        Nieuw-Vennep: [nieuw vennep]
+        Noordwijk: [noordwijk]
+        Katwijk: [katwijk]
+        Leiderdorp: [leiderdorp]
+        Alphen aan den Rijn: [alphen aan den rijn]
+        Wassenaar: [wassenaar]
+        Leidschendam: [leidschendam, voorburg]
+        Schiedam: [schiedam]
+        Vlaardingen: [vlaardingen]
+        Barendrecht: [barendrecht]
+        Spijkenisse: [spijkenisse]
+        Oosterhout: [oosterhout]
+        Roosendaal: [roosendaal]
+        Geldrop: [geldrop]
+        Sittard: [sittard, geleen]
+        Doetinchem: [doetinchem]
+        Zutphen: [zutphen]
+        # FETCH-06 (14 Dec): "Kubernetes Engineer, 123inkt.nl, Nederhorst den Berg" was
+        # dropped by /alertcheck as place not recognised; with two towns next to it.
+        Nederhorst den Berg: [nederhorst den berg]
+        Huizen: [huizen]
+        Muiden: [muiden]
     Ireland:
       names: [ireland]
       cities:
@@ -635,8 +752,11 @@ sweep:
     # it with Gmail filters), plus those from a sender domain in sender_boards below, from the
     # last `days` days. The label works whatever address a board sends from. A `query` key,
     # when set, replaces the whole search.
+    # 3 days, the same as max_posted_age_days 2 (today and the 2 days before): 23 Nov, the
+    # /fetch after a weekend searched only 2 days, so the alerts of 21 Nov before 10:18 (still
+    # young enough to keep) were never read.
     label: "Job Alerts"
-    days: 2
+    days: 3
     max_messages: 100
     # Sender domain (or parent domain) -> Board option in Job Opportunities.
     sender_boards:
@@ -764,6 +884,17 @@ sweep:
     # Workday: one search per term (20 results each), then a detail call per kept posting.
     workday_detail_calls: 40
     workday_pages_per_term: 1
+    # LOG-08 (24 Nov): Workday refused this PC (HTTP 429) on every /fetch. It counts all its
+    # sites as one visitor, so it is asked less: these 3 searches per site (not the 8 below),
+    # only this many sites per /fetch (the ones read longest ago), each site at most once in
+    # this many hours (their jobs are saved for 20 days, max_posted_age_days). Requests go
+    # 3 s apart and a refusal leaves Workday alone for 6 hours (http.py SLOW_GAP, SLOW_CLOSE).
+    workday_search_terms: [devops, site reliability, cloud platform]
+    workday_sites_per_run: 10
+    workday_read_every_hours: 20
+    # P23 (5 Dec, your choice Y-10): Workday refuses Cloud Run's addresses (HTTP 429 on the
+    # first call of every site), so /fetch there does not ask it; true tries it again.
+    workday_on_cloud_run: false
     # Searches for boards too big to read whole (Workday, amazon.jobs).
     search_terms: [devops, site reliability, sre, platform engineer, cloud engineer, kubernetes,
                    infrastructure engineer, devsecops]
@@ -819,6 +950,31 @@ sweep:
   # Netherlands only; titles outside the target roles are dropped by normalize.
   iamexpat:
     enabled: true
+  # freehire.me (FETCH-27, your approval of 24 Dec; sweep/freehire.py): a free, open-source
+  # job list. Only its documented API (https://freehire.me/docs/api.md), never its web pages;
+  # no key, no account (free for your own job search; 300 requests a minute allowed). Used to
+  # read a job's description when the company site gave nothing (job_links.copy_boards), for
+  # reading and screening only: applying stays on the company's own site. A hit from one of
+  # skip_sources is always left out; so is a closed one, one posted more than max_age_days
+  # before the job was found, and one whose company, title, country or city does not fit.
+  # Below per_minute requests a minute; on HTTP 429 it stops for that /fetch. The User-Agent
+  # is a generic name. enabled: false switches it off everywhere.
+  # FETCH-29 (same approval): also a job source of every /fetch (sweep/sources/freehire.py):
+  # one request per search term for all your countries, the jobs posted in the last
+  # posted_within_days, newest first, 100 a page, at most max_pages pages. Rows get Board
+  # Other and "found on freehire.me (<job system>)"; nothing is applied through freehire.me.
+  freehire:
+    enabled: true
+    api: https://freehire.me/api/v1/agent/jobs/search
+    user_agent: job-search-tool/1.0
+    per_minute: 50
+    max_age_days: 60
+    search_terms: [devops engineer, site reliability engineer, platform engineer, cloud engineer,
+                   kubernetes engineer, infrastructure engineer, devsecops engineer]
+    posted_within_days: 3
+    max_pages: 4  # FETCH-31: pages 2 to 4 held 507 more postings on 24 Dec
+    skip_sources: [linkedin, justjoin, pracuj, theprotocol, solidjobs, rocketjobs, glassdoor,
+                   welcometothejungle, irishjobs, jobsie, monsterboard, telegram]
   # Full descriptions (sweep/fulltext.py): the job page is read for new jobs near the top of
   # today's list that only have a snippet or nothing. Plain GET, no login or cookies, public
   # https hosts only, never linkedin, at most 3 MB a page.

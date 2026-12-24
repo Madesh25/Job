@@ -47,7 +47,8 @@ def test_prep_command(desk):  # noqa: F811
     text = talk(desk, "/prep pl-clean").sent[0][1]
     assert text.startswith("[LOCAL] Interview prep: Vistula Cloud, DevOps Engineer "
                            "(Kraków, Poland)\nJob: https://jobs.example.com/pl-clean")
-    assert "They ask for and you have: argo cd, aws, eks, kubernetes" in text
+    # F26-09: proper names, not the lowercase keys
+    assert "They ask for and you have: Argo CD, AWS, EKS, Kubernetes" in text
     assert "1. How did you build the EKS platform at your last job?\n   Hint: Describe" in text
     assert "3. Have you used Azure?\n   Hint: Yes, Azure AKS in production." in text  # no gap
     assert "Questions to ask them:\n- What would a successful first six months" in text

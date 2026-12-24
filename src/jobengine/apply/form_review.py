@@ -37,8 +37,37 @@ REF = "Ref DRY-"
 _lock = threading.Lock()  # 3 forms at a time record their runs together
 FORMS = (("greenhouse", "Greenhouse"), ("lever.co", "Lever"), ("ashbyhq", "Ashby"),
          ("workable", "Workable"), ("recruitee", "Recruitee"), ("personio", "Personio"),
-         ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"))
+         ("teamtailor", "Teamtailor"), ("myworkdayjobs", "Workday"),
+         # AUTO-MON-03 E (16 Dec): site types of the /dryrun tests, counted apart too
+         ("myworkdaysite", "Workday"), ("jobvite", "Jobvite"),
+         ("smartrecruiters", "SmartRecruiters"), ("join.com", "JOIN"),
+         ("justjoin.it", "JustJoin IT"))  # AUTO-MON-07 retest: a name, not the host
 NUMBERED = re.compile(r"^\s*(\d{1,2})\s*[=:.)-]\s*(.+)$", re.S)
+
+
+# AUTO-MON-06 (16 Dec, /runnow apply): Apple, Amazon and EY ended as "no form fields" and
+# "send the form's own link", with nobody to send one. Their form shows only after you sign in
+# with your own account (EY's Apply goes to its SuccessFactors candidate login); the bot never
+# signs in. Host and, for Oracle, the path of its candidate site.
+ACCOUNT_SITES = (("jobs.apple.com", "", "Apple"), ("amazon.jobs", "", "Amazon"),
+                 ("careers.ey.com", "", "EY (SuccessFactors)"),
+                 ("successfactors.com", "", "SuccessFactors"),
+                 ("successfactors.eu", "", "SuccessFactors"), ("taleo.net", "", "Taleo"),
+                 ("icims.com", "", "iCIMS"),
+                 ("oraclecloud.com", "/candidateexperience", "Oracle Cloud HCM"))
+
+
+def account_site(url: str) -> str:
+    """The name of a job site whose form needs your own account, or ""."""
+    parts = urlsplit(url)
+    host, path = (parts.hostname or "").lower(), parts.path.lower()
+    return next((name for part, where, name in ACCOUNT_SITES
+                 if (host == part or host.endswith("." + part)) and where in path), "")
+
+
+# AUTO-MON-07 (21 Dec, /autoapply status): MongoDB's form is Greenhouse embedded on
+# mongodb.com/careers (gh_jid in its address), but it was counted as "mongodb.com".
+GH_JID = re.compile(r"[?&]gh_jid=\d+")
 
 
 def form_type(url: str) -> str:
@@ -50,11 +79,29 @@ def site_key(url: str) -> str:
     """The site type a form counts for (auto-submit per site type, 3 Nov): the job platform
     (Workday, Greenhouse ...), or the company's own host for any other form, since each
     custom form is different."""
+    # AUTO-MON-07 (21 Dec): one name per site ("jobs.apple.com" and "Apple" were two).
+    named = account_site(url)
+    if named:
+        return named
+    if GH_JID.search(url):
+        return "Greenhouse"
     kind = form_type(url)
     if kind != "Other":
         return kind
     host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
     return host or "Other"
+
+
+# AUTO-MON-07 retest (21 Dec 21:04 IST): a count saved under a company's host before the fix,
+# for a form that is an ATS embedded on that company's site (MongoDB's is Greenhouse).
+EMBEDDED_FORMS = {"mongodb.com": "Greenhouse"}
+
+
+def _one_name(key: str) -> str:
+    """A key counted before AUTO-MON-07 under its host ("jobs.apple.com"): its site's name."""
+    if "." in key and " " not in key:
+        return EMBEDDED_FORMS.get(key.lower().removeprefix("www.")) or site_key(f"https://{key}/")
+    return key
 
 
 BY_SITE_KEY = "dryrun.approved_by_site"  # bot_state: {"counts": {"Workday": 4, ...}}
@@ -83,6 +130,55 @@ def _count_site(state: Any, url: str) -> None:
     state.set(BY_SITE_KEY, {"counts": counts})
 
 
+# AUTO-MON-03 E (16 Dec): how the dry runs of each site type went, to see which types are
+# ready for auto-submit (apply.approvals_per_site). Kept apart from the 50 kept runs, so the
+# counts last. Bot State {"counts": {"Greenhouse": {"complete": 3, "partly": 1, ...}}}.
+TALLY_KEY = "dryrun.site_tally"
+OUTCOMES = ("complete", "partly", "blocked")
+
+
+def outcome(stopped: str, answers: Sequence[Answer]) -> str:
+    """"blocked" (nothing filled: a captcha, a login, a refusal, no form), "partly" (a
+    required question left empty) or "complete" (every required question answered)."""
+    if stopped:
+        return "blocked"
+    open_ = [a for a in answers if a.field.required and (a.value is None or a.note)]
+    return "partly" if open_ else "complete"
+
+
+def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
+          site: str = "") -> str:
+    """Count one dry run for its site type (or the `site` name given, AUTO-MON-06: "Apple");
+    returns its outcome."""
+    kind = outcome(stopped, answers)
+    if state is None:
+        return kind
+    key = site or site_key(url)
+    with _lock:
+        counts = dict(((state.get(TALLY_KEY) or {}).get("counts")) or {})
+        one = dict(counts.get(key) or {})
+        one[kind] = int(one.get(kind) or 0) + 1
+        counts[key] = one
+        state.set(TALLY_KEY, {"counts": counts})
+    return kind
+
+
+def tally_line(state: Any) -> str:
+    """"Dry runs per site type (complete/partly/blocked): Greenhouse 3/1/0, Workday 0/0/2."""
+    raw = ((state.get(TALLY_KEY) if state is not None else None) or {}).get("counts") or {}
+    counts: dict[str, dict[str, int]] = {}
+    for key, one in raw.items():  # AUTO-MON-07: old host keys fold into their site's name
+        merged = counts.setdefault(_one_name(key), {})
+        for kind, n in (one or {}).items():
+            merged[kind] = int(merged.get(kind) or 0) + int(n or 0)
+    if not counts:
+        return "Dry runs per site type: none counted yet."
+    parts = [f"{site} " + "/".join(str(int((c or {}).get(k) or 0)) for k in OUTCOMES)
+             for site, c in sorted(counts.items(),
+                                   key=lambda kv: -sum(int(v or 0) for v in kv[1].values()))]
+    return "Dry runs per site type (complete/partly/blocked): " + ", ".join(parts) + "."
+
+
 def _runs(state: Any) -> list[dict[str, Any]]:
     return list(((state.get(KEY) or {}).get("items")) or []) if state is not None else []
 
@@ -97,12 +193,35 @@ def record(state: Any, *, job: str, job_id: str, url: str, shot: Path | None,
     """Keep a finished dry run for the buttons; returns its id."""
     run_id = secrets.token_hex(4)
     items = [{"q": a.field.label, "a": a.value, "source": a.source} for a in filled(answers)]
+    # FEAT-05: the required questions it had no answer for (the form waits for you).
+    open_ = [a.field.label for a in answers
+             if a.field.required and (a.value is None or a.note)][:MAX_OPEN]
     with _lock:
         _save(state, [*_runs(state), {
             "id": run_id, "at": now.isoformat(timespec="seconds"), "job": job,
             "job_id": job_id, "url": url, "form": form_type(url),
-            "shot": str(shot) if shot else "", "answers": items, "status": "new"}])
+            "shot": str(shot) if shot else "", "answers": items, "open": open_,
+            "status": "new"}])
     return run_id
+
+
+MAX_OPEN = 5
+
+
+def waiting_for_you(state: Any, since: datetime) -> list[dict[str, Any]]:
+    """Dry runs not reviewed yet that stopped on a required question without an answer
+    (FEAT-05), newest first."""
+    out = []
+    for run in reversed(_runs(state)):
+        if run.get("status") != "new" or not run.get("open"):
+            continue
+        try:
+            at = datetime.fromisoformat(str(run.get("at")))
+        except ValueError:
+            continue
+        if at.replace(tzinfo=None) >= since.replace(tzinfo=None):
+            out.append(run)
+    return out
 
 
 def get(state: Any, run_id: str) -> dict[str, Any] | None:

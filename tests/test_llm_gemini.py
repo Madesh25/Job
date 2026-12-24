@@ -139,9 +139,12 @@ def test_new_stages_inherit_tailor_but_replies_stay_on_haiku():
     assert model_for("reply", config, s) == DEFAULT_MODEL
 
 
-def test_local_and_dev_still_use_haiku():
+def test_a_forced_haiku_still_wins_and_dev_runs_the_mix():
     config = ConfigStore.from_values({"model.score": "gemini-3.5-flash-lite"})
-    assert model_for("score", config, settings("dev")) == DEFAULT_MODEL
+    forced = settings("dev").model_copy(update={"force_model": DEFAULT_MODEL})
+    assert model_for("score", config, forced) == DEFAULT_MODEL
+    # AI-MIX-01: DEV's config/dev.yaml map wins over the Config row
+    assert model_for("score", config, settings("dev")) == "deepseek-v4-flash"
 
 
 class Recorder:
@@ -216,7 +219,9 @@ def test_batch_screens_at_once_when_screening_runs_on_gemini():
     deps = fake_deps(s)
     deps.llm(None).batch_ok = lambda _stage: False
     got = batch.submit(s, deps, date(2026, 10, 1))
-    assert got.errors[0] == batch.NO_GEMINI_BATCH
+    # the fake AI has no model name: the line still says why (AUTO-MON-09)
+    assert got.errors[0] == batch.NO_GEMINI_BATCH.format(model="a model without a batch")
+    assert "Config model.score" not in got.errors[0]
     assert {r.page_id: r.verdict for r in got.results} == normal
     assert deps.state.get(batch.STATE_KEY) is None  # no batch waits
 

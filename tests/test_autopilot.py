@@ -51,7 +51,9 @@ def test_one_run_approves_builds_finds_contacts_and_drafts(tmp_path):
     assert "Autopilot done: 7 jobs approved (4 Apply high, 3 Apply normal)." in summary
     assert ("2. Vistula Cloud, DevOps Engineer (Apply high): resume saved, 4 contacts, "
             "DRY RUN: 4 drafts not created") in summary
-    assert "Drafts are in Gmail and never sent by themselves" in summary
+    # AUTO-MON-09 (23 Dec): a dry run creates no draft, and the summary says so
+    assert autopilot.DRAFTS_DRY_RUN in summary
+    assert "Drafts are in Gmail" not in summary
     # A job without a description goes back to /pending and does not use an approval.
     assert "Vistula Cloud, Platform Engineer (Apply normal): resume not built" in summary
     assert desk.repo.rows["already-screened"]["Status"] == "Screened"
@@ -197,3 +199,30 @@ def test_in_mail_mode_send_connections_are_never_mailed_by_themselves(tmp_path):
     replies = desk.autopilot(Fetch())
     assert "1 LinkedIn message to send yourself (below)" in replies[0].text
     assert not any(row.info.get("Last asked") for row in desk.connections.rows())
+
+
+@pytest.mark.parametrize("country,scope", [("Ireland", None), ("Netherlands", "today"),
+                                           (None, "today")])
+def test_the_pending_choice_never_narrows_the_autopilot(tmp_path, country, scope):
+    """AUTO-MON-08 (23 Dec 12:37 IST, DEV): with a country or Today chosen last in /pending,
+    the autopilot said 'no new Apply high or Apply normal job approved' while an Apply normal
+    job waited in another country."""
+    desk = make_desk(tmp_path)
+    desk.choose_country(country, scope)
+    summary = desk.autopilot(None)[0].text
+    # the same 7 as with no choice (test_one_run_...), in Poland and the Netherlands
+    assert "Autopilot done: 7 jobs approved (4 Apply high, 3 Apply normal)." in summary
+    status = statuses(desk)
+    assert status["pl-clean"] in BUILDABLE_STATUSES
+    assert status["nl-sponsor-yes"] in BUILDABLE_STATUSES
+    assert len(desk.ranked()) < len(desk.all_ranked())  # /pending still shows fewer
+    assert desk.chosen_country() == country  # and the /pending choice is kept
+
+
+def test_the_candidates_keep_the_pending_order(tmp_path):
+    desk = make_desk(tmp_path)
+    desk.autopilot(None)  # screens the fixture jobs
+    desk.choose_country("Ireland", "today")
+    rows, _room = autopilot._candidates(desk)
+    assert [r.page_id for r in rows] == [r.page_id for r in desk.all_ranked()
+                                         if r.screen_verdict in autopilot.AUTO_VERDICTS]

@@ -90,6 +90,23 @@ def blocked_hosts(s: Settings) -> tuple[str, ...]:
     return tuple(str(h).strip().lower() for h in cfg.get("blocked_hosts") or () if str(h).strip())
 
 
+def wants_json(url: str) -> bool:
+    """A job system's own detail or search call, which answers JSON only (FETCH-19 part A,
+    23 Dec: Oracle answers HTTP 406 to a request that does not accept JSON, and Eightfold's
+    search answers application/json, which a plain page reader refuses)."""
+    from jobengine.sweep.sources import ats
+
+    path = urlsplit(url).path
+    return API_PATH in path or any(path.startswith(api) for api in ats.EIGHTFOLD_APIS)
+
+
+def page_getter(s: Settings) -> PageGetter:
+    """The page reader of /fetch: public pages, never a blocked site, and JSON only for the
+    job systems' own calls (wants_json)."""
+    return lambda url: http.get_page(url, s=s, blocked=blocked_hosts(s),
+                                     accept_json=wants_json(url))
+
+
 # The answers of a site that refuses the bot (not a missing page: 404 is one job's problem).
 REFUSED = (401, 403)
 
@@ -167,7 +184,7 @@ def from_json_ld(soup: BeautifulSoup) -> str | None:
                         parts.append(node[extra])
                 text = _html_text("\n".join(parts))
                 if text:
-                    return text
+                    return textblocks.unglue(text)  # JD-03: list items stuck together
     return None
 
 
@@ -403,6 +420,12 @@ def read(job: Job, get_page: PageGetter) -> Job | None:
         job.source == "gmail" and final_url != job.url)  # the alert's tracking link
     text = extract(page)
     host = (urlsplit(final_url).hostname or "").lower()
+    if "nofluffjobs." in host:  # FETCH-01: the posting is in the page data, not the page
+        from jobengine.sweep.sources import nofluffjobs
+
+        posting = nofluffjobs.posting_text(page)
+        if posting and len(posting) > len(text or ""):
+            text = posting
     if not text or len(text) <= len(job.description or ""):
         # Before 7 Oct this was silent: Pracuj.pl pages opened but gave nothing, and the log
         # had no line at all. The page title shows a block or consent page at once.

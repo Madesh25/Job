@@ -146,11 +146,41 @@ def _open_posting(page: str) -> bool:
     return any('"jobposting"' in raw.lower().replace(" ", "") for raw in LD_JSON.findall(page))
 
 
-def closed_reason(url: str, get_page: PageGetter, today: date) -> str | None:
+SR_JOB = re.compile(r"^/([^/]+)/(\d{6,})")  # jobs.smartrecruiters.com/<company>/<id>-<slug>
+SR_API = "https://api.smartrecruiters.com/v1/companies/{company}/postings/{posting}"
+
+
+def _smartrecruiters(url: str, host: str,
+                     get_json: Callable[[str], Any] | None) -> tuple[bool, str | None]:
+    """P19 / F25-17 (4 Dec): SmartRecruiters job pages answer HTTP 400 to the bot (Cloud Run
+    and PC). Its public postings API answers instead: 404 or 410, the posting is gone.
+    (True, why) when this was a SmartRecruiters job, else (False, None)."""
+    if get_json is None or host not in ("jobs.smartrecruiters.com",
+                                        "careers.smartrecruiters.com"):
+        return False, None
+    m = SR_JOB.match(urlsplit(url).path)
+    if m is None:
+        return False, None
+    api = SR_API.format(company=m.group(1), posting=m.group(2))
+    try:
+        get_json(api)
+    except http.HttpError as exc:
+        if exc.status in GONE:
+            return True, f"its SmartRecruiters posting is gone (HTTP {exc.status})"
+        log.info("open check: SmartRecruiters %s not checked: %s", m.group(2), exc)
+        return True, None
+    return True, None  # the posting answers: open
+
+
+def closed_reason(url: str, get_page: PageGetter, today: date,
+                  get_json: Callable[[str], Any] | None = None) -> str | None:
     """Why the posting looks closed, or None (open, or it could not be checked)."""
     host = (urlsplit(url).hostname or "").lower()
     if not url.lower().startswith("https://") or "linkedin" in host:
         return None
+    handled, why = _smartrecruiters(url, host, get_json)
+    if handled:
+        return why
     try:
         final, page = get_page(url)
     except http.HttpError as exc:

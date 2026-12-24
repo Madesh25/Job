@@ -10,6 +10,8 @@ the day first seen).
 /jd lists LinkedIn rows plus the noted rows that are still Unscreened, and the backfill does
 not read a noted row again for RETRY_DAYS, so the same blocked pages are not opened on every
 /fetch.
+FETCH-19 part D (23 Dec): when the look-up gets better (sweep.job_links LOOKUP_VERSION), those
+days are forgotten once, so every waiting row is read again at the next /fetch.
 """
 
 from __future__ import annotations
@@ -29,6 +31,11 @@ def noted(state: Any) -> dict[str, str]:
     value = state.get(KEY) if state is not None else None
     rows = (value or {}).get("rows")
     return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+def _saved(state: Any) -> dict[str, Any]:
+    value = state.get(KEY) if state is not None else None
+    return dict(value) if isinstance(value, dict) else {}
 
 
 def _day(value: str) -> date | None:
@@ -55,7 +62,7 @@ def note(state: Any, page_ids: Iterable[str], today: date, *, tried: bool = Fals
     if len(rows) > MAX_ROWS:
         rows = dict(sorted(rows.items(), key=lambda kv: kv[1])[-MAX_ROWS:])
     if rows != before:
-        state.set(KEY, {"rows": rows})
+        state.set(KEY, {**_saved(state), "rows": rows})
 
 
 def forget(state: Any, page_ids: Iterable[str]) -> None:
@@ -65,10 +72,28 @@ def forget(state: Any, page_ids: Iterable[str]) -> None:
     rows = noted(state)
     gone = [p for p in page_ids if p in rows]
     if gone:
-        state.set(KEY, {"rows": {k: v for k, v in rows.items() if k not in gone}})
+        state.set(KEY, {**_saved(state), "rows": {k: v for k, v in rows.items()
+                                                  if k not in gone}})
 
 
 def recently_tried(state: Any, today: date, days: int = RETRY_DAYS) -> set[str]:
     """Rows noted less than `days` days ago: the backfill leaves them alone."""
     first = today - timedelta(days=days)
     return {k for k, v in noted(state).items() if (_day(v) or today) > first}
+
+
+def due_after_new_lookup(state: Any, today: date, version: int) -> int:
+    """FETCH-19 part D (23 Dec, T-Mobile: its NoFluffJobs page now gives 2,345 characters,
+    but the row was tried less than RETRY_DAYS ago): when the look-up version changed since
+    the last /fetch, the tried days are forgotten once (each row stays noted for /jd, its day
+    moved back by RETRY_DAYS). Returns how many rows are due again."""
+    if state is None:
+        return 0
+    saved = _saved(state)
+    if saved.get("version") == version:
+        return 0
+    rows = noted(state)
+    back = (today - timedelta(days=RETRY_DAYS)).isoformat()
+    due = {k: min(v, back) for k, v in rows.items()}
+    state.set(KEY, {**saved, "rows": due, "version": version})
+    return sum(1 for k in rows if rows[k] > back)
