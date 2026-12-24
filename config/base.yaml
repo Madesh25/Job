@@ -959,12 +959,20 @@ sweep:
   # before the job was found, and one whose company, title, country or city does not fit.
   # Below per_minute requests a minute; on HTTP 429 it stops for that /fetch. The User-Agent
   # is a generic name. enabled: false switches it off everywhere.
+  # FETCH-29 (same approval): also a job source of every /fetch (sweep/sources/freehire.py):
+  # one request per search term for all your countries, the jobs posted in the last
+  # posted_within_days, newest first, 100 a page, at most max_pages pages. Rows get Board
+  # Other and "found on freehire.me (<job system>)"; nothing is applied through freehire.me.
   freehire:
     enabled: true
     api: https://freehire.me/api/v1/agent/jobs/search
     user_agent: job-search-tool/1.0
     per_minute: 50
     max_age_days: 60
+    search_terms: [devops engineer, site reliability engineer, platform engineer, cloud engineer,
+                   kubernetes engineer, infrastructure engineer, devsecops engineer]
+    posted_within_days: 3
+    max_pages: 2
     skip_sources: [linkedin, justjoin, pracuj, theprotocol, solidjobs, rocketjobs, glassdoor,
                    welcometothejungle, irishjobs, jobsie, monsterboard, telegram]
   # Full descriptions (sweep/fulltext.py): the job page is read for new jobs near the top of

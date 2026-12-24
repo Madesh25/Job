@@ -730,6 +730,7 @@ def normalize(
         posting_ref=f"{raw.source}:{raw.posting_id}",
         description=raw.description or None,
         description_is_snippet=raw.description_is_snippet,
+        description_origin=raw.description_origin,
         experience=experience(raw.description),
     )
 

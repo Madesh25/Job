@@ -32,6 +32,9 @@ class RawPosting:
     description_is_snippet: bool = False
     # Structured location parts when the source has them (Adzuna location.area).
     location_area: tuple[str, ...] = ()
+    # Where the description came from, for the page's source line (FETCH-29: "found on
+    # freehire.me (Lever)").
+    description_origin: str = ""
 
 
 @dataclass(frozen=True)
