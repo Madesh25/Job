@@ -102,7 +102,7 @@ def test_the_old_ghost_notes_are_taken_back_and_looked_up_once_more():
     assert any(job_links.TAKEN_BACK in b for b in body)
     assert not ghost_note(body)
     assert result.tried == 1 and d.repo.rows["p0"]["URL"] == f"{JOBS}/jobs/ai-platform-engineer"
-    assert state.get(job_links.KEY)["version"] == 11
+    assert state.get(job_links.KEY)["version"] == job_links.LOOKUP_VERSION
 
 
 def test_the_autopilot_reads_only_the_latest_site_check():

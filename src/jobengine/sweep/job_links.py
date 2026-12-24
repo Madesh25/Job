@@ -83,8 +83,10 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 11  # 9: a list the browser could not open is no check; 10: FETCH-18;
-# 11: FETCH-19 (a job list counts only with jobs of your kind on it)
+LOOKUP_VERSION = 14  # 9: a list the browser could not open is no check; 10: FETCH-18;
+# 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
+# 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
+# 14: FETCH-22 C (names without branch words; a site found by name must name the company)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -506,7 +508,7 @@ def names_company(url: str, html: str, company: str, site: str = "") -> bool:
     host = (urlsplit(url).hostname or "").lower()
     if site and same_site(url, site):
         return True
-    name = canon_company(without_region(company))
+    name = canon_company(search_name(company))
     if name_in_host(host, name):
         return True
     return bool(name) and any(a in host for a in ATS_HOSTS) and f" {name} " in (
@@ -714,8 +716,18 @@ def _page_text(deps: Deps, url: str) -> str | None:
         _final, html = deps.page(url)
     except http.HttpError as exc:
         log.info("job page not read %s: %s", urlsplit(url).hostname, exc)
+        _page_why(f"HTTP {exc.status}" if exc.status else "no answer")
         return None
-    return fulltext.extract(html)
+    text = fulltext.extract(html)
+    if not text or len(text) < _full_min(deps):
+        _page_why("no job text found on the page")
+    return text
+
+
+def _page_why(why: str) -> None:
+    """FETCH-22 A (24 Dec, Capgemini's SuccessFactors page): why the job's own page gave no
+    description, for the note ("its page could not be read (HTTP 403)")."""
+    _CHECK.page_why = why
 
 
 # ---------------------------------------------------------------- step 2: careers page
@@ -746,6 +758,7 @@ _SHORT = threading.local()
 
 
 _CHECK = threading.local()  # .read: this job's company job list was read (2 Nov)
+_JOB = threading.local()  # .searches: AI web searches this job used (FETCH-22 B)
 MISSES_TO_SKIP = 2  # checks of the company's job list without the job before it is skipped
 MISSES_KEEP_DAYS = 30
 NOTE = "Company site check"
@@ -1007,6 +1020,7 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
         final, html = deps.page(url)
     except http.HttpError as exc:
         log.info("job page not read %s: %s", urlsplit(url).hostname, exc)
+        _page_why(f"HTTP {exc.status}" if exc.status else "no answer")
         return None
     if not employer_page(final, company) or not names_company(final, html, company, site):
         return None
@@ -1027,7 +1041,10 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
             log.info("job page not opened in the browser %s: %s", urlsplit(url).hostname, exc)
         else:
             text = fulltext.extract(html) or text
-    return Found(final, text, how) if len(text) >= _full_min(deps) else None
+    if len(text) < _full_min(deps):
+        _page_why("no job text found on the page")
+        return None
+    return Found(final, text, how)
 
 
 # Countries a job link names in its address (2 Nov: AgileEngine's "devops-engineer-kobie-
@@ -1504,7 +1521,9 @@ def _site_ok(deps: Deps, url: str, company: str, refused: list[str] | None = Non
         if refused is not None and getattr(exc, "status", None) in (401, 403):
             refused.append(urlsplit(url).hostname or url)
         return False
-    return employer_page(final, company) and names_company(final, html, company)
+    # FETCH-22 C: a careers page found by a search counts only when its text names the company
+    return (employer_page(final, company) and names_company(final, html, company)
+            and text_names(html, company))
 
 
 def _board_link(url: str) -> bool:
@@ -1524,6 +1543,78 @@ def _checked(deps: Deps, url: str, company: str, refused: list[str] | None = Non
     return url if _site_ok(deps, url, company, refused) else ""
 
 
+# FETCH-22 C (24 Dec): words that are no part of the name people search for: a branch
+# ("Oddział w Polsce"), "Bank Abp" (Nordea), and short legal forms after the long ones
+# add_link.short_company already cuts ("Sp. z o.o.", "Prosta Spółka Akcyjna").
+_BRANCH_TAIL = re.compile(
+    r"[\s,]+(?:oddzia[łl] w polsce|bank abp|abp|nv/sa|n\.v\./s\.a\.|s\.a\.|sa|ag|se|oyj|"
+    r"asa|plc)\s*$", re.I)
+
+
+def search_name(company: str) -> str:
+    """The company as people search for it: no region tag, legal form or branch words
+    ("TOYOTA MOTOR EUROPE NV/SA ODDZIAŁ W POLSCE" -> "TOYOTA MOTOR EUROPE", "Nordea Bank
+    Abp" -> "Nordea")."""
+    from jobengine.screen.add_link import short_company
+
+    value = short_company(without_region(company))
+    while True:
+        shorter = short_company(_BRANCH_TAIL.sub("", value)).strip(" ,")
+        if shorter == value or not shorter:
+            return value
+        value = shorter
+
+
+def text_names(html: str, company: str) -> bool:
+    """The page's own text names the company (FETCH-22 C: a site found only by its name may
+    belong to another firm: 'Link Group', 'TGS', 'Global Payments', Robin AI and Robin Radar)."""
+    from jobengine.sweep.normalize import dedupe_company
+
+    name = dedupe_company(search_name(company))  # "Capgemini Polska" is named "Capgemini"
+    text = canon(BeautifulSoup(html, "html.parser").get_text(" "))
+    return bool(name) and f" {name} " in f" {text} "
+
+
+GUESS_COUNTRY = {"Poland": "pl", "Netherlands": "nl", "Ireland": "ie"}
+
+
+def guessed_sites(company: str, country: str | None) -> list[str]:
+    """FETCH-22 B (24 Dec, November research: careers.dlapiper.com, jobs.cisco.com, solasit.ie
+    /jobs): the careers addresses a company commonly uses, tried before any AI search."""
+    from jobengine.sweep.sources.ats import name_slugs
+
+    slugs = name_slugs(search_name(company))
+    if not slugs:
+        return []
+    slug = slugs[0]
+    out = [f"https://careers.{slug}.com/", f"https://jobs.{slug}.com/"]
+    code = GUESS_COUNTRY.get(str(country or ""))
+    if code:
+        out.append(f"https://www.{slug}.{code}/careers")
+    return out
+
+
+def guess_site(deps: Deps, company: str, country: str | None) -> str:
+    """The first guessed address that really is this company's careers page, else "". A
+    guessed domain may belong to another firm with the same short name ('Link Group', 'TGS'),
+    so the page must also name the company in its text."""
+    from jobengine import http
+
+    for url in guessed_sites(company, country):
+        try:
+            _final, html = deps.page(url)
+        except http.HttpError:
+            continue
+        if not text_names(html, company):
+            log.info("guessed careers page %s does not name %s", url, company)
+            continue
+        found = _checked(deps, url, company)
+        if found:
+            log.info("careers page for %s guessed: %s", company, found)
+            return found
+    return ""
+
+
 def find_site(deps: Deps, company: str, country: str | None, key: str,
               more: Callable[[], bool] | None = None) -> str:
     """One AI web search for the company's careers page (else its website), checked by
@@ -1531,7 +1622,7 @@ def find_site(deps: Deps, company: str, country: str | None, key: str,
     sweep's budget (the job system search when the site refuses the bot)."""
     from jobengine.llm import LLMError
 
-    user = f"Company: {without_region(company)}\nCountry: {country or 'not given'}"
+    user = f"Company: {search_name(company)}\nCountry: {country or 'not given'}"
     try:
         raw, sources = deps.llm.complete_json_with_search(STAGE, SITE_SYSTEM, user,
                                                           max_tokens=400, max_uses=2, key=key)
@@ -1561,7 +1652,7 @@ def find_board(deps: Deps, company: str, country: str | None, key: str,
     reading it."""
     from jobengine.llm import LLMError
 
-    user = f"Company: {without_region(company)}\nCountry: {country or 'not given'}"
+    user = f"Company: {search_name(company)}\nCountry: {country or 'not given'}"
     try:
         raw, sources = deps.llm.complete_json_with_search(STAGE, BOARD_SYSTEM, user,
                                                           max_tokens=300, max_uses=2,
@@ -1590,7 +1681,7 @@ def from_search(deps: Deps, company: str, role: str, city: str | None,
     from jobengine import http
     from jobengine.llm import LLMError
 
-    user = (f"Company: {without_region(company)}\nJob title: {role}\n"
+    user = (f"Company: {search_name(company)}\nJob title: {role}\n"
             f"City: {city or 'not given'}\nCountry: {country or 'not given'}")
     try:
         raw, sources = deps.llm.complete_json_with_search(STAGE, SYSTEM, user, max_tokens=600,
@@ -1740,7 +1831,7 @@ def from_google(deps: Deps, company: str, role: str, city: str | None,
     enough and names the role; the refusing site itself is never opened."""
     from jobengine.llm import LLMError
 
-    user = (f"Company: {without_region(company)}\nJob title: {role}\n"
+    user = (f"Company: {search_name(company)}\nJob title: {role}\n"
             f"City: {city or 'not given'}\nCountry: {country or 'not given'}")
     try:
         model = copy_model(deps.s)
@@ -1987,12 +2078,21 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             return False
         with lock:
             result.searches += 1
+        _JOB.searches = getattr(_JOB, "searches", 0) + 1
         return True
 
     def careers_page(company: str, country: str | None, page_id: str) -> str:
         key = company_key(company)
         url = deps.careers.get(key) or (sites.get(key) or {}).get("url") or ""
-        if url or key in sites or not search():
+        if url or key in sites:
+            return url
+        url = guess_site(deps, company, country)  # FETCH-22 B: free, before any search
+        if url:
+            sites[key] = {"url": url, "date": deps.today.isoformat()}
+            with lock:
+                result.sites += 1
+            return url
+        if not search():
             return url
         url = find_site(deps, company, country, page_id, more=search)
         sites[key] = {"url": url, "date": deps.today.isoformat()}
@@ -2041,6 +2141,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         company, role = str(values["Company"]), plain_title(str(values["Role"]))
         city, country = values.get("City"), values.get("Country")
         careers = ""
+        _JOB.searches = 0  # FETCH-22 B: one search for the job itself
         learned_board(company, role)
         found = from_board(deps, company, role, city, country, job_boards, no_board)
         if found is None:
@@ -2056,9 +2157,12 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                         sites[key] = {"url": better[0], "date": deps.today.isoformat()}
                     log.info("careers page of %s is now %s (its homepage led there)",
                              company, better[0])
-        # With a careers page read, a search for the exact job finds no more (30 Oct:
-        # 0 of 20), so the searches go to the next companies instead.
-        if found is None and not careers and search():
+        # 30 Oct: with a careers page read, a search for the exact job found no more (0 of
+        # 20). FETCH-22 B (24 Dec, Nordea, Wageningen University, EPAM): a careers page that
+        # lists no jobs or not this one is no proof, so the job is searched for too, as long
+        # as this job has not used a search yet (one search a job, inside the AI money cap).
+        if (found is None and (not careers or getattr(_JOB, "searches", 0) == 0)
+                and search()):
             found = from_search(deps, company, role, city, country, page_id)
         # Its site could not be checked, or the job's page could not be read: Google's copy
         # (never when its job list was read without this job: that is a ghost job).
@@ -2149,7 +2253,9 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         unread = getattr(_CHECK, "unread", "")
         why = ""
         if seen:
-            why = "the job is on its job list, but its page could not be read"
+            page_why = getattr(_CHECK, "page_why", "")
+            why = ("the job is on its job list, but its page could not be read"
+                   + (f" ({page_why})" if page_why else ""))
         elif unread:
             # FETCH-18 step 1.5 (23 Dec): Bayer's Workday answered HTTP 429 in that /fetch, and
             # the page said "not on Bayer's own job list (likely a ghost job)". A refused or
@@ -2234,6 +2340,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             _CHECK.seen = False
             _CHECK.partial = False
             _CHECK.unread = ""
+            _CHECK.page_why = ""
             _CHECK.refused = set()
             _SEEN.titles = {}
             try:
