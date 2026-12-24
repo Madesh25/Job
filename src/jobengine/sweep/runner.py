@@ -272,6 +272,32 @@ def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str]
             reason = why.get(page_id) or why.get(page_id.replace("-", "")) or (
                 "no full description on its page")
             summary.new_without.append(f"{label}: {reason}")
+            summary.new_without_ids.append(page_id)
+
+
+GONE_STATUSES = ("Declined", "Expired")  # you said not interested, or it is too old
+
+
+def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
+                      full_min: int) -> None:
+    """FETCH-26 A: the jobs of the last 7 days still without a description are read again,
+    this /fetch's new jobs are added, and the 7-day rate goes in the summary."""
+    from jobengine.sweep import jd_rate
+    from jobengine.sweep.crossmatch import _has_full
+
+    def has_full(page_id: str) -> bool | None:
+        values = repo.get_values(page_id)
+        if not values:
+            return None
+        if _has_full(repo.read_body(page_id), full_min):
+            return True
+        if values.get("Status") in GONE_STATUSES or values.get("Screen verdict") == "Skip":
+            return None
+        return False
+
+    jd_rate.recheck(state, today, has_full)
+    jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
+    summary.rate_full, summary.rate_total = jd_rate.counts(state, today)
 
 
 def _may_lack_body(row: IndexRow) -> bool:
@@ -1031,6 +1057,12 @@ def run_sweep(
     if repo and new_rows:  # FETCH-18 step 3: full description for X of Y new jobs, and why not
         _new_descriptions(summary, repo, new_rows, waiting_why,
                           fulltext.Config.from_settings(s).full_min)
+    if repo and state is not None:  # FETCH-26 A: the 7-day rate against the 90% line
+        try:
+            _description_rate(summary, repo, state, today,
+                              fulltext.Config.from_settings(s).full_min)
+        except Exception:  # never fail a sweep over the count
+            log.exception("description rate not counted")
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high

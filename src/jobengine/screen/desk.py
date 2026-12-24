@@ -5272,16 +5272,42 @@ class Desk:
         assert self.repo is not None
         today = self.today()
         rows = waiting_for_jd(self.repo, self.state)  # its statuses (F27-08: Approved too)
-        if recent:
-            rows = [r for r in rows if jd_recent(r, today)]
         top = board == backlog.TOP_BOARD  # S5: today's top 5 of every board
+        if top:  # FETCH-26 B: the jobs of the 7 days the go-live rate counts
+            rows = [r for r in rows if jd_rate_day(r, today)]
+        elif recent:
+            rows = [r for r in rows if jd_recent(r, today)]
         if board and not top:
             rows = [r for r in rows if (r.board or "Other") == board]
         scores = best.scores(self.state, today)
         rows.sort(key=lambda r: r.posted_date or r.swept_date or date.min, reverse=True)
         rows.sort(key=lambda r: scores.get(r.page_id.replace("-", ""), float("-inf")),
                   reverse=True)
-        return rows[:backlog.TOP] if top else rows
+        return rows[:self.jd_top()] if top else rows
+
+    def jd_top(self) -> int:
+        """FETCH-26 B: how many jobs the /jd top list shows: as many as are needed to reach
+        90% with a description over the last 7 days (at most jd_rate.MAX_LIST), else 5."""
+        from jobengine.sweep import jd_rate
+
+        full, total = jd_rate.counts(self.state, self.today())
+        more = jd_rate.needed(full, total)
+        return min(more, jd_rate.MAX_LIST) if more else backlog.TOP
+
+    def jd_rate_text(self) -> str:
+        """FETCH-26 B: the 7-day rate for the /jd menu, "" before the first counted /fetch."""
+        from jobengine.sweep import jd_rate
+
+        full, total = jd_rate.counts(self.state, self.today())
+        if not total:
+            return ""
+        more = jd_rate.needed(full, total)
+        goal = round(jd_rate.GOAL * 100)
+        head = (f"Last {jd_rate.DAYS} days: {jd_rate.percent(full, total)}% of the new jobs "
+                f"have a description ({full} of {total}).")
+        return (f"{head} {more} more reach the {goal}% go-live line: send /jd <company "
+                "link> for the jobs below." if more else f"{head} The {goal}% go-live line "
+                "is reached.")
 
     def jd_backlog_tick(self) -> list[Reply]:
         """Once a day (S5): never screened jobs more than 7 days old are set Expired, at
@@ -5317,14 +5343,17 @@ class Desk:
         for row in rows:
             counts[row.board or "Other"] = counts.get(row.board or "Other", 0) + 1
         order = sorted(counts, key=lambda b: (b != "LinkedIn", -counts[b], b))
-        top = min(len(rows), backlog.TOP)
+        best = self.jd_rows(backlog.TOP_BOARD)  # FETCH-26 B: as many as reach 90%
+        top = len(best) or min(len(rows), backlog.TOP)
         buttons = [(f"⭐ Top {top}", f"jb:{backlog.TOP_BOARD}")]  # S5 (23 Nov): start here
         buttons += [(f"{b} ({counts[b]})", f"jb:{b[:40]}") for b in order]
         buttons.append((f"All ({len(rows)})", "jb:"))
-        lines = "\n".join(backlog.top_lines(rows))
+        lines = "\n".join(backlog.top_lines(best or rows, top, short_link))
+        rate = self.jd_rate_text()
         return [Reply(f"{len(rows)} job(s) of the last {JD_DAYS} days wait for a description"
-                      f"{old}.\n\nToday's top {top}, best match first (⭐ Top {top} takes "
-                      f"them one at a time):\n{lines}\n\nOr tap a board.", buttons)]
+                      f"{old}.\n" + (f"{rate}\n" if rate else "") + f"\nThe best {top}, best "
+                      f"match first, each with its link (⭐ Top {top} takes them one at a "
+                      f"time):\n{lines}\n\nOr tap a board.", buttons)]
 
     def jd_board_tap(self, board: str) -> list[Reply]:
         self.state.set(JD_BOARD_KEY, {"board": board or None})
@@ -5516,6 +5545,9 @@ class Desk:
         chunks = textblocks.chunks(textblocks.tidy(text), size, limit)
         self.repo.append_body(page_id, [f"Description source: {how} (full)", *chunks])
         self._fold_old_snippets(page_id)
+        from jobengine.sweep import jd_rate
+
+        jd_rate.mark_full(self.state, page_id)  # FETCH-26: counts at once in the 7-day rate
         replies = [Reply(f"Saved the description ({len(text)} characters). Screening it now...")]
         replies.append(Reply(self.screen(page_id)))
         replies.extend(self._card_for(page_id))
@@ -5990,6 +6022,14 @@ def pending_scope_text(scope: str) -> str:
     return {"today": "found today",
             "week": f"found in the last {PENDING_RECENT_DAYS} days",
             "days7": f"found in the last {PENDING_WEEK_DAYS} days"}.get(scope, "")
+
+
+def jd_rate_day(row: JobRow, today: date) -> bool:
+    """Found (else posted) in the 7 days the go-live rate counts (FETCH-26 B)."""
+    from jobengine.sweep import jd_rate
+
+    day = row.first_seen or row.swept_date or row.posted_date
+    return isinstance(day, date) and day > today - timedelta(days=jd_rate.DAYS)
 
 
 def jd_recent(row: JobRow, today: date) -> bool:

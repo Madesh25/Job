@@ -321,6 +321,10 @@ class SweepSummary:
     new_checked: int = 0  # FETCH-18 step 3: new jobs whose page was read at the end
     new_full: int = 0  # ... with a full description
     new_without: list[str] = field(default_factory=list)  # "Company, Role (place): why"
+    new_without_ids: list[str] = field(default_factory=list)  # their page ids (FETCH-26)
+    # FETCH-26 A: new jobs of the last 7 days with a description, and all of them.
+    rate_full: int = 0
+    rate_total: int = 0
     not_on_site_yet: int = 0  # not on the company's site at the first check
     site_unchecked: int = 0  # the company's site could not be checked
     tidied: tuple[int, int, int] | None = None  # old descriptions: checked, rewritten, left
@@ -370,6 +374,12 @@ class SweepSummary:
                 + self.needs_language + self.b2b_only + self.no_sponsorship + self.fully_remote
                 + self.low_match + self.other_cities)
 
+    def rate_line(self) -> str:
+        """FETCH-26 A: "Descriptions: X of Y new jobs. Last 7 days: Z%. Go-live needs 90%." """
+        from jobengine.sweep import jd_rate
+
+        return jd_rate.line(self.new_full, self.new_checked, self.rate_full, self.rate_total)
+
     def wait_for_jd(self) -> int:
         """New alert jobs whose page the bot could not read: they wait for /jd."""
         return self.not_on_site_yet + self.site_unchecked
@@ -384,9 +394,8 @@ class SweepSummary:
             for c in (self.countries or sorted(self.new_by_country)))
         lines = ["✅ Job search finished", "",
                  f"\U0001F195 New jobs: {self.new}" + (f" ({flags})" if flags else "")]
-        if self.new_checked:  # FETCH-18 step 3
-            lines.append(f"\U0001F4C4 Full description for {self.new_full} of "
-                         f"{self.new_checked} new jobs")
+        if self.new_checked or self.rate_total:  # FETCH-18 step 3, FETCH-26 A
+            lines.append(f"\U0001F4C4 {self.rate_line()}")
         if self.direct_links_tried:  # FETCH-19 E: the jobs looked up, and those left
             done = max(0, self.direct_links_tried - self.direct_links_again)
             lines.append(f"\U0001F3AF Own job link found: {len(self.direct_links)} of {done} "
@@ -474,9 +483,8 @@ class SweepSummary:
             lines.append(f"\U0001F517 Descriptions taken from the same job on another site "
                          f"(alerts, Adzuna snippets; no /jd needed): {len(self.linkedin_filled)}")
             lines.extend(f"- {job}" for job in self.linkedin_filled)
-        if self.new_checked:  # FETCH-18 step 3
-            lines.append(f"\U0001F4C4 Full description for {self.new_full} of "
-                         f"{self.new_checked} new jobs")
+        if self.new_checked or self.rate_total:  # FETCH-18 step 3, FETCH-26 A
+            lines.append(f"\U0001F4C4 {self.rate_line()}")
             if self.new_without:
                 lines.append("Without one (they wait for /jd, with the reason):")
                 lines.extend(f"- {job}" for job in self.new_without[:30])

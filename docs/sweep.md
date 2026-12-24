@@ -595,6 +595,19 @@ the company's site. What the look-up does now:
    once more. The /fetch summary says "Full description for X of Y new jobs" and lists each
    new job without one with its reason (up to 30; the Run Log page has them all).
 
+## The 90% description rate (FETCH-26, 24 Dec)
+
+Your go-live rule: at least 90% of the new jobs get a correct description. Every /fetch (the
+afternoon check too) ends with "Descriptions: X of Y new jobs. Last 7 days: Z% (A of B).
+Go-live needs 90%." and how many more are needed (sweep/jd_rate.py). The count is the new
+jobs each /fetch saved (they passed every scope rule), by the day they were found, kept in
+Bot State key `jd_rate`. The ones without a description are read again at the next /fetch
+(at most 60 pages), because the look-up, a copy board or your /jd can fill them later; a job
+deleted from Notion, Declined, Expired or skipped before it got one leaves the count. A
+description saved with /jd counts at once. /jd shows as many waiting jobs of those 7 days as
+are needed to reach 90% (at most 30, else the usual 5), best match first, each with its link,
+so you can answer with /jd <company link> (FETCH-21).
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

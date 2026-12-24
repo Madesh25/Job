@@ -90,11 +90,15 @@ def text(done: int, left: int, waiting: int) -> str:
             f"3 days wait for a description: /jd shows today's top {TOP}.")
 
 
-def top_lines(rows: Sequence[JobRow]) -> list[str]:
+def top_lines(rows: Sequence[JobRow], limit: int = TOP,
+              link: Callable[[str | None], str] | None = None) -> list[str]:
+    """The top jobs, one line each; with `link` (FETCH-26 B) the job's link under it."""
     out = []
-    for n, row in enumerate(rows[:TOP], 1):
+    for n, row in enumerate(rows[:limit], 1):
         day = row.posted_date or row.swept_date
         when = f", posted {day:%d %b}" if isinstance(day, date) else ""
         role = plain_role(row.role, row.company)  # F27-05 (B-05): "... @ Darize Sp. z o.o."
         out.append(f"{n}. {row.company}, {role} ({row.board or 'Other'}{when})")
+        if link is not None:
+            out.append(f"   {link(row.url) or '(no link)'}")
     return out
