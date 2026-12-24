@@ -366,6 +366,19 @@ sets `Status` to `Screened` only if it is `New` or `Screened`, so a row never mo
   once. If the job is not in Notion yet, start with `Company: ...` and `Role: ...` lines
   (optionally `Country:` and `City:`). The paste is kept in Bot State (key `jd_capture`), so a
   bot restart does not lose it; after 20 minutes without `/done` it is discarded.
+- `/jd <company job link>` (FETCH-21, 24 Dec) reads the company's page with the `/add` reader
+  (Greenhouse through its API, then the page) instead of opening a paste. The waiting job of
+  the same company with the same title is filled; several, a close title only, or another
+  country give buttons with those jobs plus "New job" (no second row by accident; the choice
+  is kept 20 minutes in Bot State key `jd_link_pick`). When no title fits, the company's other
+  waiting jobs and "New job" are offered; nothing is saved before you tap. The company link becomes the job's
+  `URL` (where you apply); the LinkedIn link stays on the page as "Earlier link" and in
+  `Posting IDs`, so `/jd <LinkedIn link>` still finds the job. It is saved as
+  `Description source: company page <link> (full)` and screened; it is never approved and
+  no resume is built. The same link twice changes nothing. LinkedIn and `blocked_hosts` are
+  never opened, and a page that cannot be read or shows less than `full_min_chars` saves
+  nothing: the paste opens as before (for the waiting job when the page named it). Text
+  after the link (`Company:` lines or the description) still starts a paste.
 - `/jd` alone (10 Nov, your requests: one flow for every board; only recent jobs) shows a
   button per board (LinkedIn first, then by count) with its jobs posted in the last 3 days
   (`JD_DAYS`; the Swept date when there is no Posted date), and All. Older ones are not

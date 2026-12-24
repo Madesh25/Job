@@ -524,7 +524,9 @@ def test_jd_for_a_new_url_creates_the_row(desk):
 def test_jd_asks_for_company_and_role(desk):
     fake = talk(desk, "/jd https://jobs.example.com/unknown", "We run Kubernetes.",
                 "Company: Acme Cloud\nRole: DevOps Engineer", "/done")
-    texts = [t for _, t in fake.sent]
+    # FETCH-21: the link is read first; --fake has no network, so the paste window opens.
+    texts = [t for _, t in fake.sent if "Reading the job page" not in t]
+    assert "Could not open the job page" in texts[0]
     assert "Send the company and role first" in texts[0]
     assert "Still need the company and role" in texts[1]
     assert any("Acme Cloud" == r.get("Company") for r in desk.repo.rows.values())

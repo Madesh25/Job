@@ -43,6 +43,7 @@ from jobengine.screen import (
     backlog,
     batch,
     jd_capture,
+    jd_link,
     keywords_report,
     learning,
     saved_page,
@@ -59,6 +60,7 @@ from jobengine.screen.models import (
     split_gaps,
 )
 from jobengine.screen.runner import (
+    FULL_MIN_CHARS,
     REVIEW_VERDICTS,
     SECTION_PREFIX,
     WAITING_SCOPE,
@@ -81,7 +83,9 @@ from jobengine.settings import ROOT_DIR, Settings
 from jobengine.strategy import runner as strategy_runner
 from jobengine.strategy import tips as tips_mod
 from jobengine.strategy.runner import StrategyDeps
+from jobengine.sweep.dedupe import format_posting_ids, parse_posting_ids
 from jobengine.sweep.fulltext import blocked_hosts
+from jobengine.sweep.job_links import EARLIER as EARLIER_LINK
 from jobengine.sweep.normalize import (
     Rules,
     canon,
@@ -1272,6 +1276,8 @@ class Desk:
             return self.linkedin_notes(arg)
         if action in ("en", "nj", "sz", "dd") and arg:  # the apply nudge's buttons (H7)
             return self.nudge_tap(action, arg)
+        if action == "jl" and arg:  # FETCH-21: which waiting job a /jd company link is
+            return self.jd_link_tap(arg)
         if action == "aa" and arg:  # /add of a job screening skipped: "Build the resume anyway"
             return self.add_anyway(arg)
         if action == "lp" and arg in ("yes", "no"):  # "Is your laptop on?" (auto-apply queue)
@@ -5072,14 +5078,27 @@ class Desk:
                 return [Reply("Send /jd <job URL>, then paste the description.")]
             return self.jd_menu()  # 10 Nov: a board, then its jobs one at a time
         row = self._find(url)
+        if not rest.strip():  # FETCH-21: a company's job link is read, not pasted
+            kind = jd_link.link_kind(url, blocked_hosts(self.s))
+            if kind == "read":
+                return self.jd_link(url, row)
+            if kind == "closed":
+                host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+                return self._paste_window(url, rest, row, jd_link.CLOSED.format(host=host))
+        return self._paste_window(url, rest, row)
+
+    def _paste_window(self, url: str, rest: str, row: JobRow | None,
+                      note: str = "") -> list[Reply]:
+        """The 20-minute paste window for the job of `url` (`row`), `note` first."""
         capture = self.captures.start(url, self.now(), row.page_id if row else None)
         if rest:
             capture = self.captures.add(capture, rest)
         if row is None:
             self._create_row(capture)
+        lead = f"{note}\n" if note else ""
         if capture.page_id is None:
             return [Reply(
-                "This job is not in Notion yet. Send the company and role first, as two "
+                f"{lead}This job is not in Notion yet. Send the company and role first, as two "
                 "lines:\nCompany: <name>\nRole: <title>\nThen paste the description and "
                 "send /done."
             )]
@@ -5087,9 +5106,159 @@ class Desk:
             f"{capture.fields.get('company')}, {capture.fields.get('role')}"
         )
         got = f" Got {capture.chars} characters so far." if capture.chars else ""
-        return [Reply(f"Collecting the job description for {name}.{got} Paste the text "
+        return [Reply(f"{lead}Collecting the job description for {name}.{got} Paste the text "
                       "(several messages are fine), then send /done. Or send the page saved "
                       "in your browser (Ctrl+S) as a file.")]
+
+    # --------------------------------------------- /jd <company job link> (FETCH-21, 24 Dec)
+
+    def jd_link(self, url: str, row: JobRow | None) -> list[Reply]:
+        """/jd with a company's job link (screen/jd_link.py): the page is read, the waiting
+        job filled and screened. Never approves, never builds a resume."""
+        assert self.repo is not None
+        self.say(Reply("Reading the job page..."))
+        read = self._read_jd_link(url, row)
+        if isinstance(read, list):
+            return read
+        final, job, country, city = read
+        if row is None and final != url:
+            row = self._find(final)
+        if row is not None:
+            return self._fill_from_link(row, final, job, country, city)
+        found = self._waiting_match(job)
+        clear = found.clear(country)
+        if clear is not None:
+            return self._fill_from_link(clear, final, job, country, city)
+        # Unsure, or no waiting job fits: you choose. A page that is not the job (a careers
+        # list a closed job leads to) never becomes a new row by itself.
+        choices = found.choices()
+        self.state.set(jd_link.PICK_KEY, {
+            "url": url, "at": self.now().isoformat(),
+            "rows": [short_id(r.page_id) for r in choices]})
+        where = ", ".join(p for p in (city, country) if p) or job.location or "place not given"
+        buttons = [(jd_link.button_label(r), f"jl:{short_id(r.page_id)}") for r in choices]
+        if found.exact or found.close:
+            text = jd_link.PICK.format(company=job.company, title=job.title, where=where)
+        else:
+            others = (f", or tap one of {job.company}'s jobs that wait for it" if choices
+                      else "")
+            text = jd_link.NO_FIT.format(company=job.company, title=job.title, where=where,
+                                         others=others)
+        return [Reply(text, [*buttons, ("New job", f"jl:{jd_link.NEW_JOB}")])]
+
+    def _waiting_match(self, job: add_link.PageJob) -> jd_link.Match:
+        assert self.repo is not None
+        return jd_link.match(job.company, job.title, waiting_for_jd(self.repo, self.state))
+
+    def _read_jd_link(self, url: str, row: JobRow | None) -> (
+            list[Reply] | tuple[str, add_link.PageJob, str | None, str | None]):
+        """(final link, job, country, city) of a company's job page, or the answer when it
+        cannot be used: closed, not opened, or less than a whole description (then nothing
+        is saved and the paste window opens, for the waiting job when one clearly fits)."""
+        try:
+            gh = self._greenhouse_job(url)
+            final, page = (url, "") if gh is not None else self._read_add_page(url)
+            if gh is None and add_link.closed_board_page(final):
+                raise JobClosed(url)
+        except JobClosed:
+            return [Reply(JOB_CLOSED.format(url=url))]
+        except http.HttpError as exc:
+            return self._paste_window(url, "", row, jd_link.NOT_OPENED.format(error=exc))
+        job = gh or add_link.read_page(final, page)
+        rules = Rules.from_config(self.s.sweep)
+        country, city = place(job.location, rules)
+        full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
+        text = (job.description or "").strip()
+        if country is None and text:
+            country, city = place(text[:ADD_PLACE_CHARS], rules)
+        if country not in add_link.COUNTRIES:
+            country, city = None, None
+        if not job.title or not job.company or len(text) < full_min:
+            if row is None and job.title and job.company:
+                row = self._waiting_match(job).clear(country)
+            return self._paste_window(url, "", row, jd_link.UNREADABLE)
+        return final, job, country, city
+
+    def _fill_from_link(self, row: JobRow, final: str, job: add_link.PageJob,
+                        country: str | None, city: str | None) -> list[Reply]:
+        """The page's description on `row`, the company link as its URL (the LinkedIn link
+        stays on the page and in Posting IDs), then screening and the job's card."""
+        assert self.repo is not None
+        self.captures.clear()
+        full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
+        _old, kind = description(self.repo.read_body(row.page_id), full_min)
+        values = self.repo.get_values(row.page_id) or {}
+        name = f"{row.company}, {plain_role(row.role, row.company)}"
+        if kind == "full":  # the same link twice: nothing changes
+            verdict = str(values.get("Screen verdict") or "Unscreened")
+            if verdict != "Unscreened":
+                return [Reply(jd_link.HAS_IT.format(company=row.company, title=row.role,
+                                                    chars=len(_old), verdict=verdict))]
+            return [Reply(f"{name} has its description already. Screening it now..."),
+                    Reply(self.screen(row.page_id)), *self._card_for(row.page_id)]
+        old_url = str(row.url or "")
+        update: dict[str, Any] = {}
+        if final != old_url:
+            update["URL"] = final
+        posting = jd_capture.linkedin_posting_id(old_url)
+        ids = parse_posting_ids(row.posting_ids)
+        if posting and posting not in ids:
+            update["Posting IDs"] = format_posting_ids([*ids, posting])
+        if country and not row.country:
+            update["Country"] = country
+            if city and not row.city:
+                update["City"] = city
+        if update:
+            self.repo.update(row.page_id, update)
+        if old_url and old_url != final:
+            self.repo.append_body(row.page_id, [f"{EARLIER_LINK} ({row.board or 'job board'}): "
+                                                f"{old_url}"])
+        text = job.description or ""
+        where = ", ".join(p for p in (city, country) if p) or job.location or "place not given"
+        host = (urlsplit(final).hostname or "").lower().removeprefix("www.")
+        replies = [Reply(f"Read {job.company}, {job.title} ({where}) on {host}: "
+                         f"{len(text)} characters, for the job {name}.")]
+        return [*replies, *self._save_description(row.page_id, text, f"company page {final}")]
+
+    def _new_from_link(self, final: str, job: add_link.PageJob, country: str | None,
+                       city: str | None) -> list[Reply]:
+        """New job: the job saved as a new row (one of the same company, title
+        and country is used instead), then filled and screened."""
+        assert self.repo is not None
+        page_id = self._add_row(job, final, country, city)
+        values = self.repo.get_values(page_id) or {}
+        return self._fill_from_link(job_row(page_id, values), final, job, country, city)
+
+    def jd_link_tap(self, arg: str) -> list[Reply]:
+        """A button under "which waiting job is it?": that job, or New job."""
+        assert self.repo is not None
+        pick = self.state.get(jd_link.PICK_KEY) or {}
+        minutes = int(self.captures.window.total_seconds() // 60)
+        gone = [Reply(jd_link.PICK_GONE.format(minutes=minutes))]
+        try:
+            asked = datetime.fromisoformat(str(pick.get("at")))
+        except ValueError:
+            return gone
+        if self.now() - asked > self.captures.window or not pick.get("url"):
+            self.state.delete(jd_link.PICK_KEY)
+            return gone
+        if arg != jd_link.NEW_JOB and arg not in (pick.get("rows") or []):
+            return gone
+        row = None
+        if arg != jd_link.NEW_JOB:
+            row = find_row(self.repo, arg)
+            if row is None:
+                return [Reply("That job is no longer in Job Opportunities.")]
+        self.state.delete(jd_link.PICK_KEY)
+        url = str(pick["url"])
+        self.say(Reply("Reading the job page..."))
+        read = self._read_jd_link(url, row)
+        if isinstance(read, list):
+            return read
+        final, job, country, city = read
+        if row is None:
+            return self._new_from_link(final, job, country, city)
+        return self._fill_from_link(row, final, job, country, city)
 
     # ------------------------------------------------ jobs waiting for a description (/jd)
 
@@ -5876,6 +6045,8 @@ def fake_desk(s: Settings, today: date, now: Callable[[], datetime] | None = Non
         raise http.HttpError(f"GET {url} failed: no network in --fake")
 
     desk.get_page = no_network
+    desk.get_slow_page = no_network  # FETCH-21: /jd <company link> reads it (not in --fake)
+    desk.get_json_page = no_network
 
     def no_file(url: str) -> tuple[str, str, bytes]:
         raise http.HttpError(f"GET {url} failed: no network in --fake")
