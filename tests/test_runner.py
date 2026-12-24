@@ -282,6 +282,8 @@ def test_progress_lines_are_plain_language():
         # Systems is a JustJoin IT row, whose page is never opened since 10 Oct (its terms);
         # Liffey Analytics is an IrishJobs row, whose link is IrishJobs' own search page since
         # FETCH-04 (14 Dec), and IrishJobs is never opened (before, its mail tracking link was)
+        # FETCH-30 A: freehire.me is asked for the waiting jobs first (the fake answers none)
+        "Asking freehire.me for the jobs that wait for a description (5)...",
         # old descriptions tidied, DEV only (2 Nov)
         "Tidying old descriptions: 1 of 13",
     ]

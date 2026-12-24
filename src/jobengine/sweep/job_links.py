@@ -2082,7 +2082,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                      else "not on its job list" if getattr(_CHECK, "read", False)
                      else "its site could not be checked", closest())
             missing(page_id, values, company, role, board)
-            return copy_of(page_id, company, role, city, country, values.get("First seen"))
+            return copy_of(page_id, company, role, city, country, values.get("First seen"),
+                           values.get("Posting IDs"))
         learn(company, [found.url, careers])  # its job board is read in every /fetch now
         other = row_with_link(deps.repo, found.url, page_id)
         if other is not None and str(values.get("Screen verdict") or "Unscreened") == "Unscreened":
@@ -2115,7 +2116,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         return f"{company}, {role} ({found.how})"
 
     def copy_of(page_id: str, company: str, role: str, city: Any, country: Any,
-                seen: Any = None) -> str | None:
+                seen: Any = None, posting_ids: Any = None) -> str | None:
         """FETCH-18 step 2 (your decision, 23 Dec): the company's site gave nothing, so a copy
         on an allowed public job board is read, for reading and screening only. The row's URL
         stays: auto-apply never opens the copy (copy_boards.py)."""
@@ -2124,7 +2125,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if not copy_boards.allowed(deps.s):
             return None
         found = copy_boards.find(deps.s, deps.page, company, role, city, country,
-                                 _full_min(deps), fulltext.blocked_hosts(deps.s), seen)
+                                 _full_min(deps), fulltext.blocked_hosts(deps.s), seen,
+                                 posting_ids)
         if found is None:
             return None
         with lock:
