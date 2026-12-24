@@ -83,8 +83,8 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 11  # 9: a list the browser could not open is no check; 10: FETCH-18;
-# 11: FETCH-19 (a job list counts only with jobs of your kind on it)
+LOOKUP_VERSION = 12  # 9: a list the browser could not open is no check; 10: FETCH-18;
+# 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -714,8 +714,18 @@ def _page_text(deps: Deps, url: str) -> str | None:
         _final, html = deps.page(url)
     except http.HttpError as exc:
         log.info("job page not read %s: %s", urlsplit(url).hostname, exc)
+        _page_why(f"HTTP {exc.status}" if exc.status else "no answer")
         return None
-    return fulltext.extract(html)
+    text = fulltext.extract(html)
+    if not text or len(text) < _full_min(deps):
+        _page_why("no job text found on the page")
+    return text
+
+
+def _page_why(why: str) -> None:
+    """FETCH-22 A (24 Dec, Capgemini's SuccessFactors page): why the job's own page gave no
+    description, for the note ("its page could not be read (HTTP 403)")."""
+    _CHECK.page_why = why
 
 
 # ---------------------------------------------------------------- step 2: careers page
@@ -1007,6 +1017,7 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
         final, html = deps.page(url)
     except http.HttpError as exc:
         log.info("job page not read %s: %s", urlsplit(url).hostname, exc)
+        _page_why(f"HTTP {exc.status}" if exc.status else "no answer")
         return None
     if not employer_page(final, company) or not names_company(final, html, company, site):
         return None
@@ -1027,7 +1038,10 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
             log.info("job page not opened in the browser %s: %s", urlsplit(url).hostname, exc)
         else:
             text = fulltext.extract(html) or text
-    return Found(final, text, how) if len(text) >= _full_min(deps) else None
+    if len(text) < _full_min(deps):
+        _page_why("no job text found on the page")
+        return None
+    return Found(final, text, how)
 
 
 # Countries a job link names in its address (2 Nov: AgileEngine's "devops-engineer-kobie-
@@ -2149,7 +2163,9 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         unread = getattr(_CHECK, "unread", "")
         why = ""
         if seen:
-            why = "the job is on its job list, but its page could not be read"
+            page_why = getattr(_CHECK, "page_why", "")
+            why = ("the job is on its job list, but its page could not be read"
+                   + (f" ({page_why})" if page_why else ""))
         elif unread:
             # FETCH-18 step 1.5 (23 Dec): Bayer's Workday answered HTTP 429 in that /fetch, and
             # the page said "not on Bayer's own job list (likely a ghost job)". A refused or
@@ -2234,6 +2250,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             _CHECK.seen = False
             _CHECK.partial = False
             _CHECK.unread = ""
+            _CHECK.page_why = ""
             _CHECK.refused = set()
             _SEEN.titles = {}
             try:
