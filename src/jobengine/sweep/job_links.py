@@ -83,8 +83,9 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 12  # 9: a list the browser could not open is no check; 10: FETCH-18;
-# 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A
+LOOKUP_VERSION = 13  # 9: a list the browser could not open is no check; 10: FETCH-18;
+# 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
+# 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -756,6 +757,7 @@ _SHORT = threading.local()
 
 
 _CHECK = threading.local()  # .read: this job's company job list was read (2 Nov)
+_JOB = threading.local()  # .searches: AI web searches this job used (FETCH-22 B)
 MISSES_TO_SKIP = 2  # checks of the company's job list without the job before it is skipped
 MISSES_KEEP_DAYS = 30
 NOTE = "Company site check"
@@ -1538,6 +1540,48 @@ def _checked(deps: Deps, url: str, company: str, refused: list[str] | None = Non
     return url if _site_ok(deps, url, company, refused) else ""
 
 
+GUESS_COUNTRY = {"Poland": "pl", "Netherlands": "nl", "Ireland": "ie"}
+
+
+def guessed_sites(company: str, country: str | None) -> list[str]:
+    """FETCH-22 B (24 Dec, November research: careers.dlapiper.com, jobs.cisco.com, solasit.ie
+    /jobs): the careers addresses a company commonly uses, tried before any AI search."""
+    from jobengine.sweep.sources.ats import name_slugs
+
+    slugs = name_slugs(without_region(company))
+    if not slugs:
+        return []
+    slug = slugs[0]
+    out = [f"https://careers.{slug}.com/", f"https://jobs.{slug}.com/"]
+    code = GUESS_COUNTRY.get(str(country or ""))
+    if code:
+        out.append(f"https://www.{slug}.{code}/careers")
+    return out
+
+
+def guess_site(deps: Deps, company: str, country: str | None) -> str:
+    """The first guessed address that really is this company's careers page, else "". A
+    guessed domain may belong to another firm with the same short name ('Link Group', 'TGS'),
+    so the page must also name the company in its text."""
+    from jobengine import http
+
+    name = canon_company(without_region(company))
+    for url in guessed_sites(company, country):
+        try:
+            _final, html = deps.page(url)
+        except http.HttpError:
+            continue
+        text = f" {canon(BeautifulSoup(html, 'html.parser').get_text(' '))} "
+        if not name or f" {name} " not in text:
+            log.info("guessed careers page %s does not name %s", url, company)
+            continue
+        found = _checked(deps, url, company)
+        if found:
+            log.info("careers page for %s guessed: %s", company, found)
+            return found
+    return ""
+
+
 def find_site(deps: Deps, company: str, country: str | None, key: str,
               more: Callable[[], bool] | None = None) -> str:
     """One AI web search for the company's careers page (else its website), checked by
@@ -2001,12 +2045,21 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             return False
         with lock:
             result.searches += 1
+        _JOB.searches = getattr(_JOB, "searches", 0) + 1
         return True
 
     def careers_page(company: str, country: str | None, page_id: str) -> str:
         key = company_key(company)
         url = deps.careers.get(key) or (sites.get(key) or {}).get("url") or ""
-        if url or key in sites or not search():
+        if url or key in sites:
+            return url
+        url = guess_site(deps, company, country)  # FETCH-22 B: free, before any search
+        if url:
+            sites[key] = {"url": url, "date": deps.today.isoformat()}
+            with lock:
+                result.sites += 1
+            return url
+        if not search():
             return url
         url = find_site(deps, company, country, page_id, more=search)
         sites[key] = {"url": url, "date": deps.today.isoformat()}
@@ -2055,6 +2108,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         company, role = str(values["Company"]), plain_title(str(values["Role"]))
         city, country = values.get("City"), values.get("Country")
         careers = ""
+        _JOB.searches = 0  # FETCH-22 B: one search for the job itself
         learned_board(company, role)
         found = from_board(deps, company, role, city, country, job_boards, no_board)
         if found is None:
@@ -2070,9 +2124,12 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                         sites[key] = {"url": better[0], "date": deps.today.isoformat()}
                     log.info("careers page of %s is now %s (its homepage led there)",
                              company, better[0])
-        # With a careers page read, a search for the exact job finds no more (30 Oct:
-        # 0 of 20), so the searches go to the next companies instead.
-        if found is None and not careers and search():
+        # 30 Oct: with a careers page read, a search for the exact job found no more (0 of
+        # 20). FETCH-22 B (24 Dec, Nordea, Wageningen University, EPAM): a careers page that
+        # lists no jobs or not this one is no proof, so the job is searched for too, as long
+        # as this job has not used a search yet (one search a job, inside the AI money cap).
+        if (found is None and (not careers or getattr(_JOB, "searches", 0) == 0)
+                and search()):
             found = from_search(deps, company, role, city, country, page_id)
         # Its site could not be checked, or the job's page could not be read: Google's copy
         # (never when its job list was read without this job: that is a ghost job).
