@@ -127,7 +127,9 @@ def test_web_search_result_is_read_and_checked_before_it_is_used():
                               "job, found by web search")
     assert "Terraform" in body[2]
     assert search.calls[-1][0] == "fetch" and "Dune Data" in search.calls[-1][1]
-    assert d.page.opened == [url]  # indeed is never opened, LinkedIn neither
+    # FETCH-22 B: the guessed careers hosts are tried first (free); indeed is never opened,
+    # LinkedIn neither
+    assert d.page.opened == [*job_links.guessed_sites("Dune Data", "Netherlands"), url]
 
 
 def test_a_different_title_or_a_short_page_is_not_used():
@@ -275,14 +277,14 @@ def test_the_careers_page_is_found_once_by_a_search_and_remembered():
     assert (result.searches, result.sites) == (1, 1)
     assert search.calls[0][1] == "Company: Dune Data\nCountry: Netherlands"
     assert state.get(job_links.KEY)["sites"]["dune data"]["url"] == CAREERS
-    # a second job of the same company: no new search for the careers page, and with the
-    # careers page read no search for the exact job either (30 Oct: it found 0 of 20)
+    # a second job of the same company: no new search for the careers page. FETCH-22 B (24
+    # Dec): the careers page does not list this job, so the job itself is searched for, once
     d2 = deps([row(), row(role="Platform Engineer")], pages=pages, llm=search, state=state)
     result = job_links.run(d2, BOARDS)
-    assert len(search.calls) == 1
+    assert len(search.calls) == 2 and "Job title: Platform Engineer" in search.calls[1][1]
     # 4 Nov: a page with one job link is no job list, so its site counts as not checked:
-    # only Google's copy is asked, once
-    assert result.searches == 1 and len(search.google) == 1
+    # Google's copy is asked once too (the job search and Google's copy: 2 searches)
+    assert result.searches == 2 and len(search.google) == 1
 
 
 def test_a_careers_page_answer_of_another_company_is_not_used():
@@ -1336,7 +1338,7 @@ def test_a_better_lookup_no_longer_looks_up_the_old_jobs_again():
     result = job_links.run(deps([row()], llm=search, state=state), BOARDS)
     assert result.tried == 1  # looked up again once
     saved = state.get(job_links.KEY)
-    assert saved["version"] == job_links.LOOKUP_VERSION == 11  # 11: FETCH-19
+    assert saved["version"] == job_links.LOOKUP_VERSION == 13  # 13: FETCH-22 B
     assert saved[job_links.MISSES] == {}  # the misses of the fixed bugs are dropped
     again = job_links.run(deps([row()], llm=Search(), state=state), BOARDS)
     assert again.tried == 0  # and never again: one look-up a job

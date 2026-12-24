@@ -304,8 +304,30 @@ def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
     summary.rate_full, summary.rate_total = jd_rate.counts(state, today)
 
 
-def _may_lack_body(row: IndexRow) -> bool:
-    return all(ref.startswith(gmail_alerts.SOURCE + ":") for ref in row.posting_ids)
+# Sources whose rows may hold only a snippet or nothing (FETCH-22 A): an email alert, an Adzuna
+# or a Jooble advert. A row with any other source's posting was written with its full text.
+SNIPPET_SOURCES = (gmail_alerts.SOURCE, adzuna.SOURCE, jooble.SOURCE)
+
+
+def _may_lack_body(row: IndexRow, full: bool = False) -> bool:
+    """For a snippet, only a row seen so far through email alerts can lack a body; for a
+    full description, any row seen only through alerts and snippet boards (FETCH-22 A)."""
+    sources = SNIPPET_SOURCES if full else (gmail_alerts.SOURCE,)
+    return all(ref.split(":", 1)[0] in sources for ref in row.posting_ids)
+
+
+def _lacks(repo: Any, page_id: str, job: Job, full_min: int) -> bool:
+    """The row's page needs this posting's description: an empty page, or (for a full
+    description) a page whose newest description is not a full one."""
+    from jobengine.sweep.crossmatch import _has_full
+
+    if job.description_is_snippet or len(job.description or "") < full_min:
+        return not repo.has_body(page_id)
+    try:
+        return not _has_full(repo.read_body(page_id), full_min)
+    except Exception:  # Notion did not answer: the next sweep tries again
+        log.info("page of %s not read: its description is added next time", page_id)
+        return False
 
 
 def _label(job: Job) -> str:
@@ -759,6 +781,8 @@ def run_sweep(
     dry_ids = 0
     new_rows: dict[str, str] = {}  # FETCH-18 step 3: page id -> label of each new job
 
+    full_min = fulltext.Config.from_settings(s).full_min
+
     def update_existing(row: IndexRow, job: Job) -> None:
         plan_update = update_plan(row, job, today)
         flag = agency_flag(job.country)
@@ -773,10 +797,15 @@ def run_sweep(
             if plan_update.moved_link:  # a better link replaced it: keep the old one too
                 repo.append_body(row.page_id, [f"Also posted at: {plan_update.moved_link}"])
             if job.description and row.page_id not in with_body:
-                # Only rows seen so far through email alerts can lack a description:
-                # every other source writes one when it creates the row. Checking just
-                # those rows halves the Notion requests on a daily re-sweep.
-                if _may_lack_body(row) and not repo.has_body(row.page_id):
+                # Only rows seen so far through email alerts or snippet boards can lack a
+                # description: every other source writes one when it creates the row.
+                # Checking just those rows halves the Notion requests on a daily re-sweep.
+                # FETCH-22 A (24 Dec, Devire, Sii, Reply): a NoFluffJobs copy with the full
+                # text was dropped because the row's page already held a snippet or a
+                # "Company site check" note. A full text is kept whenever the page has no
+                # full description yet; a snippet only on an empty page, as before.
+                full = not job.description_is_snippet and len(job.description) >= full_min
+                if _may_lack_body(row, full) and _lacks(repo, row.page_id, job, full_min):
                     repo.append_body(row.page_id, description_blocks(job))
                 with_body.add(row.page_id)
         index[job.dedupe_key] = plan_update.row
