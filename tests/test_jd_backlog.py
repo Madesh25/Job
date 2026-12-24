@@ -43,7 +43,8 @@ def test_at_most_100_a_run_and_the_day_is_marked_when_none_is_left():
 def test_jd_starts_with_the_top_and_the_old_job_expires_on_the_desk():
     d = make_desk()
     [menu] = d.jd("")
-    assert "Today's top 1, best match first" in menu.text and "\n1. " in menu.text
+    assert "The best 1, best match first, each with its link" in menu.text  # FETCH-26 B
+    assert "\n1. " in menu.text
     [first] = d.tap(f"jb:{backlog.TOP_BOARD}")
     assert first.text.startswith("Job 1 of 1 without a description")
     old = [pid for pid, v in d.repo.rows.items() if v.get("Screen verdict") == "Unscreened"
