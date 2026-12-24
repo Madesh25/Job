@@ -16,6 +16,14 @@ jobs; for reading the description it now has one exception:
 - What is saved: the text, under "Description source: copy on <board>, for reading only".
   The row's URL is never replaced by the copy's link, so auto-apply never opens it: applying
   stays on the company's own site.
+
+FETCH-27 (your approval, 24 Dec): freehire.me, through its documented API only
+(sweep/freehire.py), with its own switch `sweep.freehire.enabled`. A hit counts only when
+the company and the title are the job's, the country fits and the city does not contradict
+it, it is open, posted at most `max_age_days` before the job was found, and its source is
+not a blocked board (`sweep.freehire.skip_sources`). A hit from the company's own job system
+(source_type ats) comes first. Two different jobs that fit: none is taken, the job waits for
+/jd. A wrong description is worse than none.
 """
 
 from __future__ import annotations
@@ -23,6 +31,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, datetime
 from typing import Any
 from urllib.parse import quote_plus, urlsplit
 
@@ -45,12 +54,17 @@ class Copy:
 
 
 def allowed(s: Any) -> list[str]:
-    """The boards on the allow list, in order; never LinkedIn or JustJoin IT."""
+    """The boards on the allow list, in order; never LinkedIn or JustJoin IT, and
+    freehire.me only while its own switch is on."""
+    from jobengine.sweep import freehire
+
     cfg = (s.sweep.get("job_links") or {}).get("copy_boards") or []
     names = []
     for item in cfg:
         name = str(item.get("board") if isinstance(item, dict) else item or "").strip()
         if name and name.lower() not in NEVER_BOARDS and name in READERS:
+            if name == FREEHIRE and not freehire.enabled(s):
+                continue
             names.append(name)
     return names
 
@@ -60,8 +74,9 @@ def _blocked(url: str, blocked: tuple[str, ...]) -> bool:
     return any(h in host for h in NEVER_HOSTS) or bool(blocked) and http.host_in(host, blocked)
 
 
-def _nofluffjobs(page: PageGetter, company: str, role: str, city: str | None,
-                 country: str | None, full_min: int, blocked: tuple[str, ...]) -> Copy | None:
+def _nofluffjobs(s: Any, page: PageGetter, company: str, role: str, city: str | None,
+                 country: str | None, full_min: int, blocked: tuple[str, ...],
+                 seen: date | None = None) -> Copy | None:
     """NoFluffJobs lists jobs in Poland only: its public search for the role."""
     from urllib.robotparser import RobotFileParser
 
@@ -108,15 +123,115 @@ def _nofluffjobs(page: PageGetter, company: str, role: str, city: str | None,
     return None
 
 
-READERS: dict[str, Callable[..., Copy | None]] = {"NoFluffJobs": _nofluffjobs}
+FREEHIRE = "freehire.me"
+MAX_AGE_DAYS = 60
+SAME_TEXT_CHARS = 200  # two hits whose texts start alike are copies of one job
+
+
+def _in_city(hit: Any, city: str | None) -> bool:
+    """The hit's city does not contradict the row's: no city on either side, or the same."""
+    from jobengine.sweep.normalize import canon_city
+
+    if not city or not hit.cities:
+        return True
+    home = canon_city(city)
+    return any(canon_city(c) == home for c in hit.cities)
+
+
+def _in_country(hit: Any, country: str) -> bool:
+    from jobengine.sweep import freehire, job_links
+
+    if hit.countries:
+        return freehire.COUNTRY_CODES[country] in hit.countries
+    return bool(hit.location.strip()) and job_links.in_place(hit.location, None, country)
+
+
+def freehire_fits(s: Any, hit: Any, company: str, role: str, city: str | None, country: str,
+                  full_min: int, blocked: tuple[str, ...], seen: date | None) -> str:
+    """Why the hit is not the job ("" when it is)."""
+    from jobengine.sweep import freehire, job_links
+    from jobengine.sweep.normalize import dedupe_company
+
+    max_age = int(freehire.config(s).get("max_age_days") or MAX_AGE_DAYS)
+    if freehire.blocked_source(hit, freehire.skip_sources(s), blocked):
+        return f"copy from {hit.source or 'a blocked board'}"
+    if hit.closed:
+        return "closed"
+    if dedupe_company(hit.company) != dedupe_company(company):
+        return "another company"
+    if not job_links.same_title(hit.title, role, city, country):
+        return "another title"
+    if not _in_country(hit, country):
+        return "another country"
+    if not _in_city(hit, city):
+        return "another city"
+    if hit.posted and (seen or date.today()).toordinal() - hit.posted.toordinal() > max_age:
+        return "too old"
+    if len(hit.text) < full_min:
+        return "text too short"
+    return ""
+
+
+def _freehire(s: Any, page: PageGetter, company: str, role: str, city: str | None,
+              country: str | None, full_min: int, blocked: tuple[str, ...],
+              seen: date | None = None) -> Copy | None:
+    """freehire.me's API for the company and role in the row's country (one request)."""
+    import re
+
+    from jobengine.sweep import freehire
+
+    if country not in freehire.COUNTRY_CODES:  # not sure where the job is: never filled
+        return None
+    try:
+        hits = freehire.CLIENT.search(s, f"{company} {role}", country)
+    except freehire.Stopped as exc:
+        log.info("copy on freehire.me not searched for %s: %s", company, exc)
+        return None
+    fits = []
+    for hit in hits:
+        why = freehire_fits(s, hit, company, role, city, country, full_min, blocked, seen)
+        if why:
+            if hit.title and why not in ("another company", "another title"):
+                log.info("freehire.me hit %s, %s left out: %s", hit.company, hit.title, why)
+            continue
+        fits.append(hit)
+    ats = [h for h in fits if h.source_type == "ats"]
+    best = ats or fits
+    texts = {re.sub(r"\W+", "", h.text.lower())[:SAME_TEXT_CHARS] for h in best}
+    if len(texts) > 1:
+        log.info("freehire.me: %d different jobs fit %s, %s: none taken, it waits for /jd",
+                 len(texts), company, role)
+        return None
+    if not best:
+        return None
+    hit = best[0]
+    return Copy(f"{FREEHIRE} ({hit.source_name()})", hit.page, hit.text)
+
+
+READERS: dict[str, Callable[..., Copy | None]] = {"NoFluffJobs": _nofluffjobs,
+                                                  FREEHIRE: _freehire}
+
+
+def _day(value: Any) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10]) if value else None
+    except ValueError:
+        return None
 
 
 def find(s: Any, page: PageGetter, company: str, role: str, city: str | None,
-         country: str | None, full_min: int, blocked: tuple[str, ...] = ()) -> Copy | None:
-    """The first copy of the job on an allowed board, or None."""
+         country: str | None, full_min: int, blocked: tuple[str, ...] = (),
+         seen: Any = None) -> Copy | None:
+    """The first copy of the job on an allowed board, or None. `seen`: the day the job was
+    found (First seen), for the age check."""
     for board in allowed(s):
         try:
-            found = READERS[board](page, company, role, city, country, full_min, blocked)
+            found = READERS[board](s, page, company, role, city, country, full_min, blocked,
+                                   _day(seen))
         except Exception as exc:  # a board never stops the lookup
             log.info("copy on %s not read for %s: %s", board, company, exc)
             continue

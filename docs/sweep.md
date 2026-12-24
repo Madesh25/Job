@@ -579,7 +579,18 @@ the company's site. What the look-up does now:
 7. A job that is on no own site gets a copy from an allowed job board
    (`sweep.job_links.copy_boards`, for reading only, never LinkedIn). The page says
    "copy on {board}, for reading only", and the autopilot does not apply through it; a
-   likely ghost job keeps its warning on the desk card.
+   likely ghost job keeps its warning on the desk card. Since FETCH-27 (24 Dec, your
+   approval) the boards are NoFluffJobs and freehire.me. freehire.me is asked through its
+   documented API only (`GET /api/v1/agent/jobs/search`, `description_format=text`, the
+   company and role in the row's country; sweep/freehire.py), never its web pages, with no
+   key or account and a generic User-Agent. A hit counts only with the same company, the
+   same title, the row's country and no other city, open, posted at most 60 days before the
+   job was found and from a source not in `sweep.freehire.skip_sources` (LinkedIn, JustJoin
+   IT, pracuj.pl and the other blocked boards); one from the company's job system (ats)
+   comes first, and two different jobs that fit leave it for /jd. The page says "copy on
+   freehire.me (Workday), for reading only (<freehire link>)". At most 50 requests a minute;
+   on HTTP 429 no more requests that /fetch; a failure never stops /fetch. Its own switch:
+   `sweep.freehire.enabled`.
 8. When the look-up gets better (`LOOKUP_VERSION`), the jobs still waiting are looked up
    once more. The /fetch summary says "Full description for X of Y new jobs" and lists each
    new job without one with its reason (up to 30; the Run Log page has them all).
