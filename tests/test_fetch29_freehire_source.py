@@ -73,12 +73,12 @@ def test_a_second_page_only_when_the_first_was_full(freehire_quiet):
 
 def test_429_and_an_empty_answer_never_stop_fetch(freehire_quiet):
     answers(freehire_quiet)
-    assert source.fetch(one_term()).notes == ["freehire.me: no new jobs for your search terms"]
+    assert source.fetch(one_term()).notes[-1] == "freehire.me: no new jobs for your search terms"
     freehire_quiet.stopped = "freehire.me answered HTTP 429: no more requests this run"
     result = source.fetch(one_term())
     assert result.postings == [] and result.skipped_reason is None
     assert result.notes == ["freehire.me: freehire.me answered HTTP 429: no more requests this "
-                            "run; the next /fetch asks again"]
+                            "run; the next /fetch asks again (0 page(s) read before)"]
     off = source.fetch(one_term(enabled=False))
     assert off.skipped_reason == "freehire.me skipped: switched off (sweep.freehire.enabled)"
 

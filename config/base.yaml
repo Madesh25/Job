@@ -972,7 +972,7 @@ sweep:
     search_terms: [devops engineer, site reliability engineer, platform engineer, cloud engineer,
                    kubernetes engineer, infrastructure engineer, devsecops engineer]
     posted_within_days: 3
-    max_pages: 2
+    max_pages: 4  # FETCH-31: pages 2 to 4 held 507 more postings on 24 Dec
     skip_sources: [linkedin, justjoin, pracuj, theprotocol, solidjobs, rocketjobs, glassdoor,
                    welcometothejungle, irishjobs, jobsie, monsterboard, telegram]
   # Full descriptions (sweep/fulltext.py): the job page is read for new jobs near the top of
