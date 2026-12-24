@@ -247,6 +247,7 @@ def _send(
     s: Settings | None = None,
     data: Mapping[str, str] | None = None,
     timeout: float = TIMEOUT_SECONDS,
+    retry_429: bool = True,
 ) -> tuple[str, httpx.Response]:
     """Send one request. HTTP 429 is retried up to MAX_429_RETRIES times (Retry-After);
     network hiccups up to twice (NETWORK_WAITS), see the comment on NETWORK_WAITS. Workday
@@ -254,7 +255,8 @@ def _send(
     s = s or get_settings()
     assert_fetch_allowed(url, s)
     if not host_in(urlsplit(url).hostname or "", SLOW_HOSTS):
-        return _attempts(method, url, params, headers, json, data, timeout, slow=False)
+        return _attempts(method, url, params, headers, json, data, timeout, slow=False,
+                         retry_429=retry_429)
     with _slow.lock:
         where = f"{method} {safe_url(url)}"
         if _shut(_host(url)):
@@ -277,6 +279,7 @@ def _attempts(
     data: Mapping[str, str] | None,
     timeout: float,
     slow: bool,
+    retry_429: bool = True,
 ) -> tuple[str, httpx.Response]:
     where = f"{method} {safe_url(url)}"
     # A Notion query or search is a POST that only reads (Phase 19 A-01, 3 Nov: one HTTP 502
@@ -322,7 +325,7 @@ def _attempts(
             if slow:  # a Workday answer: the run of refusals is over
                 _slow.strikes = 0
                 _slow.refused.clear()
-            if resp.status_code == 429 and attempt < MAX_429_RETRIES:
+            if resp.status_code == 429 and attempt < MAX_429_RETRIES and retry_429:
                 wait = _retry_after(resp, attempt)
                 if wait > MAX_RETRY_AFTER:
                     raise HttpError(f"{where} failed: rate limited, asked to wait {wait:.0f}s",
@@ -375,13 +378,15 @@ def request_json(
     json: Any = None,
     s: Settings | None = None,
     timeout: float = TIMEOUT_SECONDS,
+    retry_429: bool = True,
 ) -> Any:
     """Send one request and return the decoded JSON body.
 
-    HTTP 429 is retried up to MAX_429_RETRIES times, waiting for Retry-After.
+    HTTP 429 is retried up to MAX_429_RETRIES times, waiting for Retry-After, unless
+    `retry_429` is False (freehire.me, your rule of 24 Dec: on 429 stop for this run).
     """
     where, resp = _send(method, url, params=params, headers=headers, json=json, s=s,
-                        timeout=timeout)
+                        timeout=timeout, retry_429=retry_429)
     try:
         return resp.json()
     except ValueError:

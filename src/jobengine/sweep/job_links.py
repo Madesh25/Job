@@ -129,7 +129,8 @@ NOT_EMPLOYER = ("glassdoor.", "indeed.", "talent.com", "jobted.", "careerjet.", 
                 "learn4good.", "trabajo.", "efinancialcareers.", "dice.com", "himalayas.",
                 "remoteok.", "weworkremotely.", "nofluffjobs.", "justjoin.", "pracuj.",
                 "theprotocol.", "bulldogjob.", "irishjobs.", "jobs.ie", "nationalevacaturebank.",
-                "iamexpat.", "werkzoeken.", "jobbird.", "intermediair.", "linkedin.")
+                "iamexpat.", "werkzoeken.", "jobbird.", "intermediair.", "linkedin.",
+                "freehire.")
 # Job systems that host many employers' pages: the page itself must name the company.
 ATS_HOSTS = ("myworkdayjobs.com", "greenhouse.io", "lever.co", "smartrecruiters.com",
              "ashbyhq.com", "recruitee.com", "teamtailor.com", "personio.", "workable.com",
@@ -1866,11 +1867,13 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     other, so its careers page is searched for once; the Notion writes go one at a time."""
     from jobengine.jobctl import CONTROL
     from jobengine.parallel import Budget, run_all
+    from jobengine.sweep import freehire
 
     cfg = settings(deps.s)
     max_rows = int(cfg.get("max_rows", DEFAULT_MAX_ROWS))
     workers = max(1, int(cfg.get("workers", DEFAULT_WORKERS)))
     deps = replace(deps, page=_noting_refusals(deps.page))
+    freehire.CLIENT.new_run()  # FETCH-27: a 429 in the last /fetch stops only that one
     result = Result()
     if max_rows <= 0 or not boards:
         return result
@@ -2079,7 +2082,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                      else "not on its job list" if getattr(_CHECK, "read", False)
                      else "its site could not be checked", closest())
             missing(page_id, values, company, role, board)
-            return copy_of(page_id, company, role, city, country)
+            return copy_of(page_id, company, role, city, country, values.get("First seen"))
         learn(company, [found.url, careers])  # its job board is read in every /fetch now
         other = row_with_link(deps.repo, found.url, page_id)
         if other is not None and str(values.get("Screen verdict") or "Unscreened") == "Unscreened":
@@ -2111,7 +2114,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                  ", its description was on the page already" if has_it else "")
         return f"{company}, {role} ({found.how})"
 
-    def copy_of(page_id: str, company: str, role: str, city: Any, country: Any) -> str | None:
+    def copy_of(page_id: str, company: str, role: str, city: Any, country: Any,
+                seen: Any = None) -> str | None:
         """FETCH-18 step 2 (your decision, 23 Dec): the company's site gave nothing, so a copy
         on an allowed public job board is read, for reading and screening only. The row's URL
         stays: auto-apply never opens the copy (copy_boards.py)."""
@@ -2120,7 +2124,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         if not copy_boards.allowed(deps.s):
             return None
         found = copy_boards.find(deps.s, deps.page, company, role, city, country,
-                                 _full_min(deps), fulltext.blocked_hosts(deps.s))
+                                 _full_min(deps), fulltext.blocked_hosts(deps.s), seen)
         if found is None:
             return None
         with lock:

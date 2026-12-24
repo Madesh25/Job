@@ -35,7 +35,7 @@ def pages(robots="User-agent: *\nAllow: /\n"):
 
 
 def test_only_allowed_boards_never_linkedin_or_justjoin():
-    assert copy_boards.allowed(S) == ["NoFluffJobs"]
+    assert copy_boards.allowed(S) == ["NoFluffJobs", "freehire.me"]  # FETCH-27
     other = S.model_copy(update={"sweep": {**S.sweep, "job_links": {
         **S.sweep["job_links"], "copy_boards": ["LinkedIn", "JustJoin IT", "Indeed",
                                                 {"board": "NoFluffJobs", "checked": ""}]}}})

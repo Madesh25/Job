@@ -87,3 +87,15 @@ def no_working_line(request, monkeypatch):
     it to tests that count messages. Tests marked `working_line` keep the real delay."""
     if request.node.get_closest_marker("working_line") is None:
         monkeypatch.setattr("jobengine.telegram_bot.WORKING_AFTER", 3600)
+
+
+@pytest.fixture(autouse=True)
+def freehire_quiet(monkeypatch):
+    """freehire.me (FETCH-27) is never asked in tests: a fresh client that answers no jobs and
+    never waits, unless a test gives it its own answers."""
+    from jobengine.sweep import freehire
+
+    client = freehire.Client(get=lambda url, params, headers: {"data": [], "meta": {}},
+                             sleep=lambda seconds: None)
+    monkeypatch.setattr(freehire, "CLIENT", client)
+    return client

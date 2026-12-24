@@ -68,6 +68,8 @@ safety:
     - vertexaisearch.cloud.google.com
     # DeepSeek, only when Config model.score names a deepseek-... model (llm.py)
     - api.deepseek.com
+    # freehire.me's public job API (your approval, 24 Dec; sweep/freehire.py): its API only
+    - freehire.me
   # Any subdomain of these (Workday boards are <tenant>.<wdN>.myworkdayjobs.com).
   allowed_host_suffixes:
     - myworkdayjobs.com
@@ -483,9 +485,13 @@ sweep:
     # checked, with the date of that check. NoFluffJobs: read by /fetch since 5 Oct (FETCH 4);
     # its robots.txt is read and respected at every use; terms check date: still to be filled
     # in by you.
+    # freehire.me (FETCH-27): terms and API guide read on 24 Dec, approved by you that day;
+    # its own switch and limits are under sweep.freehire.
     copy_boards:
       - board: NoFluffJobs
         checked: ""
+      - board: freehire.me
+        checked: 2026-12-24
     # Careers pages built by JavaScript are opened in a browser, at most this many per
     # sweep (6 per job), when Playwright is installed (in every Docker build since 30 Oct).
     # Only short pages are opened: a long page is not one that JavaScript fills in.
@@ -944,6 +950,23 @@ sweep:
   # Netherlands only; titles outside the target roles are dropped by normalize.
   iamexpat:
     enabled: true
+  # freehire.me (FETCH-27, your approval of 24 Dec; sweep/freehire.py): a free, open-source
+  # job list. Only its documented API (https://freehire.me/docs/api.md), never its web pages;
+  # no key, no account (free for your own job search; 300 requests a minute allowed). Used to
+  # read a job's description when the company site gave nothing (job_links.copy_boards), for
+  # reading and screening only: applying stays on the company's own site. A hit from one of
+  # skip_sources is always left out; so is a closed one, one posted more than max_age_days
+  # before the job was found, and one whose company, title, country or city does not fit.
+  # Below per_minute requests a minute; on HTTP 429 it stops for that /fetch. The User-Agent
+  # is a generic name. enabled: false switches it off everywhere.
+  freehire:
+    enabled: true
+    api: https://freehire.me/api/v1/agent/jobs/search
+    user_agent: job-search-tool/1.0
+    per_minute: 50
+    max_age_days: 60
+    skip_sources: [linkedin, justjoin, pracuj, theprotocol, solidjobs, rocketjobs, glassdoor,
+                   welcometothejungle, irishjobs, jobsie, monsterboard, telegram]
   # Full descriptions (sweep/fulltext.py): the job page is read for new jobs near the top of
   # today's list that only have a snippet or nothing. Plain GET, no login or cookies, public
   # https hosts only, never linkedin, at most 3 MB a page.

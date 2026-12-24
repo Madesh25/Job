@@ -35,7 +35,7 @@ APPLIED, APPLYING = "I applied for", "I am applying for"
 NO_LINK = "on your careers page"
 # Job boards whose links are not the company's page: the note says NO_LINK instead.
 BOARD_HOSTS = ("adzuna.", "jooble.", "indeed.", "glassdoor.", "nofluffjobs.", "justjoin.",
-               "pracuj.", "irishjobs.", "jobs.ie", "iamexpat.")
+               "pracuj.", "irishjobs.", "jobs.ie", "iamexpat.", "freehire.")
 
 
 def note_link(url: str | None) -> str:

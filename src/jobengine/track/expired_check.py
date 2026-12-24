@@ -92,7 +92,7 @@ class Result:
 # 13 Nov /fetch: about 50 of the 150 links checked were sites that always refuse the bot
 # (justjoin.it, pracuj.pl, IrishJobs, theprotocol.it, Glassdoor) or Adzuna's own link pages
 # (HTTP 403): never a real check, and they took the place of links that can be checked.
-NEVER_OPENED = ("adzuna.",)
+NEVER_OPENED = ("adzuna.", "freehire.")  # freehire.me: its API only (FETCH-27)
 
 
 def openable(url: str | None, blocked: Iterable[str] = ()) -> bool:

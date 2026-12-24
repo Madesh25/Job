@@ -214,6 +214,9 @@ def assert_fetch_allowed(url: str, s: Settings) -> None:
 PRIVATE_SUFFIXES = (".local", ".localhost", ".internal", ".lan", ".home", ".corp")
 
 
+API_ONLY_HOST = "freehire.me"
+
+
 def assert_page_fetch_allowed(url: str, s: Settings) -> None:
     """Raise SafetyError unless url may be read as a public job page (sweep full text).
 
@@ -237,3 +240,8 @@ def assert_page_fetch_allowed(url: str, s: Settings) -> None:
         raise SafetyError(f"refusing to fetch {host or '(no host)'}: not a public host")
     if parts.username or parts.password:
         raise SafetyError(f"refusing to fetch {host}: URLs with a login are never fetched")
+    if host == API_ONLY_HOST or host.endswith("." + API_ONLY_HOST):
+        # FETCH-27 (your rule, 24 Dec): freehire.me is used through its documented API only
+        # (sweep/freehire.py, through assert_fetch_allowed); its web pages are never read,
+        # by the page reader, the browser or the form bot.
+        raise SafetyError(f"refusing to fetch {host}: only its API is used, never its pages")
