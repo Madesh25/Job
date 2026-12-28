@@ -78,7 +78,12 @@ def fill_waiting(
     recent = waiting.recently_tried(state, today) if today is not None else set()
     failed: list[str] = []
     tried = checked = 0
-    for page_id, values in repo.query_rows(select_filter("Screen verdict", "Unscreened")):
+    rows = repo.query_rows(select_filter("Screen verdict", "Unscreened"))
+    # FETCH-22 A (24 Dec): the newest jobs first, so a saved link of this week is read before
+    # the old pile uses up the checks of the pass.
+    rows.sort(key=lambda r: str(r[1].get("First seen") or r[1].get("Swept date") or ""),
+              reverse=True)
+    for page_id, values in rows:
         if tried >= max_pages or checked >= max_pages * CHECKS_PER_PAGE:
             break
         if page_id in with_body or not readable(values) or page_id in recent:

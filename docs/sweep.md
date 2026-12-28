@@ -620,6 +620,20 @@ description saved with /jd counts at once. /jd shows as many waiting jobs of tho
 are needed to reach 90% (at most 30, else the usual 5), best match first, each with its link,
 so you can answer with /jd <company link> (FETCH-21).
 
+## The job's own saved text and link (FETCH-22 part A, 24 Dec)
+
+- A full description from a later source (a NoFluffJobs copy, a company board, freehire.me)
+  is kept on a row seen so far only through alerts and snippet boards (gmail, Adzuna,
+  Jooble) whenever its page holds no full description yet. Before, it was kept only on an
+  empty page, so a snippet or a "Company site check" note made the bot drop it (Devire, Sii,
+  Reply Polska). A snippet still only fills an empty page.
+- The saved jobs that still wait are read newest first (sweep/backfill.py), so this week's
+  saved links (NoFluffJobs, Workable, a company page) are read before the old pile uses up
+  the pass.
+- "Its page could not be read" now says why: "(HTTP 403)", "(no answer)" or "(no job text
+  found on the page)".
+- LOOKUP_VERSION 12: the jobs still waiting are looked up once more.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

@@ -1336,7 +1336,7 @@ def test_a_better_lookup_no_longer_looks_up_the_old_jobs_again():
     result = job_links.run(deps([row()], llm=search, state=state), BOARDS)
     assert result.tried == 1  # looked up again once
     saved = state.get(job_links.KEY)
-    assert saved["version"] == job_links.LOOKUP_VERSION == 11  # 11: FETCH-19
+    assert saved["version"] == job_links.LOOKUP_VERSION == 12  # 12: FETCH-22 A
     assert saved[job_links.MISSES] == {}  # the misses of the fixed bugs are dropped
     again = job_links.run(deps([row()], llm=Search(), state=state), BOARDS)
     assert again.tried == 0  # and never again: one look-up a job
