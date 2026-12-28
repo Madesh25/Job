@@ -5163,7 +5163,7 @@ class Desk:
         except JobClosed:
             return [Reply(JOB_CLOSED.format(url=url))]
         except http.HttpError as exc:
-            return self._paste_window(url, "", row, jd_link.NOT_OPENED.format(error=exc))
+            return self._link_not_opened(url, row, jd_link.NOT_OPENED.format(error=exc))
         job = gh or add_link.read_page(final, page)
         rules = Rules.from_config(self.s.sweep)
         country, city = place(job.location, rules)
@@ -5178,6 +5178,23 @@ class Desk:
                 row = self._waiting_match(job).clear(country)
             return self._paste_window(url, "", row, jd_link.UNREADABLE)
         return final, job, country, city
+
+    def _link_not_opened(self, url: str, row: JobRow | None, note: str) -> list[Reply]:
+        """FETCH-32 part A: the page gave nothing. Without a known job, the waiting jobs of the
+        company the address names are buttons; the tapped one gets the paste window."""
+        assert self.repo is not None
+        if row is None:
+            found = jd_link.of_site(url, waiting_for_jd(self.repo, self.state))
+            found = found[:jd_link.MAX_PICKS]
+            if found:
+                self.state.set(jd_link.PICK_KEY, {
+                    "url": url, "at": self.now().isoformat(), "paste": note,
+                    "rows": [short_id(r.page_id) for r in found]})
+                buttons = [(jd_link.button_label(r), f"jl:{short_id(r.page_id)}")
+                           for r in found]
+                text = jd_link.PICK_PASTE.format(note=note, company=found[0].company)
+                return [Reply(text, [*buttons, ("New job", f"jl:{jd_link.NEW_JOB}")])]
+        return self._paste_window(url, "", row, note)
 
     def _fill_from_link(self, row: JobRow, final: str, job: add_link.PageJob,
                         country: str | None, city: str | None) -> list[Reply]:
@@ -5251,6 +5268,8 @@ class Desk:
                 return [Reply("That job is no longer in Job Opportunities.")]
         self.state.delete(jd_link.PICK_KEY)
         url = str(pick["url"])
+        if pick.get("paste"):  # FETCH-32: the page did not open, so its text is pasted
+            return self._paste_window(url, "", row)
         self.say(Reply("Reading the job page..."))
         read = self._read_jd_link(url, row)
         if isinstance(read, list):
