@@ -9,18 +9,22 @@ Pure parts here; the desk (screen/desk.py) does the reads and writes.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
+from jobengine import http
 from jobengine.sweep import fulltext
 from jobengine.sweep.normalize import without_region
 from jobengine.sweep.sources.ats import Board, board_from_url, canon_name
+
+log = logging.getLogger("jobengine.screen")
 
 COUNTRIES = ("Poland", "Netherlands", "Ireland")
 # The ATS platform options of Target Companies; any other board is "Custom".
@@ -156,6 +160,69 @@ def textblocks_text(html_text: str) -> str:
     return textblocks.tidy(textblocks.text_of(BeautifulSoup(html_text, "html.parser")))
 
 
+def _itemprop_company(soup: BeautifulSoup) -> str:
+    """The employer in the page's schema.org attributes (SuccessFactors: <meta
+    itemprop="hiringOrganization" content="Acuity Inc.">), "" without one."""
+    node = soup.find(attrs={"itemprop": "hiringOrganization"})
+    if node is None:
+        return ""
+    name = node.get("content") or ""
+    if not name and node.get("itemscope") is None:
+        name = node.get_text(" ", strip=True)
+    return " ".join(str(name).split())
+
+
+_TITLE_PARTS = re.compile(r"\s*\|\s*|\s+[-\u2013\u2014]\s+")
+
+
+def title_without_company(title: str, company: str) -> str:
+    """The job title in a page title: its first part, after the company's name when that
+    comes first.
+    FETCH-35 B (28 Dec, EDSN): "Energie Data Services Nederland - Full stack DevOps engineer
+    (medior)" gave the company as the title. "" when nothing else is there."""
+    from jobengine.sweep.normalize import dedupe_company
+
+    own = dedupe_company(company)
+
+    def is_company(text: str) -> bool:
+        return bool(own) and dedupe_company(text) == own
+
+    text = " ".join((title or "").split())
+    while (cut := _TITLE_PARTS.search(text)) and is_company(text[:cut.start()]):
+        text = text[cut.end():]
+    text = text.split("|")[0].split(" - ")[0].strip()
+    return "" if is_company(text) else text
+
+
+def on_own_board(final: str, page: str, read: Callable[[str], tuple[str, str]],
+                 job: PageJob) -> PageJob:
+    """The job as the company's own Recruitee list gives it, when the page is one on the
+    company's domain (FETCH-35 B): its title and city are fields there, not guesses. The
+    page's values stay when the list does not answer or does not hold the job."""
+    from jobengine.sweep.models import TargetCompany
+    from jobengine.sweep.sources import ats
+
+    board = ats.board_in_page(final, page) if page else None
+    if board is None or board.ats != "recruitee" or not board.host:
+        return job
+    company = TargetCompany(job.company, final, "Unknown", True, None)
+    try:
+        postings, _, _ = ats.recruitee(company, board, None, lambda t, p: True, read)
+    except http.HttpError as exc:
+        log.info("job list of %s not read: %s", board.host, exc)
+        return job
+    path = urlsplit(final).path.rstrip("/")
+    found = [p for p in postings if urlsplit(p.url).path.rstrip("/") == path]
+    if len(found) != 1:
+        return job
+    posting = found[0]
+    text = posting.description or ""
+    return replace(job, title=posting.title or job.title,
+                   location=posting.location_text or job.location,
+                   description=text if len(text) > len(job.description or "") else
+                   job.description)
+
+
 def read_page(url: str, page: str) -> PageJob:
     """Title, company, place and description of a job page; empty fields when unknown."""
     soup = BeautifulSoup(page, "html.parser")
@@ -168,11 +235,14 @@ def read_page(url: str, page: str) -> PageJob:
         if posting.get("jobLocationType") == "TELECOMMUTE":
             job.location = f"{job.location} (Remote)".strip()
         job.valid_through = _text(posting.get("validThrough"))
+    if not job.company:
+        job.company = _itemprop_company(soup) or _meta(soup, "og:site_name")
     if not job.title:
         title = _meta(soup, "og:title") or (soup.title.get_text() if soup.title else "")
-        job.title = title.split("|")[0].split(" - ")[0].strip()
-    if not job.company:
-        job.company = _meta(soup, "og:site_name")
+        job.title = title_without_company(title, job.company or company_from_host(url))
+    if not job.title:  # FETCH-35 B: only the company's name in the title: the page's heading
+        heads = [h.get_text(" ", strip=True) for h in soup.find_all("h1")]
+        job.title = heads[0] if len(heads) == 1 else ""
     if not job.company:
         job.company = company_from_host(url)
         job.company_from_link = bool(job.company)

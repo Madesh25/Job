@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
 from jobengine import http
+from jobengine.screen.add_link import PageJob
 from jobengine.screen.models import JobRow
 from jobengine.sweep.job_links import (
     ATS_HOSTS,
@@ -38,7 +39,7 @@ from jobengine.sweep.job_links import (
     same_title,
     shorter_title,
 )
-from jobengine.sweep.normalize import dedupe_company
+from jobengine.sweep.normalize import canon_city, dedupe_company
 
 PICK_KEY = "jd_link_pick"  # bot_state: the link whose job you pick with a button
 NEW_JOB = "new"  # the "New job" button's argument
@@ -94,13 +95,20 @@ class Match:
     close: list[JobRow] = field(default_factory=list)
     others: list[JobRow] = field(default_factory=list)  # the company's other waiting jobs
 
-    def clear(self, country: str | None) -> JobRow | None:
+    def any(self) -> bool:
+        return bool(self.exact or self.close or self.others)
+
+    def clear(self, country: str | None, city: str | None = "") -> JobRow | None:
         """The one job to fill without asking: one exact title, no close one, and no other
-        country than the page's (when both are known). None: ask."""
+        country than the page's (when both are known). None: ask. With `city` (the page's, or
+        None when unknown) the row must be in that city too: the company was only read from
+        the address (FETCH-35 A)."""
         if len(self.exact) != 1 or self.close:
             return None
         row = self.exact[0]
         if country and row.country and row.country != country:
+            return None
+        if city != "" and (not city or canon_city(city) != canon_city(row.city)):
             return None
         return row
 
@@ -112,10 +120,12 @@ class Match:
 
 def match(company: str, title: str, rows: Iterable[JobRow]) -> Match:
     """The waiting rows of `company` whose role is `title` or close to it."""
+    return _by_title(title, [r for r in rows if same_company(r.company, company)])
+
+
+def _by_title(title: str, rows: Iterable[JobRow]) -> Match:
     out = Match()
     for row in rows:
-        if not same_company(row.company, company):
-            continue
         if same_title(title, row.role, row.city, row.country):
             out.exact.append(row)
         elif _close(title, row.role, row.city, row.country):
@@ -164,6 +174,23 @@ def of_site(url: str, rows: Iterable[JobRow]) -> list[JobRow]:
         return len(path & set(title.split()))
 
     return sorted(out, key=fits, reverse=True)
+
+
+def match_site(url: str, job: PageJob, rows: Iterable[JobRow]) -> Match:
+    """FETCH-35 part A (28 Dec): the waiting rows of the company the address names, for a page
+    whose company name fits none: careers.acuityinc.com gave "Acuityinc" and the job waits
+    under "Acuity". When the page itself states an employer, one name must be the start of the
+    other, so a recruiter's page never fits by its address alone."""
+    found = of_site(url, rows)
+    if not job.company_from_link:
+        name = _together(job.company)
+        found = [r for r in found if name and (
+            name.startswith(_together(r.company)) or _together(r.company).startswith(name))]
+    return _by_title(job.title, found)
+
+
+def _together(company: str | None) -> str:
+    return "".join(dedupe_company(company).split())
 
 
 def button_label(row: JobRow) -> str:
