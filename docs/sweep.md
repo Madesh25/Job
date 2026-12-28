@@ -467,7 +467,7 @@ site (`src/jobengine/sweep/job_links.py`), newest first:
    the browser /dryrun uses; plain GETs only, never a site that refuses the bot). Opened
    there: short pages (little text or few links) and, since 4 Nov, any careers page that
    shows no job list (YachtCloud: big menus, the jobs come later by JavaScript); a long page
-   that already lists jobs is not. At most 6 per job and `max_rendered` (120, DEV and PC 150) per
+   that already lists jobs is not. At most 6 per job and `max_rendered` (150) per
    sweep: on 30 Oct CGI's long pages used 5 of 15 and the rest of the sweep had none.
    `browsers` (3) pages are open at the same time, each in its own browser (17 Nov,
    measured: 26 pages in 15 s instead of 46 s, about 170 MB more memory per browser). A page
@@ -509,8 +509,9 @@ for the same job never puts the LinkedIn link back. Only the exact title counts.
 no result is tried again after 14 days; a form behind a login or a captcha is still sent by
 you (the autopilot stops there and says so).
 
-- `sweep.job_links.max_rows` (40): rows looked at per sweep; `max_searches` (40): AI web
-  searches per sweep (a careers page or a job). The rows waiting are worked through over a
+- `sweep.job_links.max_rows` (80): rows looked at per sweep; `max_searches` (60): AI web
+  searches per sweep (a careers page or a job). Prod has the same limits as DEV since 28 Dec
+  (40 and 40 before), only `workers` stays 3 there. The rows waiting are worked through over a
   few fetches. A company without a job board found by its name, or without a careers page
   found, is not asked again for 14 days.
 - A careers page's job number and button text are not part of the title (2 Nov): "DevOps /

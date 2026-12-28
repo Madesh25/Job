@@ -717,12 +717,14 @@ def test_a_job_link_with_http_is_opened_with_https():
         "https://www.xccelerated.io/jobs/cloud-engineer"]
 
 
-def test_dev_opens_a_browser_page_per_job_looked_up():
-    """17 Nov, FEAT-01: 3 browsers at the same time; 150 pages on DEV and your PC, 120 on
-    Cloud Run (2 GB: about 880 MB with 3 browsers on real job pages)."""
-    for env, pages in (("local", 150), ("dev", 150), ("prod", 120)):
+def test_prod_has_the_job_link_limits_of_dev():
+    """28 Dec, before go-live (your request): prod has the limits DEV was tested with.
+    17 Nov, FEAT-01: 3 browsers at the same time (2 GB on Cloud Run: about 880 MB with 3
+    browsers on real job pages). Only prod keeps 3 companies at a time."""
+    for env, workers in (("local", 5), ("dev", 5), ("prod", 3)):
         cfg = load_settings(env, {}).sweep["job_links"]
-        assert (cfg["max_rendered"], cfg["browsers"]) == (pages, 3), env
+        assert (cfg["max_rows"], cfg["max_searches"], cfg["max_rendered"]) == (80, 60, 150), env
+        assert (cfg["browsers"], cfg["workers"]) == (3, workers), env
 
 
 def test_one_job_can_open_six_browser_pages():
@@ -1736,7 +1738,7 @@ def test_a_browser_page_that_never_answers_stops_neither_the_search_nor_end(monk
 def test_googles_copy_is_off_by_default_and_the_searches_stay_lower():
     """20 Nov, your decision: Google's copy took about half of each /fetch's Google searches
     and found 0 of 26 jobs on 19 and 20 Nov (Gemini gave "0 result links"), so it is off.
-    The other searches stay; DEV and PC allow 60 AI searches a /fetch, company details 5."""
+    The other searches stay: at most 60 AI searches a /fetch, company details 5."""
     from jobengine.sweep import company_details
 
     search = GoogleCopy({"found": True, "url": OWN, "description": ADVERT},
