@@ -42,6 +42,12 @@ class IndexRow:
     role: str = ""
     city: str | None = None
     visa_flags: list[str] = field(default_factory=list)
+    # Read to bring an Expired job back (sweep/reopen.py), never written by update_plan.
+    status: str | None = None
+    verdict: str | None = None
+    skip_reason: str | None = None
+    expires: date | None = None
+    applied: date | None = None
 
 
 def parse_posting_ids(value: str | None) -> list[str]:

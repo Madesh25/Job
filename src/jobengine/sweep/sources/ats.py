@@ -814,6 +814,8 @@ def ashby(company: TargetCompany, board: Board, get: Getter, keep: Prefilter):
 # defensively (the docs found were thin), so an unknown shape gives fewer fields, not an error.
 
 WORKABLE_API = "https://apply.workable.com/api/v1/widget/accounts/{token}"
+WORKABLE_HOST_NAME = "apply.workable.com"
+WORKABLE_GUESSES = 2  # names of a company guessed on Workable
 RECRUITEE_API = "https://{token}.recruitee.com/api/offers/"
 PERSONIO_FEED = "https://{token}.jobs.personio.{tld}/xml?language=en"
 TEAMTAILOR_FEED = "https://{token}.teamtailor.com/jobs.rss"
@@ -1554,6 +1556,11 @@ class Detector:
         else:
             self.no_board.append(company.name)
 
+    def _due(self, entry: Mapping[str, Any], checked: date) -> bool:
+        """An answer that is not sure (Workable refused, or did not answer) counts one day."""
+        every = timedelta(days=1) if entry.get("unsure") else self.every
+        return self.today - checked >= every
+
     def _cached(self, company: TargetCompany) -> tuple[bool, Board | None]:
         """(True, board) when the cache or the run budget decides; (False, None) when the
         careers page must be read."""
@@ -1561,7 +1568,7 @@ class Detector:
         if entry and entry.get("url") != (company.careers_url or ""):
             entry = None  # the Careers URL changed since (or was never noted): check again
         checked = _iso_date(entry.get("checked")) if entry else None
-        if entry and checked and self.today - checked < self.every:
+        if entry and checked and not self._due(entry, checked):
             self._note(company, entry)
             return True, Board.from_dict(entry) if entry.get("ats") else None
         if self.left <= 0:
@@ -1569,9 +1576,10 @@ class Detector:
         self.left -= 1
         return False, None
 
-    def _check(self, company: TargetCompany) -> tuple[Board | None, str | None]:
-        """Network only (safe on a worker thread): read the careers page, then guess."""
-        board, problem = None, None
+    def _check(self, company: TargetCompany) -> tuple[Board | None, str | None, bool]:
+        """Network only (safe on a worker thread): read the careers page, then guess. The
+        last value: a guess was refused or not answered, so "no board" is not sure."""
+        board, problem, unsure = None, None, False
         url = company.careers_url or ""
         if self.page is not None and url.lower().startswith("https://"):
             try:
@@ -1581,13 +1589,21 @@ class Detector:
                 log.info("careers page not read for %s: %s", company.name, exc)
                 problem = _problem(exc)
         if board is None and self.guess_names:
-            board = self.guess(company)
-        return board, problem
+            board, unsure = self._guess(company)
+        return board, problem, unsure
 
     def _record(self, company: TargetCompany, board: Board | None,
-                problem: str | None) -> Board | None:
+                problem: str | None, unsure: bool = False) -> Board | None:
+        old = self.cache.get(company.name) or {}
+        if board is None and unsure and old.get("ats") and old.get("url") == (
+                company.careers_url or ""):
+            board = Board.from_dict(old)  # found before; a refusal now does not undo that
+        else:
+            unsure = unsure and board is None
         entry = {**(board.as_dict() if board else {"ats": None}),
                  "checked": self.today.isoformat(), "url": company.careers_url or ""}
+        if unsure:
+            entry["unsure"] = True  # checked again tomorrow (_due)
         if board is None and problem:
             entry["problem"] = problem
         self.cache[company.name] = entry
@@ -1603,9 +1619,10 @@ class Detector:
             return board
         return self._record(company, *self._check(company))
 
-    def resolve(self, companies: list[TargetCompany], workers: int) -> dict[str, Board | None]:
-        """board() for many companies: the careers pages are read `workers` at a time; the
-        cache, the budget and the lists are updated here, in company order."""
+    def known(self, companies: list[TargetCompany]) -> tuple[dict[str, Board | None],
+                                                            list[TargetCompany]]:
+        """What the cache or the run's budget decides without a request, and the companies
+        whose careers page must be read (check)."""
         out: dict[str, Board | None] = {}
         to_check = []
         for company in companies:
@@ -1614,18 +1631,34 @@ class Detector:
                 out[company.name] = board
             else:
                 to_check.append(company)
-        for company, found in zip(to_check, run_all(self._check, to_check, workers),
-                                  strict=True):
-            out[company.name] = self._record(company, *found)
-        return out
+        # The boards found before come first: their check asks for the name that worked.
+        to_check.sort(key=lambda c: not (self.cache.get(c.name) or {}).get("ats"))
+        return out, to_check
+
+    def check(self, companies: list[TargetCompany], workers: int) -> dict[str, Board | None]:
+        """Read the careers pages, `workers` at a time, then guess the names. The cache, the
+        budget and the lists are updated here, in company order."""
+        return {company.name: self._record(company, *found) for company, found in zip(
+            companies, run_all(self._check, companies, workers), strict=True)}
+
+    def resolve(self, companies: list[TargetCompany], workers: int) -> dict[str, Board | None]:
+        """board() for many companies."""
+        out, to_check = self.known(companies)
+        return {**out, **self.check(to_check, workers)}
 
     def guess(self, company: TargetCompany) -> Board | None:
         """The company name as a Greenhouse, Lever, SmartRecruiters or Ashby board, when one
         exists and lists at least one job."""
-        self.unsure = False  # FETCH-23 B: a 429 or no answer is "not known", not "no board"
+        board, self.unsure = self._guess(company)
+        return board
+
+    def _guess(self, company: TargetCompany) -> tuple[Board | None, bool]:
+        """(the board, was an answer missing). FETCH-23 B: a 429 or no answer is "not known",
+        not "no board"."""
+        unsure = False
         if self.get is None:
-            return None
-        for slug in guess_slugs(company.name, company.region):
+            return None, False
+        for n, slug in enumerate(guess_slugs(company.name, company.region)):
             probes = (
                 (Board("greenhouse", slug), f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
                  {}),
@@ -1640,18 +1673,26 @@ class Detector:
                 (Board("recruitee", slug), RECRUITEE_API.format(token=slug), {}),
             )
             for board, url, params in probes:
+                if board.ats == "workable":
+                    # FETCH-40 A: Workable counts every request of this machine. No name is
+                    # guessed there after one HTTP 429 in this /fetch, and only the best two.
+                    if n >= WORKABLE_GUESSES:
+                        continue
+                    if http.refused_since_run(WORKABLE_HOST_NAME):
+                        unsure = True
+                        continue
                 try:
                     data = self.get(url, params)
                 except http.HttpError as exc:
                     if exc.status == 429 or exc.status is None or exc.status >= 500:
-                        self.unsure = True
+                        unsure = True
                     continue
                 except UnicodeError:  # P27: a name no host can hold
                     continue
                 if _has_jobs(data):
                     log.info("board for %s found by name: %s %s", company.name, board.ats, slug)
-                    return board
-        return None
+                    return board, False
+        return None, unsure
 
     def save(self) -> None:
         if self.changed and self.state is not None:
@@ -1735,35 +1776,35 @@ def fetch(
         if known[company.name] is None and canon_name(company.name) in own_sites:
             result.own_site.append(company.name)
     skip = set(result.own_site)
-    found = detector.resolve([c for c in active
-                              if known[c.name] is None and c.name not in skip], workers)
-    tasks: list[tuple[TargetCompany, Board]] = []
+    unknown = [c for c in active if known[c.name] is None and c.name not in skip]
+    # FETCH-40 A: the boards that are known (Careers URL, ats_boards, learned or found before)
+    # are read first. Guessing names comes after them, so it cannot use up a job system's
+    # limit before the known boards are read.
+    decided, to_check = detector.known(unknown)
     # A board shared by several rows (Capgemini, Capgemini (IE) and Capgemini (NL); Amazon and
     # AWS) is read once: every row gave the same jobs again on 6 Oct, three reads for one.
     read: set[tuple[Any, ...]] = set()
-    for company in active:
-        if company.name in skip:
-            continue
-        board = known[company.name] or found.get(company.name)
-        if board is not None and board.ats == "eightfold" and not cfg.get("eightfold_in_fetch"):
-            result.own_site.append(company.name)  # until --check-boards shows the reader works
-            continue
-        if board is None or board.ats not in SUPPORTED:
-            result.not_supported.append(company.name)
-            continue
-        key = ("amazon",) if board.ats == "amazon" else (
-            board.ats, board.token.lower(), board.host, board.site, board.eu)
-        if key in read:
-            continue
-        read.add(key)
-        name = without_region(company.name).strip() or company.name
-        tasks.append((replace(company, name=name), board))
-    # LOG-08: only some Workday sites per /fetch, none while Workday rests after a refusal.
-    wd_keys = [workday_key(board) for _, board in tasks if board.ats == "workday"]
-    picked = turns.pick(wd_keys)
-    turns.waiting = len(wd_keys) - len(picked) - turns.recent
-    tasks = [(company, board) for company, board in tasks
-             if board.ats != "workday" or workday_key(board) in picked]
+
+    def tasks_of(some: list[TargetCompany],
+                 found: Mapping[str, Board | None]) -> list[tuple[TargetCompany, Board]]:
+        tasks: list[tuple[TargetCompany, Board]] = []
+        for company in some:
+            board = known[company.name] or found.get(company.name)
+            if board is not None and board.ats == "eightfold" and not cfg.get(
+                    "eightfold_in_fetch"):
+                result.own_site.append(company.name)  # until --check-boards shows it works
+                continue
+            if board is None or board.ats not in SUPPORTED:
+                result.not_supported.append(company.name)
+                continue
+            key = ("amazon",) if board.ats == "amazon" else (
+                board.ats, board.token.lower(), board.host, board.site, board.eu)
+            if key in read:
+                continue
+            read.add(key)
+            name = without_region(company.name).strip() or company.name
+            tasks.append((replace(company, name=name), board))
+        return tasks
 
     # 2. Every board's feed, several at a time; results are kept in company order.
     def read_board(task: tuple[TargetCompany, Board]) -> tuple[list[RawPosting], int] | str:
@@ -1809,25 +1850,60 @@ def fetch(
         return postings, dropped
 
     dropped_total = 0
-    for (company, board), outcome in zip(tasks, run_all(read_board, tasks, workers),
-                                         strict=True):
-        if board.ats == "workday" and (
-                outcome == LATER or (isinstance(outcome, str) and "HTTP 429" in outcome)):
-            turns.waiting += 1  # read in a later /fetch, not a site that blocks the bot
-            continue
-        if isinstance(outcome, str):
-            result.notes.append(f"ats {company.name}: {outcome}")
-            # A wrong job board link (HTTP 404) shows in the summary, like a blocked site.
-            status = re.search(r"HTTP (\d{3})", outcome)
-            problem = f"HTTP {status.group(1)}" if status else "no answer"
-            result.blocked.append(f"{company.name} (job board {problem})")
-            continue
-        postings, dropped = outcome
-        result.postings.extend(postings)
-        result.read.append(company.name)
-        dropped_total += dropped
-        if board.ats == "workday":
-            turns.done(workday_key(board))
+    busy: list[tuple[TargetCompany, Board]] = []  # Workable boards that answered HTTP 429
+
+    def take(tasks: list[tuple[TargetCompany, Board]], outcomes: list[Any]) -> None:
+        nonlocal dropped_total
+        for (company, board), outcome in zip(tasks, outcomes, strict=True):
+            refused = isinstance(outcome, str) and "HTTP 429" in outcome
+            if board.ats == "workday" and (outcome == LATER or refused):
+                turns.waiting += 1  # read in a later /fetch, not a site that blocks the bot
+                continue
+            if board.ats == "workable" and refused:
+                busy.append((company, board))
+                continue
+            if isinstance(outcome, str):
+                result.notes.append(f"ats {company.name}: {outcome}")
+                # A wrong job board link (HTTP 404) shows in the summary, like a blocked site.
+                status = re.search(r"HTTP (\d{3})", outcome)
+                problem = f"HTTP {status.group(1)}" if status else "no answer"
+                result.blocked.append(f"{company.name} (job board {problem})")
+                continue
+            postings, dropped = outcome
+            result.postings.extend(postings)
+            result.read.append(company.name)
+            dropped_total += dropped
+            if board.ats == "workday":
+                turns.done(workday_key(board))
+
+    in_reach = [c for c in active if c.name not in skip]
+    waiting_names = {c.name for c in to_check}
+    tasks = tasks_of([c for c in in_reach if c.name not in waiting_names], decided)
+    first = [task for task in tasks if task[1].ats != "workday"]
+    take(first, run_all(read_board, first, workers))
+    found = detector.check(to_check, workers)
+    rest = [task for task in tasks if task[1].ats == "workday"]
+    rest += tasks_of(to_check, found)
+    # LOG-08: only some Workday sites per /fetch, none while Workday rests after a refusal.
+    wd_keys = [workday_key(board) for _, board in rest if board.ats == "workday"]
+    picked = turns.pick(wd_keys)
+    turns.waiting = len(wd_keys) - len(picked) - turns.recent
+    rest = [(company, board) for company, board in rest
+            if board.ats != "workday" or workday_key(board) in picked]
+    take(rest, run_all(read_board, rest, workers))
+    # FETCH-40 A: a Workable board refused with HTTP 429 is asked once more now that the others
+    # are done, after the time Workable asked for, one by one. The first new refusal ends it.
+    again, busy = busy, []
+    pause = http.polite_pause_left(WORKABLE_HOST_NAME)
+    if again and pause <= http.MAX_RETRY_AFTER:
+        http._sleep(pause)
+        while again and not busy:
+            task = again.pop(0)
+            take([task], [read_board(task)])
+    place = {c.name: n for n, c in enumerate(active)}  # the lists in Target Companies order
+    result.not_supported.sort(key=place.__getitem__)
+    result.own_site.sort(key=place.__getitem__)
+    result.busy = [company.name for company, _board in [*busy, *again]]
     detector.save()
     turns.save()
     result.workday_line = turns.line()

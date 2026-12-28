@@ -162,6 +162,12 @@ INDEX_PROPERTIES = (
     "Salary",
     "Years required",
     "Visa flags",
+    # FETCH-40 B: an Expired job the company's own board lists comes back
+    "Status",
+    "Screen verdict",
+    "Skip reason",
+    "Expires",
+    "Applied date",
 )
 
 
@@ -297,6 +303,12 @@ def notion_value(kind: str, value: Any) -> dict[str, Any]:
     raise ValueError(f"unsupported property type {kind}")
 
 
+def single_link(value: Any) -> str:
+    """The first link of a value that holds several ("https://a or https://b")."""
+    links = re.findall(r"https?://[^\s,;<>\"']+", str(value))
+    return links[0].rstrip(".)") if len(links) > 1 else str(value)
+
+
 def job_properties(plan: dict[str, Any]) -> dict[str, Any]:
     return {name: notion_value(JOB_PROPERTY_TYPES[name], value) for name, value in plan.items()}
 
@@ -384,6 +396,11 @@ def index_row(page_id: str, values: dict[str, Any]) -> IndexRow | None:
         role=values.get("Role") or "",
         city=values.get("City"),
         visa_flags=list(values.get("Visa flags") or []),
+        status=values.get("Status"),
+        verdict=values.get("Screen verdict"),
+        skip_reason=values.get("Skip reason"),
+        expires=values.get("Expires"),
+        applied=values.get("Applied date"),
     )
 
 
@@ -532,6 +549,8 @@ class NotionJobsRepo:
     def _props(self, plan: dict[str, Any]) -> dict[str, Any]:
         """Property payloads. "Years required" is text ("2-3 years") unless this database
         still has it as a number column; then the lowest number is written."""
+        if plan.get("URL"):  # FETCH-40 B: one link in a URL field, never two
+            plan = {**plan, "URL": single_link(plan["URL"])}
         if "Years required" in plan:
             with self._lock:
                 if self._years_type is None:

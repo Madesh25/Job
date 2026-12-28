@@ -1168,6 +1168,25 @@ companies' jobs".
 company: a short name in brackets made of the first letters of the other words is left out
 when names are compared. Other text in brackets stays part of the name.
 
+### Workable's limit, and jobs that are open again (FETCH-40, 28 Dec)
+
+- The boards that are known (Careers URL, `sweep.ats_boards`, learned or found before) are read
+  first; names are guessed on the job systems after that. Workday's turn comes last, as before.
+- `apply.workable.com` gets one request every 1.2 seconds (`http.POLITE_HOSTS`), whoever asks.
+  After an HTTP 429 nothing is sent there before the time it asked for (Retry-After, else 30
+  seconds), and no name is guessed there any more in this /fetch. A known board that was
+  refused is asked once more at the end of the company sites; still refused, or a wait of more
+  than a minute: "Job boards that were busy ... read at the next /fetch", not "Blocked us".
+- "No board found" without Workable's answer is checked again after a day, not after a week.
+- An Expired job that the company's own board lists under exactly the row's title comes back:
+  Screened with a verdict, else New, with the board's link (sweep/reopen.py). Never one you
+  declined, applied to or marked "Skip as expired", nor one screened Skip. The clean-up of old
+  jobs leaves it while the board still lists it (7 days after the last time).
+- The bot's own Expired has the Skip reason Expired. A row without one stays Expired (it may be
+  your choice), except when its URL held several links: no check could open that.
+- A URL field holds one link. Of several in a saved row the first that opens stays, the others
+  go on the job's page.
+
 ### When the lookup gets better (4 Nov)
 
 `job_links.LOOKUP_VERSION` goes up when the direct link search itself improves. The next

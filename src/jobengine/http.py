@@ -15,6 +15,8 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -237,6 +239,90 @@ def _error_detail(resp: httpx.Response) -> str:
     return str(detail)[:300]
 
 
+# FETCH-40 A (28 Dec): two known Workable boards were refused with HTTP 429 after the bot had
+# tried guessed names there for 39 companies, 8 at a time. These hosts get one request every so
+# many seconds, whoever asks. After a 429 nothing is sent before the time the host asked for
+# (Retry-After, else POLITE_COOL), no request is repeated by itself, and `refused_since_run`
+# tells the callers that only guess a name to stop for this /fetch.
+POLITE_HOSTS = {"apply.workable.com": 1.2}
+POLITE_COOL = 30.0
+
+
+class _PoliteGate:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.reset()
+
+    def reset(self) -> None:
+        self.next_ok: dict[str, float] = {}
+        self.closed_until: dict[str, float] = {}
+        self.refused: set[str] = set()
+
+
+_polite = _PoliteGate()
+
+
+def _polite_turn(host: str, where: str) -> None:
+    gap = POLITE_HOSTS.get(host)
+    if gap is None:
+        return
+    with _polite.lock:
+        if _clock() < _polite.closed_until.get(host, 0.0):
+            raise HttpError(f"{where} failed: HTTP 429 ({host} asked to wait: not asked again "
+                            "yet)", 429, host)
+        wait = _polite.next_ok.get(host, 0.0) - _clock()
+        if wait > 0:
+            _sleep(wait)
+        _polite.next_ok[host] = _clock() + gap
+
+
+def _polite_refused(host: str, resp: httpx.Response) -> None:
+    if host not in POLITE_HOSTS:
+        return
+    wait = _asked_wait(resp)
+    with _polite.lock:
+        _polite.refused.add(host)
+        _polite.closed_until[host] = max(_polite.closed_until.get(host, 0.0), _clock() + wait)
+    log.info("%s answered HTTP 429: nothing is asked there for %.0f s", host, wait)
+
+
+def _asked_wait(resp: httpx.Response) -> float:
+    """Retry-After in seconds: a number, or a date."""
+    value = resp.headers.get("Retry-After", "")
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        return max(0.0, (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds())
+    except (TypeError, ValueError):
+        return POLITE_COOL
+
+
+def polite_pause_left(host: str) -> float:
+    """Seconds before this host may be asked again after its HTTP 429 (0: now)."""
+    with _polite.lock:
+        return max(0.0, _polite.closed_until.get(host, 0.0) - _clock())
+
+
+def refused_since_run(host: str) -> bool:
+    """This host answered HTTP 429 since new_run (one /fetch)."""
+    with _polite.lock:
+        return host in _polite.refused
+
+
+def new_run() -> None:
+    """A /fetch starts: guessing is allowed again. A wait a host asked for still counts."""
+    with _polite.lock:
+        _polite.refused.clear()
+
+
+def reset_polite_hosts() -> None:
+    """Tests: forget earlier refusals."""
+    with _polite.lock:
+        _polite.reset()
+
+
 def _send(
     method: str,
     url: str,
@@ -255,6 +341,10 @@ def _send(
     s = s or get_settings()
     assert_fetch_allowed(url, s)
     if not host_in(urlsplit(url).hostname or "", SLOW_HOSTS):
+        host = _host(url)
+        if host in POLITE_HOSTS:
+            _polite_turn(host, f"{method} {safe_url(url)}")
+            retry_429 = False  # the caller decides, after the time the host asked for
         return _attempts(method, url, params, headers, json, data, timeout, slow=False,
                          retry_429=retry_429)
     with _slow.lock:
@@ -334,6 +424,8 @@ def _attempts(
                 _sleep(wait)
                 attempt += 1
                 continue
+            if resp.status_code == 429:
+                _polite_refused(_host(url), resp)
             if resp.status_code >= 400:
                 detail = _error_detail(resp)
                 message = f"{where} failed: HTTP {resp.status_code} {detail}".strip()
@@ -518,6 +610,7 @@ def get_page(
             workday = host_in(host, SLOW_HOSTS)
             if workday:
                 _workday_page_turn(where, host)
+            _polite_turn(host, where)
             client.cookies.clear()
             body_kw = {"json": json_body} if method == "POST" else {}
             try:
@@ -532,6 +625,8 @@ def get_page(
                     if resp.status_code >= 400:
                         if workday and resp.status_code == 429:
                             _workday_refused_page(host)
+                        if resp.status_code == 429:
+                            _polite_refused(host, resp)
                         raise HttpError(f"{where} failed: HTTP {resp.status_code}",
                                         resp.status_code, host)
                     kind = resp.headers.get("content-type", "").split(";")[0].strip().lower()

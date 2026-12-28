@@ -1364,6 +1364,9 @@ class Desk:
             # Phase 23 3-01 (8 Nov): Skip reason and Last activity date stayed empty.
             self.repo.update(page_id, {"Status": "Expired", "Skip reason": "Expired",
                                        "Last activity date": self.today()})
+            from jobengine.sweep import reopen
+
+            reopen.note_expired_by_you(self.state, page_id, self.today())  # stays (FETCH-40)
             return [Reply(f"Marked expired: {job}"), *self.pending(position, rest)]
         if action == "ap":
             from jobengine.apply import link
@@ -5388,8 +5391,12 @@ class Desk:
         from jobengine.sweep.fulltext import Config
 
         assert self.repo is not None
+        from jobengine.sweep import reopen
+
         known = waiting.described(self.state)
-        old = [r for r in old if r.page_id not in known]
+        listed = reopen.still_listed(self.state, self.today())  # FETCH-40 B: came back
+        old = [r for r in old if r.page_id not in known
+               and not reopen.is_listed(r.page_id, listed)]
         full_min = Config.from_settings(self.s).full_min
         found = []
         for row in old[:backlog.MAX_PER_RUN]:
