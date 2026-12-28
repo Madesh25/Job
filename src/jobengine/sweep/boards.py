@@ -189,6 +189,8 @@ def read_board(s: Settings, company: TargetCompany, board: ats.Board, get: Gette
         postings, _, _ = ats.personio(company, board, feed or page, _keep_all)
     elif board.ats == "teamtailor":
         postings, _, _ = ats.teamtailor(company, board, feed or page, _keep_all)
+    elif board.ats == "traffit":
+        postings, _, _ = ats.traffit(company, board, get, _keep_all)
     elif board.ats == "eightfold":
         postings, _, _ = ats.eightfold(company, board, get, _keep_all, terms)
     else:

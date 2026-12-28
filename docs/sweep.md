@@ -708,6 +708,13 @@ its jobs were looked up up to two more times. LOOKUP_VERSION 17.
   `rotterdam.swisscom.com`): the address says nothing, so the page does (Teamtailor's career
   site code; Recruitee's files together with `/o/<job>` links). The same public list is then
   read on that domain: `/jobs.rss` and `/api/offers/`. Both sites' robots.txt allow it.
+- Traffit (Nexio, Pekao CoNext, Square One): the careers page links to
+  `<company>.traffit.com/public/an/<id>`. Its public list for career pages
+  (`/public/job_posts/published`, documented by Traffit, no key) gives the newest 100 adverts
+  with their full text.
+- SuccessFactors career pages (Atos): no reader needed. FETCH-24 finds the job in the site's
+  `sitemap.xml` and opens its page; the feed address (`/services/`) is not allowed by that
+  site's robots.txt and is not used there.
 
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 

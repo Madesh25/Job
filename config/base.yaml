@@ -75,6 +75,8 @@ safety:
     - myworkdayjobs.com
     # Recruitee career sites (<company>.recruitee.com/api/offers/, 23 Oct)
     - recruitee.com
+    # Traffit's public job lists (<company>.traffit.com/public/job_posts/published, FETCH-25)
+    - traffit.com
     # Oracle Cloud HCM career sites (<tenant>.fa.<region>.oraclecloud.com)
     - oraclecloud.com
 llm:

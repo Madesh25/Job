@@ -92,7 +92,7 @@ LOOKUP_VERSION = 18  # 9: a list the browser could not open is no check; 10: FET
 # 15: FETCH-23 A (Adzuna titles by their main words, with the city);
 # 16: FETCH-23 B (board names: full name, with the country; a 429 is no "no board" mark);
 # 17: FETCH-24 (job sitemaps, the title as an address, the browser waits for job titles);
-# 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain)
+# 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain, Traffit)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
