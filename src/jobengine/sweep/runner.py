@@ -58,6 +58,7 @@ from jobengine.sweep.normalize import (
     dedupe_key,
     index_key,
     key_parts,
+    near_company,
     normalize,
     parse_active_countries,
     place,
@@ -700,6 +701,27 @@ def run_sweep(
                 if same_job_titles(other, title)}
         return next(iter(hits.values())) if len(hits) == 1 else None
 
+    by_where: dict[str, list[tuple[str, set[str], IndexRow]]] = {}
+
+    def same_job_named_apart(job: Job) -> IndexRow | None:
+        """FETCH-23 C (24 Dec): the row of the same job under a near spelling of the company
+        ("Groupe SII" and "Sii", "Rado Bank" for "Rabobank") or with the same words of the
+        title in another order or with other signs ("Platform & DevOps Engineer" and "DevOps
+        / Platform Engineer"; Schubergphilis, PGGM, Limina), in the same place. Only when
+        exactly one row fits. A title with other words ("- AWS", "- Azure") stays its own."""
+        _firm_, title, where = key_parts(job.dedupe_key)
+        want = set(title.split())  # the Dedupe key's title words, as the other rules
+        if len(want) < 2:
+            return None
+        if not by_where:  # built once: each row's place and title words
+            for (firm, place_), rows in by_place.items():
+                for other, row in rows:
+                    by_where.setdefault(place_, []).append(
+                        (row.company or firm, set(other.split()), row))
+        hits = {id(row): row for name, words, row in by_where.get(where, [])
+                if words == want and near_company(name, job.company)}
+        return next(iter(hits.values())) if len(hits) == 1 else None
+
     # 16 Nov: Motorola renamed a job on its job board ("Junior" added); the new title made a
     # new Dedupe key and a second row, although the old row named the same posting. A posting
     # already on a row is that row (the first row that names it).
@@ -885,7 +907,8 @@ def run_sweep(
                    or (by_posting.get(outcome.posting_ref) if _real_ref(outcome.posting_ref)
                        else None)
                    or by_variant.get(variant_key(outcome.dedupe_key))
-                   or same_titled(outcome.dedupe_key))
+                   or same_titled(outcome.dedupe_key)
+                   or same_job_named_apart(outcome))
             old = row is None and too_old(outcome, today,
                                           age_limit(outcome.source, max_age, ats_age))
             if outcome.source == gmail_alerts.SOURCE and row is None:
