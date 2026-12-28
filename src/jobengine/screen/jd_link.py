@@ -56,6 +56,9 @@ NO_FIT = ("{company}, {title} ({where}): no job that waits for its description h
 TWINS = ("{company}, {title} ({where}): no job of this company waits for its description. A job "
          "with the same title and city waits under another company name. Is it the same job? "
          "Tap it only when it is, or New job.")
+TWINS_TOO = ("{company}, {title} ({where}): which waiting job is it? A job of another company is "
+             "shown because it has exactly the same title and city. Tap a job only when it is "
+             "the same one, or New job.")
 PICK_PASTE = ("{note}\nThe address looks like {company}, which has jobs that wait for their "
               "description. Tap the job, then paste its text. Or tap New job.")
 PICK_GONE = "That choice is older than {minutes} minutes. Send /jd <company link> again."

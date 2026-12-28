@@ -397,6 +397,9 @@ sets `Status` to `Screened` only if it is `New` or `Screened`, so a row never mo
 - When no waiting job has the page's company, the waiting jobs with exactly the same title and
   city are offered as buttons with their company ("Sogeti: DevOps Engineer ..." for a page of
   careers.capgemini.com), never filled without your tap.
+- FETCH-39 (28 Dec): these are also offered, first, when the page's company has other waiting
+  jobs. The city is read from the page's own fields too (itemprop addressLocality or
+  streetAddress, SuccessFactors' jobGeoLocation).
 - `/jd` alone (10 Nov, your requests: one flow for every board; only recent jobs) shows a
   button per board (LinkedIn first, then by count) with its jobs posted in the last 3 days
   (`JD_DAYS`; the Swept date when there is no Posted date), and All. Older ones are not

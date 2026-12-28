@@ -5141,10 +5141,14 @@ class Desk:
             clear = found.clear(country, city)
         if clear is not None:
             return self._fill_from_link(clear, final, job, country, city)
-        twins = [] if found.any() else jd_link.same_job_elsewhere(
+        # FETCH-38 B: the same title and city under another company name, only offered, never
+        # filled. FETCH-39 B: also when the page's company has other waiting jobs.
+        own = found.choices()
+        twins = [r for r in jd_link.same_job_elsewhere(
             job, city, waiting_for_jd(self.repo, self.state))
-        if twins:  # FETCH-38 B: another company name, so only offered, never filled
-            return self._offer_twins(url, job, country, city, twins)
+            if r.page_id not in {o.page_id for o in own}]
+        if twins:
+            return self._offer_twins(url, job, country, city, twins, own)
         # Unsure, or no waiting job fits: you choose. A page that is not the job (a careers
         # list a closed job leads to) never becomes a new row by itself.
         choices = found.choices()
@@ -5163,13 +5167,17 @@ class Desk:
         return [Reply(text, [*buttons, ("New job", f"jl:{jd_link.NEW_JOB}")])]
 
     def _offer_twins(self, url: str, job: add_link.PageJob, country: str | None,
-                     city: str | None, rows: list[JobRow]) -> list[Reply]:
+                     city: str | None, twins: list[JobRow],
+                     own: list[JobRow]) -> list[Reply]:
         """The waiting jobs with exactly the page's title and city as buttons (Sogeti's page is
-        on careers.capgemini.com). You decide: the company is not proven."""
+        on careers.capgemini.com), before the `own` waiting jobs of the page's company. You
+        decide: the company is not proven."""
+        rows = [*twins, *own][:jd_link.MAX_PICKS]
         self.state.set(jd_link.PICK_KEY, {"url": url, "at": self.now().isoformat(),
                                           "rows": [short_id(r.page_id) for r in rows]})
         where = ", ".join(p for p in (city, country) if p)
-        text = jd_link.TWINS.format(company=job.company, title=job.title, where=where)
+        text = (jd_link.TWINS_TOO if own else jd_link.TWINS).format(
+            company=job.company, title=job.title, where=where)
         buttons = [(jd_link.button_label(r, company=True), f"jl:{short_id(r.page_id)}")
                    for r in rows]
         return [Reply(text, [*buttons, ("New job", f"jl:{jd_link.NEW_JOB}")])]

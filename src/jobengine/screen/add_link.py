@@ -159,6 +159,24 @@ def textblocks_text(html_text: str) -> str:
     return textblocks.tidy(textblocks.text_of(BeautifulSoup(html_text, "html.parser")))
 
 
+def _stated_place(soup: BeautifulSoup) -> str:
+    """The place in the page's own fields when it has no JobPosting data: itemprop
+    addressLocality, SuccessFactors' jobGeoLocation ("Utrecht, NL") or itemprop streetAddress.
+    FETCH-39 B (28 Dec, careers.capgemini.com): "place not given" for a job in Utrecht."""
+    fields: tuple[dict[str, str], ...] = (
+        {"itemprop": "addressLocality"}, {"class": "jobGeoLocation"},
+        {"itemprop": "streetAddress"})
+    for attrs in fields:
+        found = []
+        for node in soup.find_all(attrs=attrs):
+            text = str(node.get("content") or "") or node.get_text(" ", strip=True)
+            found.append(" ".join(text.split()))
+        places = list(dict.fromkeys(t for t in found if t))
+        if places:
+            return " / ".join(places)
+    return ""
+
+
 def _itemprop_company(soup: BeautifulSoup) -> str:
     """The employer in the page's schema.org attributes (SuccessFactors: <meta
     itemprop="hiringOrganization" content="Acuity Inc.">), "" without one."""
@@ -205,6 +223,8 @@ def read_page(url: str, page: str) -> PageJob:
         if posting.get("jobLocationType") == "TELECOMMUTE":
             job.location = f"{job.location} (Remote)".strip()
         job.valid_through = _text(posting.get("validThrough"))
+    if not job.location:
+        job.location = _stated_place(soup)
     if not job.company:
         job.company = _itemprop_company(soup) or _meta(soup, "og:site_name")
     if not job.title:
