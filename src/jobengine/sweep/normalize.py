@@ -325,6 +325,31 @@ def _firm(company: str) -> str:
     return company.replace(" ", "")
 
 
+_GROUP_LEAD = re.compile(r"^(?:groupe|group|grupa)\s+", re.I)
+
+
+def near_company(a: str | None, b: str | None) -> bool:
+    """FETCH-23 C (24 Dec): two spellings of one company: "Groupe SII" and "Sii", or one
+    typing mistake in a long name ("Rado Bank" for "Rabobank"). Never a short name."""
+    def forms(name: str | None) -> set[str]:
+        return {f for f in (_firm(_GROUP_LEAD.sub("", dedupe_company(name))),
+                            _firm(_GROUP_LEAD.sub("", canon_company(without_region(name)))))
+                if f}
+
+    lefts, rights = forms(a), forms(b)
+    if lefts & rights:
+        return True
+    return any(min(len(x), len(y)) >= 6 and abs(len(x) - len(y)) <= 1 and _one_edit(x, y)
+               for x in lefts for y in rights)
+
+
+def _one_edit(a: str, b: str) -> bool:
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b, strict=True)) == 1
+    short, long = (a, b) if len(a) < len(b) else (b, a)
+    return any(long[:i] + long[i + 1:] == short for i in range(len(long)))
+
+
 def key_parts(key: str) -> tuple[str, str, str]:
     """(company without spaces, title, place) of a Dedupe key, for comparing two keys."""
     company, _, rest = key.partition("|")

@@ -670,6 +670,13 @@ Offshore Standards") and the words Careers, Jobs, SE, AG and AB are no part of t
 system that answers HTTP 429, a server error or nothing makes the guess "not known": the
 company is not marked "no job board" for 14 days. LOOKUP_VERSION 16 (the old marks go).
 
+FETCH-23 part C (24 Dec), one job, two rows: a new posting joins an existing row in the same
+place that has a near spelling of the company ("Groupe SII" and "Sii"; one typing mistake in a
+name of six letters or more, "Rado Bank" for "Rabobank") and the same title words, in any order
+and with other signs ("Platform & DevOps Engineer" and "DevOps / Platform Engineer"), only when
+exactly one row fits. A title with other words ("Cloud Engineer - AWS" and "- Azure") stays its
+own row (sweep/runner.py, normalize.near_company).
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:
