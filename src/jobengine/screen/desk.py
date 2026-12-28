@@ -5246,12 +5246,13 @@ class Desk:
         values = self.repo.get_values(row.page_id) or {}
         name = f"{row.company}, {plain_role(row.role, row.company)}"
         if kind == "full":  # the same link twice: nothing changes
+            second = self._second_copies(row, final, job, city)
             verdict = str(values.get("Screen verdict") or "Unscreened")
             if verdict != "Unscreened":
                 return [Reply(jd_link.HAS_IT.format(company=row.company, title=row.role,
-                                                    chars=len(_old), verdict=verdict))]
+                                                    chars=len(_old), verdict=verdict)), *second]
             return [Reply(f"{name} has its description already. Screening it now..."),
-                    Reply(self.screen(row.page_id)), *self._card_for(row.page_id)]
+                    Reply(self.screen(row.page_id)), *self._card_for(row.page_id), *second]
         old_url = str(row.url or "")
         update: dict[str, Any] = {}
         if final != old_url:
@@ -5284,6 +5285,19 @@ class Desk:
         page_id = self._add_row(job, final, country, city)
         values = self.repo.get_values(page_id) or {}
         return self._fill_from_link(job_row(page_id, values), final, job, country, city)
+
+    def _second_copies(self, row: JobRow, final: str, job: add_link.PageJob,
+                       city: str | None) -> list[Reply]:
+        """FETCH-41 B: the waiting jobs that may be this described one, as buttons. A tap fills
+        the tapped job from the same link (jd_link_tap); nothing is filled without it."""
+        assert self.repo is not None
+        rows = jd_link.second_copies(row, job, city, waiting_for_jd(self.repo, self.state))
+        if not rows:
+            return []
+        self.state.set(jd_link.PICK_KEY, {"url": final, "at": self.now().isoformat(),
+                                          "rows": [short_id(r.page_id) for r in rows]})
+        return [Reply(jd_link.SECOND, [(jd_link.button_label(r, company=True),
+                                        f"jl:{short_id(r.page_id)}") for r in rows])]
 
     def jd_link_tap(self, arg: str) -> list[Reply]:
         """A button under "which waiting job is it?": that job, or New job."""
