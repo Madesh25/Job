@@ -35,6 +35,7 @@ from bs4 import BeautifulSoup, Tag
 from jobengine import http, textblocks
 from jobengine.parallel import run_all
 from jobengine.settings import Settings
+from jobengine.sweep import page_data
 from jobengine.sweep.models import Job
 from jobengine.sweep.normalize import experience, years_required
 
@@ -295,6 +296,7 @@ def _visible_around(page: str, intro: str) -> str | None:
 def extract(page: str) -> str | None:
     """The full job description in a page, or None when there is not enough text."""
     soup = BeautifulSoup(page, "html.parser")
+    page_data.drop_other_job(soup)  # FETCH-41 C: data of another job than the heading's
     text = from_json_ld(soup)
     if text and len(text) >= MIN_JSON_LD:
         if len(text) < SHORT_JSON_LD:

@@ -72,7 +72,7 @@ from bs4 import BeautifulSoup
 from jobengine import textblocks
 from jobengine.notion_repo import JobsRepo, select_filter
 from jobengine.safety import SafetyError
-from jobengine.sweep import fulltext, normalize, render
+from jobengine.sweep import fulltext, normalize, page_data, render
 from jobengine.sweep.crossmatch import DESCRIPTION_HEADER, plain_title, title_key
 from jobengine.sweep.dedupe import DESCRIPTION_BLOCK_CHARS, DESCRIPTION_MAX_BLOCKS, link_rank
 from jobengine.sweep.normalize import canon, canon_city, canon_company, without_region
@@ -500,6 +500,7 @@ def page_titles(html: str) -> list[str]:
     """The job titles a page states: JSON-LD JobPosting title, the first heading, and the
     first part of the browser title ("DevOps Engineer | Acme Careers")."""
     soup = BeautifulSoup(html, "html.parser")
+    page_data.drop_other_job(soup)  # FETCH-41 C: the title of another job is not the page's
     out: list[str] = []
     for script in soup.find_all("script", type="application/ld+json"):
         try:
