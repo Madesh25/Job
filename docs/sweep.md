@@ -1168,6 +1168,16 @@ companies' jobs".
 company: a short name in brackets made of the first letters of the other words is left out
 when names are compared. Other text in brackets stays part of the name.
 
+### A freehire.me posting without a place (FETCH-41 A, 28 Dec)
+
+Some postings have no place in freehire.me's fields (SoftwareOne, Devops/Github consultant), and
+the country filter leaves them out. The one request a job gets now also asks for those
+(`regions=none`, 40 results). Such a posting counts only when its text has its own location line
+("Location: Netherlands, Amsterdam", also Office, Based in, Locatie, Lokalizacja) and that line
+names the row's city in any spelling, or its country when the row has no city. A place named for
+a visa, a language or another office proves nothing. A posting with any place field is judged by
+its fields, as before.
+
 ### Workable's limit, and jobs that are open again (FETCH-40, 28 Dec)
 
 - The boards that are known (Careers URL, `sweep.ats_boards`, learned or found before) are read

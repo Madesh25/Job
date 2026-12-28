@@ -75,6 +75,12 @@ class Hit:
     text: str
     links: tuple[str, ...]  # apply_url, url, source_url: only to check the hosts
     last_seen: date | None = None  # FETCH-30 B: when freehire.me last saw it open
+    regions: tuple[str, ...] = ()
+
+    @property
+    def no_place(self) -> bool:
+        """freehire.me knows no place at all for this posting."""
+        return not (self.location.strip() or self.countries or self.cities or self.regions)
 
     @property
     def page(self) -> str:
@@ -154,6 +160,7 @@ def to_hit(item: Any) -> Hit | None:
         links=tuple(str(item.get(k)) for k in ("apply_url", "url", "source_url")
                     if item.get(k)),
         last_seen=_date(item.get("last_seen_at")) if item.get("last_seen_at") else None,
+        regions=tuple(str(r) for r in item.get("regions") or []),
     )
 
 

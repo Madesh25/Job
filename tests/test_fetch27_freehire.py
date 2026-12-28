@@ -58,8 +58,8 @@ def test_fincons_cloud_engineer_advanced_is_found(freehire_quiet):
         "(https://freehire.me/jobs/cloud-engineer---advanced-fincons-group)")
     [(url, params, headers)] = calls
     assert url == "https://freehire.me/api/v1/agent/jobs/search"  # full text, not /jobs/search
-    assert params == {"q": "Fincons Group Cloud Engineer - Advanced", "limit": 20,
-                      "description_format": "text", "countries": "pl"}
+    assert params == {"q": "Fincons Group Cloud Engineer - Advanced", "limit": 40,
+                      "description_format": "text", "countries": "pl", "regions": "none"}
     assert headers["User-Agent"] == "job-search-tool/1.0"  # a generic name only
 
 

@@ -29,6 +29,7 @@ not a blocked board (`sweep.freehire.skip_sources`). A hit from the company's ow
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -125,6 +126,11 @@ def _nofluffjobs(s: Any, page: PageGetter, company: str, role: str, city: str | 
 
 FREEHIRE = "freehire.me"
 MAX_AGE_DAYS = 60
+# FETCH-41 A: the country filter alone leaves out every posting without a place. Documented
+# (Filtering jobs): `regions=none` matches those, and regions and countries are one "or". The
+# answer then holds more postings that are not the job, so 40 are asked for, in one request.
+WITHOUT_PLACE = {"regions": "none"}
+SEARCH_LIMIT = 40
 SAME_TEXT_CHARS = 200  # two hits whose texts start alike are copies of one job
 
 
@@ -136,6 +142,47 @@ def _in_city(hit: Any, city: str | None) -> bool:
         return True
     home = canon_city(city)
     return any(canon_city(c) == home for c in hit.cities)
+
+
+# FETCH-41 A (28 Dec, SoftwareOne): a posting without any place in freehire.me's fields may
+# name it in its own text: "Location: *Netherlands, Amsterdam* | Work Arrangement: ...". Only
+# the part right after such a label counts, never a country named for a visa, a language or
+# another office. A location line decides before an office line, and the first one alone.
+_LABEL_END = r"\s*[*_]*\s*[:\-\u2013]\s*"
+PLACE_LABELS = (
+    re.compile(r"(?:(?:job|work|primary|office)\s+)?locations?" + _LABEL_END
+               + r"|(?:locatie|standplaats|werklocatie|lokalizacja|miejsce pracy)" + _LABEL_END,
+               re.I),
+    re.compile(r"offices?" + _LABEL_END + r"|based in\b[\s:*_]*", re.I))
+_PLACE_END = re.compile(r"[;.](?:\s|$)")
+MAX_PLACE_CHARS = 100
+
+
+def place_line(text: str) -> str:
+    """The place a posting's text names on its own location line, "" when it has none."""
+    parts = [part.strip(" \t*_#>\u2022-") for line in text.splitlines()
+             for part in line.split("|")]
+    for label in PLACE_LABELS:
+        for part in parts:
+            if found := label.match(part):
+                value = _PLACE_END.split(part[found.end():])[0].strip(" *_")
+                if value:
+                    return value[:MAX_PLACE_CHARS]
+    return ""
+
+
+def _text_names_place(hit: Any, city: str | None, country: str) -> bool:
+    """That line names the row's city in any spelling, or its country when it has no city."""
+    from jobengine.sweep import job_links
+    from jobengine.sweep.crossmatch import city_spellings
+    from jobengine.sweep.normalize import canon
+
+    place = canon(place_line(hit.text))
+    if not place:
+        return False
+    if city:
+        return any(f" {' '.join(words)} " in f" {place} " for words in city_spellings(city))
+    return job_links.in_place(place, None, country)
 
 
 def _in_country(hit: Any, country: str) -> bool:
@@ -151,8 +198,6 @@ SEEN_DAYS = 14  # FETCH-30 B: such a hit seen open this recently still counts, w
 
 
 def _squash(name: str) -> str:
-    import re
-
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
@@ -172,8 +217,6 @@ def same_company(hit: Any, company: str, role: str, city: str | None,
     only for a hit from the company's own job system (source_type ats): "inetum2" is Inetum
     and "Soprasteria1" Sopra Steria (digits at the end and spaces left out); "mobility" is
     Mobility Global only with the exact title and the row's city in the hit's location."""
-    import re
-
     from jobengine.sweep import job_links
     from jobengine.sweep.normalize import dedupe_company
 
@@ -206,7 +249,10 @@ def freehire_fits(s: Any, hit: Any, company: str, role: str, city: str | None, c
         return "another company"
     if not job_links.same_title(hit.title, role, city, country):
         return "another title"
-    if not _in_country(hit, country):
+    if hit.no_place:
+        if not _text_names_place(hit, city, country):
+            return "no place given, and its text does not name this job's"
+    elif not _in_country(hit, country):
         return "another country"
     if not _in_city(hit, city):
         return "another city"
@@ -236,14 +282,13 @@ def _freehire(s: Any, page: PageGetter | None, company: str, role: str, city: st
               country: str | None, full_min: int, blocked: tuple[str, ...],
               seen: date | None = None, today: date | None = None) -> Copy | None:
     """freehire.me's API for the company and role in the row's country (one request)."""
-    import re
-
     from jobengine.sweep import freehire
 
     if country not in freehire.COUNTRY_CODES:  # not sure where the job is: never filled
         return None
     try:
-        hits = freehire.CLIENT.search(s, f"{company} {role}", country)
+        hits = freehire.CLIENT.search(s, f"{company} {role}", country, SEARCH_LIMIT,
+                                      WITHOUT_PLACE)
     except freehire.Stopped as exc:
         log.info("copy on freehire.me not searched for %s: %s", company, exc)
         return None
