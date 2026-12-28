@@ -36,6 +36,7 @@ from jobengine.sweep import (
     fulltext,
     inbox_tidy,
     job_links,
+    reopen,
     tidy_bodies,
     tidy_links,
 )
@@ -280,6 +281,25 @@ def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str]
                 "no full description on its page")
             summary.new_without.append(f"{label}: {reason}")
             summary.new_without_ids.append(page_id)
+
+
+def _screen_again(repo: Any, state: Any, page_ids: list[str], today: date,
+                  full_min: int) -> None:
+    """FETCH-40 B: a job that came back without a verdict and with its full description goes to
+    the next /screen, whatever the day it was found, and is not expired as too old again."""
+    from jobengine.screen import waiting
+    from jobengine.screen.runner import description
+
+    full = []
+    for page_id in page_ids:
+        try:
+            values = repo.get_values(page_id) or {}
+            if values.get("Screen verdict") in (None, "", "Unscreened") and description(
+                    repo.read_body(page_id), full_min)[1] == "full":
+                full.append(page_id)
+        except Exception as exc:  # Notion did not answer: the clean-up reads the page itself
+            log.info("page of the reopened job %s not read: %s", page_id, exc)
+    waiting.mark_described(state, full, today)
 
 
 def _find_described(repo: Any, state: Any, with_body: set[str], today: date,
@@ -678,6 +698,7 @@ def run_sweep(
     if blocked:
         return SweepSummary(blocked=blocked)
 
+    http.new_run()  # FETCH-40 A: a Workable refusal of the last /fetch is over
     rules = Rules.from_config(s.sweep)
     active = parse_active_countries(config.get("countries.active"))
 
@@ -714,6 +735,13 @@ def run_sweep(
         {index_key(row.dedupe_key, row.company): row for row in repo.load_index()} if repo else {}
     )
     log.info("index: %d existing rows", len(index))
+    if repo:  # FETCH-40 B: "https://a or https://b" in a URL field
+        try:
+            reopen.one_link(index.values(), repo, deps.page, lambda url: expired_check.openable(
+                url, fulltext.blocked_hosts(s)))
+        except Exception:  # never fail a sweep over a link
+            log.exception("rows with several links not repaired")
+    by_you = reopen.expired_by_you(state) if repo else set()
     # 13 Nov (fetch idea 6): the same job under a title with or without "Engineer" is the
     # same row (only when that variant names one row: two rows stay two).
     by_variant: dict[str, IndexRow | None] = {}
@@ -822,6 +850,10 @@ def run_sweep(
         summary.not_supported += len(result.not_supported)
         summary.blocked_sites.extend(result.blocked)
         summary.no_board_sites.extend(result.no_board)
+        if result.busy:  # FETCH-40 A: busy is not blocked, the next /fetch reads them
+            summary.not_checked.append(
+                f"Job boards that were busy (HTTP 429), read at the next /fetch: "
+                f"{', '.join(result.busy)}")
         if result.workday_line:
             summary.workday_line = result.workday_line
         # Companies, not rows: Infosys, Infosys (IE) and Infosys (NL) count once (43 rows
@@ -848,6 +880,7 @@ def run_sweep(
     done = 0
     touched: dict[str, tuple[str, str]] = {}  # dedupe key -> (label, ghost risk)
     with_body: set[str] = set()
+    reopened: list[str] = []  # Expired rows that came back (FETCH-40 B)
     with_full: set[str] = set()  # rows whose page has a full text, or was checked for one
     dry_ids = 0
     new_rows: dict[str, str] = {}  # FETCH-18 step 3: page id -> label of each new job
@@ -863,6 +896,16 @@ def run_sweep(
             # keeping the flags it has.
             plan_update.props["Visa flags"] = [*row.visa_flags, flag]
             plan_update.row.visa_flags = plan_update.props["Visa flags"]
+        back = (reopen.props(row, job, by_you, today)
+                if repo and row.page_id not in reopened else {})
+        if back:  # FETCH-40 B: Expired, and open on the company's own board
+            old_url = row.url
+            plan_update.props.update(back)
+            plan_update.row.status, plan_update.row.url = back["Status"], back["URL"]
+            plan_update.row.skip_reason = plan_update.row.expires = None
+            plan_update.moved_link = old_url if old_url and old_url != job.url else None
+            summary.reopened.append(_label(job))
+            reopened.append(row.page_id)
         if repo:
             repo.update(row.page_id, plan_update.props)
             if plan_update.moved_link:  # a better link replaced it: keep the old one too
@@ -998,6 +1041,8 @@ def run_sweep(
                     loss.add(outcome.source, NOT_WRITTEN, _label(outcome))
 
     # Pass 2: keep the best new jobs up to what is left of today's limit (free, no LLM).
+    if repo and reopened:
+        _screen_again(repo, state, reopened, today, full_min)
     limit = max(0, int(s.sweep.get("daily_new_limit", DEFAULT_DAILY_NEW_LIMIT)))
     used = _used_today(state, today)
     # 0: no daily limit, every new job that passes the rules is saved.

@@ -93,6 +93,7 @@ class SourceResult:
     # ATS only: careers pages that refused us ("Name (HTTP 403)"), and pages with no known board.
     blocked: list[str] = field(default_factory=list)
     no_board: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)  # ATS only: boards left for the next /fetch
     own_site: list[str] = field(default_factory=list)  # ATS only: sweep.ats.own_site_companies
     read: list[str] = field(default_factory=list)  # ATS only: companies whose board was read
     # gmail only: per mailbox, the alert mails a job was found in (id, Board, in Spam)
@@ -334,6 +335,7 @@ class SweepSummary:
     ghost_jobs: list[str] = field(default_factory=list)  # not on the company's site: skipped
     same_link_jobs: list[str] = field(default_factory=list)  # link of another row: skipped
     closed_jobs: list[str] = field(default_factory=list)  # closed postings, now Expired
+    reopened: list[str] = field(default_factory=list)  # Expired jobs that are open again
     closed_checked: int = 0  # job links opened by the link check of this /fetch
     no_company: list[str] = field(default_factory=list)  # the alert showed no company
     reposted: list[str] = field(default_factory=list)  # reposting sites' jobs deleted (4 Nov)
@@ -429,6 +431,9 @@ class SweepSummary:
                          "teaser)")
         if self.closed_jobs:
             lines.append(f"\U0001F9F9 Closed jobs taken off your list: {len(self.closed_jobs)}")
+        if self.reopened:
+            lines.append(f"\U0001F513 Open again on the company's own board, back on your list: "
+                         f"{len(self.reopened)}")
         lines.append(f"\U0001F501 Seen before: {self.updated + self.reposts} · "
                      f"\U0001F6AB Not for you: {self.not_for_you()}")
         if self.workday_line:
@@ -562,6 +567,10 @@ class SweepSummary:
             lines.extend(f"- {job}" for job in self.closed_jobs[:10])
             if len(self.closed_jobs) > 10:
                 lines.append(f"- and {len(self.closed_jobs) - 10} more")
+        if self.reopened:
+            lines.append(f"\U0001F513 Were Expired, open again on the company's own board (back "
+                         f"as Screened or New): {len(self.reopened)}")
+            lines.extend(f"- {job}" for job in self.reopened[:30])
         if self.ghost_jobs:
             lines.append(f"\U0001F47B Not on the company's own site at two checks, skipped as "
                          f"likely ghost jobs (noted on each page): {len(self.ghost_jobs)}")

@@ -1364,6 +1364,9 @@ class Desk:
             # Phase 23 3-01 (8 Nov): Skip reason and Last activity date stayed empty.
             self.repo.update(page_id, {"Status": "Expired", "Skip reason": "Expired",
                                        "Last activity date": self.today()})
+            from jobengine.sweep import reopen
+
+            reopen.note_expired_by_you(self.state, page_id, self.today())  # stays (FETCH-40)
             return [Reply(f"Marked expired: {job}"), *self.pending(position, rest)]
         if action == "ap":
             from jobengine.apply import link

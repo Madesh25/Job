@@ -38,9 +38,12 @@ def workday_gate(monkeypatch):
     from jobengine import http
 
     http.reset_slow_hosts()
+    http.reset_polite_hosts()
     monkeypatch.setattr(http, "SLOW_GAP", 0.0)
+    monkeypatch.setattr(http, "POLITE_HOSTS", dict.fromkeys(http.POLITE_HOSTS, 0.0))
     yield
     http.reset_slow_hosts()
+    http.reset_polite_hosts()
 
 
 @pytest.fixture(autouse=True)
