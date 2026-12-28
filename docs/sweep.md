@@ -1109,6 +1109,12 @@ reposts). With a daily cap set, jobs below the cut are not saved and the summary
 many, for example `Kept the best 30 of 142 new jobs (daily limit 30, 0 already added today).
 112 weaker matches were not saved.`
 
+### One job from several postings (FETCH-33 C, 28 Dec)
+
+When several postings of one /fetch are one job, the first names the row and the longest full
+description goes on its page, with the source it came from. A full text that comes after a
+teaser is also written to a job already saved.
+
 ### Reposting sites (4 Nov, your decision)
 
 Sites that post other companies' jobs as their own (Jobgether, JobLeads, Lensa,

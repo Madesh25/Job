@@ -331,6 +331,19 @@ def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
 SNIPPET_SOURCES = (gmail_alerts.SOURCE, adzuna.SOURCE, jooble.SOURCE)
 
 
+def longest_text(jobs: list[Job], full_min: int) -> Job:
+    """FETCH-33 C (28 Dec, Txo PL): the posting whose description goes on the page when
+    several postings of one /fetch are one job. The first one named the row, and its teaser of
+    452 characters was saved while another had 3,299. A full text beats a snippet or a
+    teaser, then the longest wins; the first one stays when they are equal."""
+    def rank(job: Job) -> tuple[bool, bool, int]:
+        size = len(job.description or "")
+        return (size >= full_min and not job.description_is_snippet,
+                bool(size) and not job.description_is_snippet, size)
+
+    return max(jobs, key=rank)
+
+
 def _may_lack_body(row: IndexRow, full: bool = False) -> bool:
     """For a snippet, only a row seen so far through email alerts can lack a body; for a
     full description, any row seen only through alerts and snippet boards (FETCH-22 A)."""
@@ -821,6 +834,7 @@ def run_sweep(
     done = 0
     touched: dict[str, tuple[str, str]] = {}  # dedupe key -> (label, ghost risk)
     with_body: set[str] = set()
+    with_full: set[str] = set()  # rows whose page has a full text, or was checked for one
     dry_ids = 0
     new_rows: dict[str, str] = {}  # FETCH-18 step 3: page id -> label of each new job
 
@@ -839,7 +853,12 @@ def run_sweep(
             repo.update(row.page_id, plan_update.props)
             if plan_update.moved_link:  # a better link replaced it: keep the old one too
                 repo.append_body(row.page_id, [f"Also posted at: {plan_update.moved_link}"])
-            if job.description and row.page_id not in with_body:
+            full = (bool(job.description) and not job.description_is_snippet
+                    and len(job.description or "") >= full_min)
+            if job.description and (row.page_id not in with_body or (
+                    # FETCH-33 C (28 Dec, Txo PL): a full text after a teaser of the same
+                    # /fetch is written too; screening reads the newest one.
+                    full and row.page_id not in with_full)):
                 # Only rows seen so far through email alerts or snippet boards can lack a
                 # description: every other source writes one when it creates the row.
                 # Checking just those rows halves the Notion requests on a daily re-sweep.
@@ -847,10 +866,11 @@ def run_sweep(
                 # text was dropped because the row's page already held a snippet or a
                 # "Company site check" note. A full text is kept whenever the page has no
                 # full description yet; a snippet only on an empty page, as before.
-                full = not job.description_is_snippet and len(job.description) >= full_min
                 if _may_lack_body(row, full) and _lacks(repo, row.page_id, job, full_min):
                     repo.append_body(row.page_id, description_blocks(job))
                 with_body.add(row.page_id)
+                if full:
+                    with_full.add(row.page_id)
         index[job.dedupe_key] = plan_update.row
         if plan_update.repost:
             summary.reposts += 1
@@ -860,12 +880,19 @@ def run_sweep(
         label = f"{row.company or job.company}, {row.role or job.role} ({place})"
         touched[job.dedupe_key] = (label, plan_update.props["Ghost job risk"])
 
-    def create_new(job: Job) -> None:
+    def create_new(job: Job, group: list[Job]) -> None:
         nonlocal dry_ids
+        text_from = longest_text(group, full_min)  # FETCH-33 C: the merged postings' best text
+        if text_from is not job:
+            job = replace(job, description=text_from.description,
+                          description_is_snippet=text_from.description_is_snippet,
+                          description_origin=text_from.description_origin,
+                          years_required=text_from.years_required,
+                          experience=text_from.experience)
         plan = create_plan(job, today)
         if agency_by_name(job.company, config):  # kept and marked: no cold mails (30 Sep)
             plan["Visa flags"] = [agency_flag(job.country)]
-        blocks = description_blocks(job)
+        blocks = description_blocks(replace(job, source=text_from.source))
         if repo:
             page_id = repo.create(plan, blocks)
         else:
@@ -873,6 +900,7 @@ def run_sweep(
             page_id = f"dry-run-{dry_ids}"
         if blocks:
             with_body.add(page_id)
+            with_full.add(page_id)  # the longest text of its postings is on the page
         index[job.dedupe_key] = IndexRow(
             page_id=page_id, dedupe_key=job.dedupe_key, posting_ids=[job.posting_ref],
             times_seen=1, first_seen=today, posted_date=job.posted_date, url=job.url,
@@ -970,7 +998,7 @@ def run_sweep(
     saved_scores: dict[str, int] = {}
     for jobs in kept:
         try:
-            create_new(jobs[0])
+            create_new(jobs[0], jobs)
             loss.add(jobs[0].source, SAVED)
             saved_scores[index[jobs[0].dedupe_key].page_id] = (
                 ranker.score(jobs[0], today) if ranker else 0)
