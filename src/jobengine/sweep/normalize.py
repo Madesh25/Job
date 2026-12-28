@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from jobengine.sweep.models import Job, RawPosting, Skipped
@@ -532,6 +532,11 @@ class Rules:
     remote_jobs: bool = True
     # Sites that copy other companies' jobs (4 Nov, your decision: Jobgether): never saved.
     reposters: tuple[str, ...] = ()
+    # Job boards named as the company (FETCH-26 C): new ones are not saved. Unlike the
+    # reposters, rows already in the table are left alone.
+    job_sites: tuple[str, ...] = ()
+    # company -> title words that are another trade there (Arup: "site infrastructure")
+    exclude_at: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_config(cls, sweep: Mapping[str, Any]) -> Rules:
@@ -550,6 +555,9 @@ class Rules:
             remote_regions=tuple(canon(r) for r in sweep.get("remote_regions") or ()),
             remote_jobs=bool(sweep.get("remote_jobs", True)),
             reposters=tuple(canon_company(r) for r in sweep.get("reposters", REPOSTERS) or ()),
+            job_sites=tuple(canon_company(r) for r in sweep.get("job_sites") or ()),
+            exclude_at={canon_company(c): tuple(words or ()) for c, words in
+                        (sweep.get("title_exclude_at") or {}).items()},
         )
 
 
@@ -567,9 +575,15 @@ def reposter(company: str | None, rules: Rules) -> bool:
     return bool(key) and key in rules.reposters
 
 
+JOB_SITE = "a job board, not the employer"
+# FETCH-26 D (24 Dec): "Azure Cloud / AKS Engineers" was out of scope because of the plural.
+_PLURAL = re.compile(r"\b(engineer|developer|administrator|specialist|consultant|manager|lead|"
+                     r"architect|director|intern|student)s\b")
+
+
 def title_scope(title: str, rules: Rules) -> str | None:
     """None when the title is in scope, otherwise the reason it is not."""
-    value = canon_title(title)
+    value = _PLURAL.sub(r"\1", canon_title(title))
     excluded = _has_term(value, rules.title_exclude)
     if excluded:
         return f"title excluded ({excluded})"
@@ -730,6 +744,12 @@ def normalize(
         return Skipped(raw, reason)
     if reposter(raw.company, rules):
         return Skipped(raw, REPOSTER)
+    company = canon_company(raw.company or "")
+    if company and company in rules.job_sites:
+        return Skipped(raw, JOB_SITE)
+    other_trade = _has_term(canon_title(raw.title), rules.exclude_at.get(company, ()))
+    if other_trade:
+        return Skipped(raw, f"title excluded ({other_trade}, at {raw.company.strip()})")
     country, city = place(raw.location_text, rules, raw.location_area)
     if city is None and raw.board == "JustJoin IT":  # FETCH-17: the city at the link's end
         linked, linked_city, words = justjoin_city(raw.url, rules)
