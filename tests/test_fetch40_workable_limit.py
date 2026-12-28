@@ -106,6 +106,21 @@ def test_a_refused_known_board_is_asked_once_more_after_the_wait(monkeypatch):
     assert web.at[1] - web.at[0] >= 20  # Retry-After: 20, nothing was sent in between
 
 
+@pytest.mark.parametrize("retry_after", ["0", "5", "-3", "", "Mon, 28 Dec 2020 10:00:00 GMT"])
+def test_the_wait_is_never_shorter_than_30_seconds(monkeypatch, retry_after):
+    """28 Dec: Workable refused with Retry-After 0, so the one retry came without a pause."""
+    web = Web(monkeypatch, refuse=lambda n, url: n == 1, retry_after=retry_after)
+    result = fetch([*KNOWN])
+    assert sorted(result.read) == ["MORO", "Qualco"] and not result.busy
+    assert web.at[1] - web.at[0] >= 30
+
+
+def test_a_longer_wait_is_kept(monkeypatch):
+    web = Web(monkeypatch, refuse=lambda n, url: n == 1, retry_after="45")
+    fetch([*KNOWN])
+    assert web.at[1] - web.at[0] >= 45
+
+
 def test_still_refused_it_waits_for_the_next_fetch_and_is_not_called_blocked(monkeypatch):
     web = Web(monkeypatch, refuse=lambda n, url: True)
     result = fetch([*KNOWN])

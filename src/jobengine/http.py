@@ -242,8 +242,9 @@ def _error_detail(resp: httpx.Response) -> str:
 # FETCH-40 A (28 Dec): two known Workable boards were refused with HTTP 429 after the bot had
 # tried guessed names there for 39 companies, 8 at a time. These hosts get one request every so
 # many seconds, whoever asks. After a 429 nothing is sent before the time the host asked for
-# (Retry-After, else POLITE_COOL), no request is repeated by itself, and `refused_since_run`
-# tells the callers that only guess a name to stop for this /fetch.
+# (Retry-After, at least POLITE_COOL: Workable also answers "0"), no request is repeated by
+# itself, and `refused_since_run` tells the callers that only guess a name to stop for this
+# /fetch.
 POLITE_HOSTS = {"apply.workable.com": 1.2}
 POLITE_COOL = 30.0
 
@@ -279,7 +280,7 @@ def _polite_turn(host: str, where: str) -> None:
 def _polite_refused(host: str, resp: httpx.Response) -> None:
     if host not in POLITE_HOSTS:
         return
-    wait = _asked_wait(resp)
+    wait = max(POLITE_COOL, _asked_wait(resp))  # 28 Dec: Workable refused with Retry-After 0
     with _polite.lock:
         _polite.refused.add(host)
         _polite.closed_until[host] = max(_polite.closed_until.get(host, 0.0), _clock() + wait)

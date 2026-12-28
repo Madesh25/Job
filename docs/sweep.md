@@ -1183,9 +1183,9 @@ its fields, as before.
 - The boards that are known (Careers URL, `sweep.ats_boards`, learned or found before) are read
   first; names are guessed on the job systems after that. Workday's turn comes last, as before.
 - `apply.workable.com` gets one request every 1.2 seconds (`http.POLITE_HOSTS`), whoever asks.
-  After an HTTP 429 nothing is sent there before the time it asked for (Retry-After, else 30
-  seconds), and no name is guessed there any more in this /fetch. A known board that was
-  refused is asked once more at the end of the company sites; still refused, or a wait of more
+  After an HTTP 429 nothing is sent there before the time it asked for (Retry-After, at least
+  30 seconds: Workable also refuses with 0), and no name is guessed there any more in this
+  /fetch. A known board that was refused is asked once more at the end of the company sites; still refused, or a wait of more
   than a minute: "Job boards that were busy ... read at the next /fetch", not "Blocked us".
 - "No board found" without Workable's answer is checked again after a day, not after a week.
 - An Expired job that the company's own board lists under exactly the row's title comes back:
