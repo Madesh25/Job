@@ -97,6 +97,8 @@ def wants_json(url: str) -> bool:
     from jobengine.sweep.sources import ats
 
     path = urlsplit(url).path
+    if path == ats.RECRUITEE_OFFERS:  # FETCH-25: Recruitee on a company's own domain
+        return True
     return API_PATH in path or any(path.startswith(api) for api in ats.EIGHTFOLD_APIS)
 
 

@@ -85,13 +85,14 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 17  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 18  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
 # 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
 # 14: FETCH-22 C (names without branch words; a site found by name must name the company);
 # 15: FETCH-23 A (Adzuna titles by their main words, with the city);
 # 16: FETCH-23 B (board names: full name, with the country; a 429 is no "no board" mark);
-# 17: FETCH-24 (job sitemaps, the title as an address, the browser waits for job titles)
+# 17: FETCH-24 (job sitemaps, the title as an address, the browser waits for job titles);
+# 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page

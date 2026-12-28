@@ -184,7 +184,7 @@ def read_board(s: Settings, company: TargetCompany, board: ats.Board, get: Gette
     elif board.ats == "workable":
         postings, _, _ = ats.workable(company, board, get, _keep_all)
     elif board.ats == "recruitee":
-        postings, _, _ = ats.recruitee(company, board, get, _keep_all)
+        postings, _, _ = ats.recruitee(company, board, get, _keep_all, page)
     elif board.ats == "personio":
         postings, _, _ = ats.personio(company, board, feed or page, _keep_all)
     elif board.ats == "teamtailor":

@@ -702,6 +702,13 @@ does not answer says nothing about the company's job list. From FETCH-22 B until
 a company without a careers.<name>.com was noted as "its job list did not answer the bot" and
 its jobs were looked up up to two more times. LOOKUP_VERSION 17.
 
+## More job systems (FETCH-25, 24 Dec)
+
+- Teamtailor and Recruitee on a company's own domain (Knauf IT `careerit.knauf.com`, Swisscom
+  `rotterdam.swisscom.com`): the address says nothing, so the page does (Teamtailor's career
+  site code; Recruitee's files together with `/o/<job>` links). The same public list is then
+  read on that domain: `/jobs.rss` and `/api/offers/`. Both sites' robots.txt allow it.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

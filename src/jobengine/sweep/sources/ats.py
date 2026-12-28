@@ -87,6 +87,14 @@ WORKABLE_HOST = re.compile(r"//([\w-]+)\.workable\.com", re.I)  # older <account
 RECRUITEE_URL = re.compile(r"//([\w-]+)\.recruitee\.com", re.I)
 PERSONIO_URL = re.compile(r"//([\w-]+)\.jobs\.personio\.(de|com)", re.I)
 TEAMTAILOR_URL = re.compile(r"//([\w-]+)\.teamtailor\.com", re.I)
+# FETCH-25 (24 Dec): the same two systems on a company's own domain (Knauf IT:
+# careerit.knauf.com, Swisscom Rotterdam: rotterdam.swisscom.com). Their address says nothing,
+# so the page does: the site's own code from Teamtailor, or Recruitee's files together with
+# its /o/<job> links. Then the same public feed is read on that domain.
+TEAMTAILOR_SITE = re.compile(r"teamtailor-cdn\.com/assets/careersite", re.I)
+RECRUITEE_SITE = re.compile(r"careers\.recruiteecdn\.com/", re.I)
+RECRUITEE_JOB = re.compile(r"[\"'](?:https?://[^/\"']+)?/o/[\w-]+", re.I)
+RECRUITEE_OFFERS = "/api/offers/"
 # Eightfold career sites (Microsoft, Ericsson): <host>/careers?domain=<company domain>, or a job
 # at <host>/careers/job/<id>?domain=...; Microsoft's own host needs no domain in the link.
 EIGHTFOLD_URL = re.compile(
@@ -114,7 +122,8 @@ class Board:
     # phenom, oracle, amazon, workable, recruitee, personio or teamtailor
     token: str  # Workday: the tenant
     eu: bool = False
-    host: str = ""  # Workday only: <tenant>.wd3.myworkdayjobs.com
+    host: str = ""  # Workday: <tenant>.wd3.myworkdayjobs.com; Oracle and Eightfold: the
+    # site; Teamtailor and Recruitee: the company's own domain, when it uses one
     site: str = ""  # Workday only: the career site name in the URL
 
     def as_dict(self) -> dict[str, Any]:
@@ -191,9 +200,22 @@ def detect_board(company: TargetCompany, overrides: Mapping[str, Any]) -> Board 
     return board_from_url(company.careers_url or "")
 
 
+def own_domain_board(final_url: str, page: str) -> Board | None:
+    """A Teamtailor or Recruitee career site on the company's own domain, or None."""
+    parts = urlsplit(final_url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not host:
+        return None
+    if TEAMTAILOR_SITE.search(page or ""):
+        return Board("teamtailor", host, host=host)
+    if RECRUITEE_SITE.search(page or "") and RECRUITEE_JOB.search(page):
+        return Board("recruitee", host, host=host)
+    return None
+
+
 def board_in_page(final_url: str, page: str) -> Board | None:
     """The ATS a careers page redirects to or links to most often, or None."""
-    board = board_from_url(final_url)
+    board = board_from_url(final_url) or own_domain_board(final_url, page)
     if board is not None:
         return board
     found = Counter(
@@ -831,9 +853,23 @@ def workable(company: TargetCompany, board: Board, get: Getter, keep: Prefilter)
     return postings, dropped, 0
 
 
-def recruitee(company: TargetCompany, board: Board, get: Getter, keep: Prefilter):
-    """Recruitee's public careers site API (<company>.recruitee.com/api/offers/)."""
-    data = get(RECRUITEE_API.format(token=board.token), {}) or {}
+def _own_domain_offers(board: Board, page: PageGetter) -> Mapping[str, Any]:
+    _, text = page(f"https://{board.host}{RECRUITEE_OFFERS}")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return {}
+    return data if isinstance(data, Mapping) else {}
+
+
+def recruitee(company: TargetCompany, board: Board, get: Getter, keep: Prefilter,
+              page: PageGetter | None = None):
+    """Recruitee's public careers site API (<company>.recruitee.com/api/offers/). On a
+    company's own domain it is read with `page`, like the careers page itself."""
+    if board.host:
+        data = _own_domain_offers(board, page) if page is not None else {}
+    else:
+        data = get(RECRUITEE_API.format(token=board.token), {}) or {}
     postings, dropped = [], 0
     for job in data.get("offers") or []:
         if job.get("status") not in (None, "published"):
@@ -901,8 +937,10 @@ def personio(company: TargetCompany, board: Board, page: PageGetter, keep: Prefi
 
 
 def teamtailor(company: TargetCompany, board: Board, page: PageGetter, keep: Prefilter):
-    """Teamtailor's public jobs feed (<company>.teamtailor.com/jobs.rss, first 100 jobs)."""
-    _, text = page(TEAMTAILOR_FEED.format(token=board.token))
+    """Teamtailor's public jobs feed (<company>.teamtailor.com/jobs.rss, first 100 jobs), or
+    the same feed on the company's own domain."""
+    _, text = page(f"https://{board.host}/jobs.rss" if board.host
+                   else TEAMTAILOR_FEED.format(token=board.token))
     try:
         root = ElementTree.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
     except ElementTree.ParseError:
@@ -1619,7 +1657,7 @@ def fetch(
     if page is None:
 
         def page(url: str) -> tuple[str, str]:
-            return http.get_page(url, s=s)
+            return http.get_page(url, s=s, accept_json=url.endswith(RECRUITEE_OFFERS))
 
         def feed(url: str) -> tuple[str, str]:
             return http.get_page(url, s=s, accept_feed=True)
@@ -1708,7 +1746,7 @@ def fetch(
             elif board.ats == "workable":
                 postings, dropped, _ = workable(company, board, get, keep)
             elif board.ats == "recruitee":
-                postings, dropped, _ = recruitee(company, board, get, keep)
+                postings, dropped, _ = recruitee(company, board, get, keep, page)
             elif board.ats == "personio":
                 postings, dropped, _ = personio(company, board, feed, keep)
             elif board.ats == "teamtailor":
