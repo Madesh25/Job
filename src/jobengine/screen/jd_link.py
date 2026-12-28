@@ -27,11 +27,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from jobengine import http
 from jobengine.screen.models import JobRow
-from jobengine.sweep.job_links import close_title, same_title, shorter_title
+from jobengine.sweep.job_links import (
+    ATS_HOSTS,
+    CAREERS_PREFIX,
+    close_title,
+    same_title,
+    shorter_title,
+)
 from jobengine.sweep.normalize import dedupe_company
 
 PICK_KEY = "jd_link_pick"  # bot_state: the link whose job you pick with a button
@@ -46,6 +52,8 @@ PICK = ("{company}, {title} ({where}): which waiting job is it? Tap it, or New j
         "it as a new one.")
 NO_FIT = ("{company}, {title} ({where}): no job that waits for its description has this "
           "company and title. Tap New job to save it as a new one{others}.")
+PICK_PASTE = ("{note}\nThe address looks like {company}, which has jobs that wait for their "
+              "description. Tap the job, then paste its text. Or tap New job.")
 PICK_GONE = "That choice is older than {minutes} minutes. Send /jd <company link> again."
 HAS_IT = ("{company}, {title} has its description already ({chars} characters, verdict "
           "{verdict}). Nothing changed.")
@@ -115,6 +123,47 @@ def match(company: str, title: str, rows: Iterable[JobRow]) -> Match:
         else:
             out.others.append(row)
     return out
+
+
+def _site_names(url: str) -> list[str]:
+    """The words of a job link that can be the company's name, written together: the parts of
+    its host without careers words and the ending ("careers.acme-labs.com": "acmelabs"); on a
+    job system (jobs.lever.co/acme) the first part of the path too."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    labels = host.split(".")[:-1]
+    path = [p for p in unquote(parts.path).lower().split("/") if p]
+    if http.host_in(host, [h for h in ATS_HOSTS if not h.endswith(".")]):
+        labels = labels[:-1] + path[:1]
+    names = []
+    for label in labels:
+        together = "".join(ch for ch in label if ch.isalnum())
+        names += [together, CAREERS_PREFIX.sub("", together)]
+    return [n for n in names if len(n) >= 3]
+
+
+def of_site(url: str, rows: Iterable[JobRow]) -> list[JobRow]:
+    """FETCH-32 part A (24 Dec, Starion: stariongroup.eu did not answer): the waiting jobs of
+    the company the link's address names, best title first. The page was not read, so this
+    only picks buttons, never a job by itself."""
+    names = _site_names(url)
+    path = set("".join(ch if ch.isalnum() else " " for ch in
+                       unquote(urlsplit(url).path).lower()).split())
+    out = []
+    for row in rows:
+        words = dedupe_company(row.company).split()
+        together = "".join(words)
+        # the whole name in the address ("starion" in "stariongroup"), or the address is the
+        # start of a longer name ("acme.com" for Acme Cloud Services), by whole words
+        starts = {"".join(words[:n]) for n in range(1, len(words))}
+        if len(together) >= 3 and any(n.startswith(together) or n in starts for n in names):
+            out.append(row)
+
+    def fits(row: JobRow) -> int:
+        title = "".join(ch if ch.isalnum() else " " for ch in (row.role or "").lower())
+        return len(path & set(title.split()))
+
+    return sorted(out, key=fits, reverse=True)
 
 
 def button_label(row: JobRow) -> str:

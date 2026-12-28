@@ -225,3 +225,54 @@ def test_matching_rules():
     assert jd_link.link_kind("https://www.glassdoor.co.uk/job/1", ["glassdoor.*"]) == "closed"
     assert jd_link.link_kind("https://www.adzuna.nl/details/1", []) == "board"
     assert jd_link.link_kind(WORKABLE, []) == "read"
+
+
+# ------------------------------------------------- the page does not open (FETCH-32 part A)
+
+STARION = "https://www.stariongroup.eu/careers/platform-engineer"
+
+
+def test_a_site_that_does_not_answer_offers_its_waiting_job():
+    d = desk_with({})
+    waiting_row(d)["Company"] = "Starion Group"
+    rows = len(d.repo.rows)
+    [reply] = d.jd(STARION)
+    assert reply.text.startswith("Could not open the job page (")
+    assert "The address looks like Starion Group" in reply.text
+    assert "not in Notion yet" not in reply.text
+    assert reply.buttons == [("Platform Engineer (Cork, Ireland)", "jl:li-no-jd"),
+                             ("New job", "jl:new")]
+    opened = len(d.opened)
+    [reply] = d.tap("jl:li-no-jd")
+    assert reply.text.startswith("Collecting the job description for Starion Group, Platform")
+    assert d.captures.get().page_id == "li-no-jd"
+    assert len(d.opened) == opened  # the site is not asked a second time
+    assert len(d.repo.rows) == rows
+
+
+def test_new_job_after_a_page_that_did_not_open():
+    d = desk_with({})
+    waiting_row(d)["Company"] = "Starion"
+    d.jd(STARION)
+    [reply] = d.tap("jl:new")
+    assert "This job is not in Notion yet. Send the company and role first" in reply.text
+
+
+def test_which_waiting_jobs_an_address_names():
+    def row(company, role="Platform Engineer"):
+        return JobRow(company, company, role, "Ireland")
+
+    def names(url, *companies):
+        return [r.company for r in jd_link.of_site(url, [row(c) for c in companies])]
+
+    others = ("Star Labs", "Group IT", "Career Partners", "EU Cloud", "IO")
+    assert names(STARION, "Starion", *others) == ["Starion"]
+    assert names("https://careers.acme-labs.com/1", "Acme Labs B.V.", "Labs") == ["Acme Labs B.V."]
+    assert names("https://acme.com/jobs/1", "Acme Cloud Services", "Acmex") == [
+        "Acme Cloud Services"]
+    assert names("https://jobs.lever.co/acme/1-2-3", "Acme", "Lever") == ["Acme"]
+    assert names("https://acme.teamtailor.com/jobs/1", "Acme", "Teamtailor") == ["Acme"]
+    # best title first
+    rows = [row("Starion", "Data Analyst"), row("Starion", "Platform Engineer")]
+    assert [r.role for r in jd_link.of_site(STARION, rows)] == ["Platform Engineer",
+                                                                "Data Analyst"]

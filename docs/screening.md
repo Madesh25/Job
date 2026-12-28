@@ -379,6 +379,10 @@ sets `Status` to `Screened` only if it is `New` or `Screened`, so a row never mo
   never opened, and a page that cannot be read or shows less than `full_min_chars` saves
   nothing: the paste opens as before (for the waiting job when the page named it). Text
   after the link (`Company:` lines or the description) still starts a paste.
+- When that page cannot be opened (FETCH-32, 24 Dec: `stariongroup.eu` did not answer), the
+  waiting jobs of the company the address names (at most 4, best title first) are shown as
+  buttons, and the tapped one gets the paste window. The site is not asked a second time. No
+  waiting job of that company: the text of before.
 - `/jd` alone (10 Nov, your requests: one flow for every board; only recent jobs) shows a
   button per board (LinkedIn first, then by count) with its jobs posted in the last 3 days
   (`JD_DAYS`; the Swept date when there is no Posted date), and All. Older ones are not
