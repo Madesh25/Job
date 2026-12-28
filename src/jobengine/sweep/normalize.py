@@ -107,10 +107,55 @@ DEDUPE_TAIL_WORDS = frozenset({
 DEDUPE_ALIASES = {"p g": "procter gamble", "pg": "procter gamble"}
 
 
+# FETCH-34 (28 Dec): "Energie Data Services Nederland (EDSN) B.V." was another company than
+# "Energie Data Services Nederland". Words a short name may leave out of its letters.
+_SHORT_NAME = re.compile(r"\(\s*([^()]{2,12}?)\s*\)")
+_SMALL_WORDS = frozenset({"and", "of", "the", "for", "en", "van", "de", "het", "voor", "i", "z",
+                          "w", "dla", "do"})
+
+
+def _stands_for(short: str, words: list[str]) -> bool:
+    """`short` ("mivd") is made of the first letters of `words`, all of them and in order,
+    small words aside. A long word may give more of its letters after the first one
+    ("Veiligheidsdienst": v and d)."""
+    def fits(rest: str, i: int) -> bool:
+        if i == len(words):
+            return not rest
+        word = words[i]
+        if word in _SMALL_WORDS and fits(rest, i + 1):
+            return True
+        if not rest or rest[0] != word[0]:
+            return False
+        used, at = 1, 0  # the word's first letter, then more of its letters in order
+        while True:
+            if fits(rest[used:], i + 1):
+                return True
+            at = word.find(rest[used], at + 1) if used < len(rest) and used < 2 else -1
+            if at < 0:
+                return False
+            used += 1
+
+    return len(short) >= 2 and fits(short, 0)
+
+
+def without_short_name(company: str | None) -> str:
+    """The name without its own short name in brackets ("(EDSN)"), before or after the legal
+    form. Other text in brackets stays."""
+    name = company or ""
+    for match in _SHORT_NAME.finditer(name):
+        short = match.group(1)
+        rest = f"{name[:match.start()]} {name[match.end():]}"
+        words = canon_company(rest).split()
+        if short.isalpha() and len(words) > 1 and _stands_for(canon(short), words):
+            return " ".join(rest.split())
+    return name
+
+
 def dedupe_company(company: str | None) -> str:
-    """The company part of the Dedupe key: canonical, without a region tag, a legal suffix
-    or a trailing country or generic word; never empty while the name has a first word."""
-    value = canon_company(without_region(company))
+    """The company part of the Dedupe key: canonical, without a region tag, its own short name
+    in brackets, a legal suffix or a trailing country or generic word; never empty while the
+    name has a first word."""
+    value = canon_company(without_short_name(without_region(company)))
     words = value.split()
     while len(words) > 1 and (words[-1] in DEDUPE_TAIL_WORDS
                               or " ".join(words[-2:]) in DEDUPE_TAIL_WORDS):
