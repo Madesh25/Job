@@ -651,6 +651,17 @@ company ("Capgemini Polska" is named "Capgemini"), because a site found by a sho
 belong to another firm ('Link Group', 'TGS', 'Global Payments'; Robin AI is not Robin Radar).
 LOOKUP_VERSION 14.
 
+## Titles Adzuna rewrote (FETCH-23 part A, 24 Dec)
+
+Adzuna changes job titles, mostly in the Netherlands ("Azure Cloud Platform Engineer | Digital
+Transformation" for the ICC's "Cloud Platform Engineer (P-3)"). For an Adzuna row only, when no
+exact or close title fits, the main words are compared: the text after " - ", " | " or ": " and
+words in brackets are left out; one title's words must hold the other's with at most two more,
+none a level word, at least two in common, and the same level words ("Senior" never fits a
+plain title). It needs a second proof, the row's city in the job's place (job board) or on the
+job's page (careers page), and exactly one job may fit; two give nothing. Every other board
+keeps the exact title rule. LOOKUP_VERSION 15.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:
