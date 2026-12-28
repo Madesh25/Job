@@ -728,6 +728,20 @@ teaser of 424 characters was "full" (62% was really 47%). The first /fetch with 
 counts the saved days of the last week again and reads the jobs marked as described
 (FETCH-28) once more.
 
+## Another address of the same company (FETCH-36, 28 Dec)
+
+- When the careers page found for a company does not open, `careers.<name>.com` and
+  `jobs.<name>.com` are tried once each (www.acuityinc.ie refused; the jobs are on
+  careers.acuityinc.com). A site that refused the bot is left alone as a whole: after a
+  refusal only another domain is tried. The page must name the company.
+- A short name in brackets is used for the guesses: "Energie Data Services Nederland (EDSN)"
+  gives vacatures.edsn.nl, werkenbij.edsn.nl, careers.edsn.com, jobs.edsn.com, and the
+  Recruitee list edsn.recruitee.com when its jobs state the same company.
+- Job cards: a link that holds the whole card (brunel.net) counts as its heading, else its
+  first line.
+- freehire.me is asked once more for every waiting job when the matching rules change
+  (`RULES` in sweep/freehire_pass.py).
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

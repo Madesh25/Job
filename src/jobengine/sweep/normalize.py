@@ -138,17 +138,26 @@ def _stands_for(short: str, words: list[str]) -> bool:
     return len(short) >= 2 and fits(short, 0)
 
 
+def bracket_short_name(company: str | None) -> str:
+    """The company's own short name in brackets ("EDSN"), or ""."""
+    return _split_short_name(company)[1]
+
+
 def without_short_name(company: str | None) -> str:
     """The name without its own short name in brackets ("(EDSN)"), before or after the legal
     form. Other text in brackets stays."""
+    return _split_short_name(company)[0]
+
+
+def _split_short_name(company: str | None) -> tuple[str, str]:
     name = company or ""
     for match in _SHORT_NAME.finditer(name):
         short = match.group(1)
         rest = f"{name[:match.start()]} {name[match.end():]}"
         words = canon_company(rest).split()
         if short.isalpha() and len(words) > 1 and _stands_for(canon(short), words):
-            return " ".join(rest.split())
-    return name
+            return " ".join(rest.split()), short
+    return name, ""
 
 
 def dedupe_company(company: str | None) -> str:
