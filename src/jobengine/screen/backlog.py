@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import date, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from jobengine.screen.models import JobRow, plain_role
 
@@ -90,6 +91,15 @@ def text(done: int, left: int, waiting: int) -> str:
             f"3 days wait for a description: /jd shows today's top {TOP}.")
 
 
+TEASER_NOTE = "only a short teaser is known"
+
+
+def teaser_only(row: JobRow) -> bool:
+    """FETCH-35 C (28 Dec): a waiting job whose only link is freehire.me's page: it shows the
+    same short teaser, so the link does not help. These come last in /jd."""
+    return "freehire." in (urlsplit(row.url or "").hostname or "")
+
+
 def top_lines(rows: Sequence[JobRow], limit: int = TOP,
               link: Callable[[str | None], str] | None = None) -> list[str]:
     """The top jobs, one line each; with `link` (FETCH-26 B) the job's link under it."""
@@ -98,7 +108,8 @@ def top_lines(rows: Sequence[JobRow], limit: int = TOP,
         day = row.posted_date or row.swept_date
         when = f", posted {day:%d %b}" if isinstance(day, date) else ""
         role = plain_role(row.role, row.company)  # F27-05 (B-05): "... @ Darize Sp. z o.o."
-        out.append(f"{n}. {row.company}, {role} ({row.board or 'Other'}{when})")
+        out.append(f"{n}. {row.company}, {role} ({row.board or 'Other'}{when})"
+                   + (f": {TEASER_NOTE}" if teaser_only(row) else ""))
         if link is not None:
             out.append(f"   {link(row.url) or '(no link)'}")
     return out

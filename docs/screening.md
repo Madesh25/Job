@@ -383,6 +383,11 @@ sets `Status` to `Screened` only if it is `New` or `Screened`, so a row never mo
   waiting jobs of the company the address names (at most 4, best title first) are shown as
   buttons, and the tapped one gets the paste window. The site is not asked a second time. No
   waiting job of that company: the text of before.
+- FETCH-35 (28 Dec): when no waiting job has the page's company name, the one the address names
+  is tried ("Acuityinc" is Acuity): same title and same city, and only one such job, is filled;
+  otherwise the jobs are buttons before New job. A page title "Company - Title" gives the title,
+  and a page of the company's own Recruitee list gives title and city from that list. Jobs whose
+  only link is freehire.me's page come last in `/jd`: "only a short teaser is known".
 - `/jd` alone (10 Nov, your requests: one flow for every board; only recent jobs) shows a
   button per board (LinkedIn first, then by count) with its jobs posted in the last 3 days
   (`JD_DAYS`; the Swept date when there is no Posted date), and All. Older ones are not

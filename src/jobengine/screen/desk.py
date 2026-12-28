@@ -3246,7 +3246,7 @@ class Desk:
                                        f"{role} ({country}) from your message.")]
             return None, [Reply(f"Could not open the job page ({exc}). Send /contacts {url} "
                                 "<company>, <country> to find contacts without it.")]
-        job = gh or add_link.read_page(final, page)
+        job = gh or self._page_job(final, page)
         if gh is None and "/embed/" in final:
             final = url  # 6-01: a script page sent the bot to the board, keep the job link
         rules = Rules.from_config(self.s.sweep)
@@ -5127,6 +5127,11 @@ class Desk:
             return self._fill_from_link(row, final, job, country, city)
         found = self._waiting_match(job)
         clear = found.clear(country)
+        if clear is None and not found.any():
+            # FETCH-35 A: no waiting job has the page's company name ("Acuityinc" for
+            # Acuity), but the address names one
+            found = jd_link.match_site(final, job, waiting_for_jd(self.repo, self.state))
+            clear = found.clear(country, city)
         if clear is not None:
             return self._fill_from_link(clear, final, job, country, city)
         # Unsure, or no waiting job fits: you choose. A page that is not the job (a careers
@@ -5164,7 +5169,7 @@ class Desk:
             return [Reply(JOB_CLOSED.format(url=url))]
         except http.HttpError as exc:
             return self._link_not_opened(url, row, jd_link.NOT_OPENED.format(error=exc))
-        job = gh or add_link.read_page(final, page)
+        job = gh or self._page_job(final, page)
         rules = Rules.from_config(self.s.sweep)
         country, city = place(job.location, rules)
         full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
@@ -5302,6 +5307,7 @@ class Desk:
         rows.sort(key=lambda r: r.posted_date or r.swept_date or date.min, reverse=True)
         rows.sort(key=lambda r: scores.get(r.page_id.replace("-", ""), float("-inf")),
                   reverse=True)
+        rows.sort(key=lambda r: backlog.teaser_only(r))  # FETCH-35 C: their link has no text
         return rows[:self.jd_top()] if top else rows
 
     def jd_top(self) -> int:
@@ -5422,7 +5428,9 @@ class Desk:
         when = f", posted {posted.isoformat()}" if isinstance(posted, date) else ""
         text = (f"Job {i + 1} of {len(rows)} without a description ({row.board or 'Other'}"
                 f"{when}):\n{row.company}, {plain_role(row.role, row.company)}\n{place}\n"
-                f"{short_link(row.url) or '(no link)'}\n\n{LINKEDIN_PASTE}")
+                f"{short_link(row.url) or '(no link)'}"
+                + (f" ({backlog.TEASER_NOTE}: search the company's own site)"
+                   if backlog.teaser_only(row) else "") + f"\n\n{LINKEDIN_PASTE}")
         pid = short_id(row.page_id)
         buttons = [("Done", "li:done"), ("Next", f"li:next:{i + 1}"),
                    ("Not interested", f"li:skip:{pid}")]
@@ -5466,7 +5474,7 @@ class Desk:
             return Reply("No jobs are waiting for a description. Use /jd <url> to paste one.")
         # Newest first within each board, LinkedIn first (8 Oct: other boards are listed too).
         rows.sort(key=lambda r: r.swept_date or date.min, reverse=True)
-        rows.sort(key=lambda r: (r.board != "LinkedIn", r.board or ""))
+        rows.sort(key=lambda r: (backlog.teaser_only(r), r.board != "LinkedIn", r.board or ""))
         jobs = f"{len(rows)} jobs wait" if len(rows) > 1 else "1 job waits"
         lines = [f"{jobs} for a description ({_by_board(rows)}). Open the link, copy the job "
                  "text, then send /jd <url> and paste it:"]
@@ -5481,7 +5489,9 @@ class Desk:
             for row in group[:share]:
                 role = plain_role(row.role, row.company)  # F26-13 (B-05)
                 lines.append(f"- {_one_line(row.company)}, {_one_line(role)}\n"
-                             f"  {row.url or '(no URL)'}")
+                             f"  {row.url or '(no URL)'}"
+                             + (f" ({backlog.TEASER_NOTE})" if backlog.teaser_only(row)
+                                else ""))
             if len(group) > share:
                 lines.append(f"  ... {len(group) - share} more {board} jobs")
         return Reply("\n".join(lines))
@@ -5714,6 +5724,12 @@ class Desk:
             log.info("/add: %s timed out, trying once more", http.safe_url(url))
             return self.get_slow_page(url)
 
+    def _page_job(self, final: str, page: str) -> add_link.PageJob:
+        """The job on a page, with the title and city of the company's own job list when the
+        page is on one (FETCH-35 B)."""
+        return add_link.on_own_board(final, page, self.get_json_page,
+                                     add_link.read_page(final, page))
+
     def add_command(self, args: str) -> list[Reply]:
         """/add <job link>: the company's own job page (LinkedIn and other apps usually send
         you there). Reads it, saves and screens the job, adds the company to Target
@@ -5736,7 +5752,7 @@ class Desk:
             return [Reply(JOB_CLOSED.format(url=url))]
         except http.HttpError as exc:
             return [Reply(f"Could not open the job page ({exc}).\n{ADD_PASTE.format(url=url)}")]
-        job = gh or add_link.read_page(final, page)
+        job = gh or self._page_job(final, page)
         if not job.description or not job.title or not job.company:
             missing = "description" if not job.description else "company or role"
             return [Reply(f"The page does not show the job's {missing} in a way the bot can "
