@@ -118,6 +118,9 @@ def due_after_new_lookup(state: Any, today: date, version: int) -> int:
 # the day they were found, and they never expire unscreened.
 
 FULL, LOOKED = "full", "looked"  # parts of the KEY entry: {page id: day}
+# FETCH-33 A (28 Dec): the first version counted the bot's own note, so teasers could be in
+# the list. When this number goes up, the list is read again once.
+RULE, RULE_KEY = 2, "full_rule"
 LOOK_AGAIN_DAYS = 7
 MAX_LOOKS = 60  # page reads per /fetch; the pages written in this /fetch come first
 
@@ -128,10 +131,11 @@ def described(state: Any) -> set[str]:
 
 
 def _keep(state: Any, saved: dict[str, Any], full: dict[str, str],
-          looked: dict[str, str]) -> None:
-    """Save the two lists; a described job is no longer noted as waiting."""
+          looked: dict[str, str], rule: Any = RULE) -> None:
+    """Save the two lists; a described job is no longer noted as waiting. `rule`: the one
+    the whole list was read with (an older one stays until /fetch reads the list again)."""
     rows = {k: v for k, v in _days(saved, "rows").items() if k not in full}
-    new = {**saved, "rows": rows, FULL: full, LOOKED: looked}
+    new = {**saved, "rows": rows, FULL: full, LOOKED: looked, RULE_KEY: rule}
     if new != saved:
         state.set(KEY, new)
 
@@ -143,7 +147,7 @@ def mark_described(state: Any, page_ids: Iterable[str], today: date) -> None:
     saved = _saved(state)
     full = {**_days(saved, FULL), **{p: today.isoformat() for p in ids}}
     looked = {k: v for k, v in _days(saved, LOOKED).items() if k not in full}
-    _keep(state, saved, full, looked)
+    _keep(state, saved, full, looked, rule=saved.get(RULE_KEY))
 
 
 def find_described(state: Any, waiting_ids: list[str], unscreened: set[str],
@@ -157,12 +161,15 @@ def find_described(state: Any, waiting_ids: list[str], unscreened: set[str],
     saved = _saved(state)
     full = {k: v for k, v in _days(saved, FULL).items() if k in unscreened}
     looked = {k: v for k, v in _days(saved, LOOKED).items() if k in unscreened}
+    old: list[str] = []
+    if saved.get(RULE_KEY) != RULE:  # every job an older rule put in the list is read again
+        old, full, looked = list(full), {}, {}
     since = (today - timedelta(days=LOOK_AGAIN_DAYS)).isoformat()
-    todo = [p for p in waiting_ids if p not in full]
-    todo = ([p for p in todo if p in written]
-            + [p for p in todo if p not in written and looked.get(p, "") <= since])
+    todo = [p for p in waiting_ids if p not in full and p not in old]
+    todo = [*old, *(p for p in todo if p in written),
+            *(p for p in todo if p not in written and looked.get(p, "") <= since)]
     found = 0
-    for page_id in todo[:MAX_LOOKS]:
+    for page_id in todo[:MAX_LOOKS + len(old)]:
         try:
             has = has_full(page_id)
         except Exception:  # Notion did not answer: looked at again next time

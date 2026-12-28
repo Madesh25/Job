@@ -285,8 +285,7 @@ def _find_described(repo: Any, state: Any, with_body: set[str], today: date,
     """FETCH-28: the jobs that seem to wait for /jd although their page holds the full text
     (screen/waiting.py): from now on /screen takes them and /jd does not list them."""
     from jobengine.screen import waiting
-    from jobengine.screen.runner import job_row, waits_for_jd
-    from jobengine.sweep.crossmatch import _has_full
+    from jobengine.screen.runner import description, job_row, waits_for_jd
 
     rows = [job_row(pid, v) for pid, v in
             repo.query_rows(select_filter("Screen verdict", "Unscreened"))]
@@ -295,7 +294,7 @@ def _find_described(repo: Any, state: Any, with_body: set[str], today: date,
     found = waiting.find_described(
         state, [r.page_id for r in rows if waits_for_jd(r, noted)],
         {r.page_id for r in rows}, with_body, today,
-        lambda pid: _has_full(repo.read_body(pid), full_min))
+        lambda pid: description(repo.read_body(pid), full_min)[1] == "full")
     if found:
         log.info("%d jobs with a full description do not wait for /jd any more", found)
     return found
@@ -321,6 +320,16 @@ def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
             return None
         return False
 
+    def new_rows(day: str) -> list[str]:
+        return [pid for pid, _ in repo.query_rows(
+            {"property": "First seen", "date": {"equals": day}})]
+
+    try:
+        moved = jd_rate.recount(state, today, new_rows, has_full)
+        if moved:
+            log.info("%d jobs with a teaser only were counted as described: corrected", moved)
+    except Exception:  # Notion did not answer: counted again at the next /fetch
+        log.exception("the saved days were not counted again")
     jd_rate.recheck(state, today, has_full)
     jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
     summary.rate_full, summary.rate_total = jd_rate.counts(state, today)
