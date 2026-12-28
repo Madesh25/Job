@@ -280,6 +280,27 @@ def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str]
             summary.new_without_ids.append(page_id)
 
 
+def _find_described(repo: Any, state: Any, with_body: set[str], today: date,
+                    full_min: int) -> int:
+    """FETCH-28: the jobs that seem to wait for /jd although their page holds the full text
+    (screen/waiting.py): from now on /screen takes them and /jd does not list them."""
+    from jobengine.screen import waiting
+    from jobengine.screen.runner import job_row, waits_for_jd
+    from jobengine.sweep.crossmatch import _has_full
+
+    rows = [job_row(pid, v) for pid, v in
+            repo.query_rows(select_filter("Screen verdict", "Unscreened"))]
+    noted = waiting.noted(state)
+    rows.sort(key=lambda r: r.first_seen or r.swept_date or date.min, reverse=True)
+    found = waiting.find_described(
+        state, [r.page_id for r in rows if waits_for_jd(r, noted)],
+        {r.page_id for r in rows}, with_body, today,
+        lambda pid: _has_full(repo.read_body(pid), full_min))
+    if found:
+        log.info("%d jobs with a full description do not wait for /jd any more", found)
+    return found
+
+
 GONE_STATUSES = ("Declined", "Expired")  # you said not interested, or it is too old
 
 
@@ -1138,6 +1159,11 @@ def run_sweep(
                               fulltext.Config.from_settings(s).full_min)
         except Exception:  # never fail a sweep over the count
             log.exception("description rate not counted")
+        try:
+            _find_described(repo, state, with_body, today,
+                            fulltext.Config.from_settings(s).full_min)
+        except Exception:  # never fail a sweep over this list
+            log.exception("jobs with a full description not listed")
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high
