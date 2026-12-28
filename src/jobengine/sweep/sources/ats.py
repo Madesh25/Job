@@ -47,7 +47,7 @@ SF_ROWS_SMALL = 50
 SUPPORTED = ("greenhouse", "lever", "smartrecruiters", "workday", "amazon", "avature", "ashby",
              "eightfold",
              "successfactors", "phenom", "oracle", "workable", "recruitee", "personio",
-             "teamtailor")
+             "teamtailor", "traffit")
 # Searches for boards that are too big to read whole (Workday, Amazon).
 DEFAULT_SEARCH_TERMS = ("devops", "site reliability", "sre", "platform engineer",
                         "cloud engineer", "kubernetes", "infrastructure engineer", "devsecops")
@@ -95,6 +95,11 @@ TEAMTAILOR_SITE = re.compile(r"teamtailor-cdn\.com/assets/careersite", re.I)
 RECRUITEE_SITE = re.compile(r"careers\.recruiteecdn\.com/", re.I)
 RECRUITEE_JOB = re.compile(r"[\"'](?:https?://[^/\"']+)?/o/[\w-]+", re.I)
 RECRUITEE_OFFERS = "/api/offers/"
+# FETCH-25 (24 Dec: Nexio, Pekao CoNext, Square One): Traffit, a Polish job system. A careers
+# page links to <company>.traffit.com/public/an/<id>; the public list is Traffit's documented
+# API for career pages (no key; knowledge.traffit.com "Public & integration API in Traffit").
+TRAFFIT_URL = re.compile(r"//(?!cdn\d*\.)([\w-]+)\.traffit\.com/(?:public/|career)", re.I)
+TRAFFIT_API = "https://{token}.traffit.com/public/job_posts/published"
 # Eightfold career sites (Microsoft, Ericsson): <host>/careers?domain=<company domain>, or a job
 # at <host>/careers/job/<id>?domain=...; Microsoft's own host needs no domain in the link.
 EIGHTFOLD_URL = re.compile(
@@ -119,7 +124,7 @@ Prefilter = Callable[[str, str], bool]
 @dataclass(frozen=True)
 class Board:
     ats: str  # greenhouse, lever, smartrecruiters, workday, ashby, avature, successfactors,
-    # phenom, oracle, amazon, workable, recruitee, personio or teamtailor
+    # phenom, oracle, amazon, workable, recruitee, personio, teamtailor or traffit
     token: str  # Workday: the tenant
     eu: bool = False
     host: str = ""  # Workday: <tenant>.wd3.myworkdayjobs.com; Oracle and Eightfold: the
@@ -182,6 +187,9 @@ def board_from_url(url: str) -> Board | None:
     if match := TEAMTAILOR_URL.search(url):
         token = match.group(1)
         return None if token.lower() in NOT_ACCOUNTS else Board("teamtailor", token)
+    if match := TRAFFIT_URL.search(url):
+        token = match.group(1).lower()
+        return None if token in NOT_ACCOUNTS else Board("traffit", token)
     if match := EIGHTFOLD_URL.search(url):
         return Board("eightfold", match.group(2).lower(), host=match.group(1).lower())
     if MICROSOFT_EIGHTFOLD.search(url):
@@ -976,6 +984,45 @@ def teamtailor(company: TargetCompany, board: Board, page: PageGetter, keep: Pre
     return postings, dropped, 0
 
 
+def _traffit_place(place: Mapping[str, Any]) -> str:
+    """"Warszawa, Poland": the country by its code (the list writes "Polska")."""
+    code = str(place.get("iso") or "").lower()
+    return _place(place.get("locality"), SR_COUNTRIES.get(code) or place.get("country"))
+
+
+def traffit(company: TargetCompany, board: Board, get: Getter, keep: Prefilter):
+    """Traffit's public list of published adverts (the newest 100: http.API_HEADERS)."""
+    data = get(TRAFFIT_API.format(token=board.token), {})
+    postings, dropped = [], 0
+    for job in data if isinstance(data, list) else []:
+        advert = job.get("advert") if isinstance(job, Mapping) else None
+        if not isinstance(advert, Mapping):
+            continue
+        title = " ".join(str(advert.get("name") or "").split())
+        places = [_traffit_place(p) for p in advert.get("locations") or []
+                  if isinstance(p, Mapping)]
+        location = " / ".join(dict.fromkeys(p for p in places if p))
+        url = str(job.get("url") or "")
+        if not title or not url or not keep(title, location):
+            dropped += 1
+            continue
+        parts = []
+        for section in advert.get("values") or []:
+            if not isinstance(section, Mapping) or section.get("field_id") == "geolocation":
+                continue
+            text = html_to_text(str(section.get("value") or ""))
+            if text:
+                parts += [str(section.get("name") or ""), text]
+        postings.append(RawPosting(
+            source=SOURCE, board=BOARD, title=title, company=company.name,
+            location_text=location, url=url,
+            posting_id=f"traffit-{board.token}-{job.get('id')}",
+            posted_date=_iso_date(job.get("valid_start")),
+            description="\n".join(p for p in parts if p) or None,
+        ))
+    return postings, dropped, 0
+
+
 # ---------------------------------------------------------------- SuccessFactors
 
 # ---------------------------------------------------------------- Eightfold (C4, 26 Oct)
@@ -1751,6 +1798,8 @@ def fetch(
                 postings, dropped, _ = personio(company, board, feed, keep)
             elif board.ats == "teamtailor":
                 postings, dropped, _ = teamtailor(company, board, feed, keep)
+            elif board.ats == "traffit":
+                postings, dropped, _ = traffit(company, board, get, keep)
             elif board.ats == "eightfold":
                 postings, dropped, _ = eightfold(company, board, get, keep, terms)
             else:

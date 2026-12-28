@@ -416,13 +416,23 @@ def get_file(url: str, s: Settings | None = None, max_redirects: int = 5) -> tup
     raise HttpError(f"GET {safe_url(url)} failed: more than {max_redirects} redirects")
 
 
+# FETCH-25: job systems that give their page size only by a header. Traffit's public list gives
+# 10 jobs without it, at most 100 with it.
+API_HEADERS = {"traffit.com": {"X-Request-Page-Size": "100"}}
+
+
+def api_headers(url: str) -> Mapping[str, str] | None:
+    host = _host(url)
+    return next((h for site, h in API_HEADERS.items() if host_in(host, (site,))), None)
+
+
 def get_json(
     url: str,
     params: Mapping[str, Any] | list[tuple[str, Any]] | None = None,
     headers: Mapping[str, str] | None = None,
     s: Settings | None = None,
 ) -> Any:
-    return request_json("GET", url, params=params, headers=headers, s=s)
+    return request_json("GET", url, params=params, headers=headers or api_headers(url), s=s)
 
 
 def post_json(
