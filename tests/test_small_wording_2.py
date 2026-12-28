@@ -65,7 +65,8 @@ def test_a_reason_view_says_it_lists_only_its_sources():  # B-04
 
 def test_the_jd_list_leaves_the_register_name_out():  # B-05
     row = SimpleNamespace(company="Darize", role="Data Warehouse Platform Engineer @ Darize "
-                          "Sp. z o.o.", board="NoFluffJobs", posted_date=None, swept_date=None)
+                          "Sp. z o.o.", board="NoFluffJobs", posted_date=None, swept_date=None,
+                          url=None)
     [line] = backlog.top_lines([row])
     assert "Data Warehouse Platform Engineer (" in line and "@" not in line
 
