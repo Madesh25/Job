@@ -643,6 +643,14 @@ has not used a search yet (one search a job, inside the AI money cap; 30 Oct had
 this because it found 0 of 20, the November research found Nordea, Wageningen University and
 EPAM this way). LOOKUP_VERSION 13.
 
+FETCH-22 part C (24 Dec): the company is searched for as people name it: no region tag, legal
+form or branch words ("TOYOTA MOTOR EUROPE NV/SA ODDZIAŁ W POLSCE" is "TOYOTA MOTOR EUROPE",
+"Nordea Bank Abp" is "Nordea"); the same name is used for guessed addresses and for "its own
+domain". A careers site found by a search or a guess counts only when its own text names the
+company ("Capgemini Polska" is named "Capgemini"), because a site found by a short name may
+belong to another firm ('Link Group', 'TGS', 'Global Payments'; Robin AI is not Robin Radar).
+LOOKUP_VERSION 14.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:
