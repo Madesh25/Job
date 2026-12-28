@@ -634,6 +634,15 @@ so you can answer with /jd <company link> (FETCH-21).
   found on the page)".
 - LOOKUP_VERSION 12: the jobs still waiting are looked up once more.
 
+FETCH-22 part B (24 Dec): before any AI search for a company's careers page, the usual
+addresses are tried, free: careers.<name>.com, jobs.<name>.com and www.<name>.<pl|nl|ie>/careers.
+A guessed page counts only when it is a careers page and names the company in its text (a
+domain may belong to another firm with the same short name). A careers page that lists no
+jobs or not this one is no proof any more: the job itself is searched for, as long as the job
+has not used a search yet (one search a job, inside the AI money cap; 30 Oct had stopped
+this because it found 0 of 20, the November research found Nordea, Wageningen University and
+EPAM this way). LOOKUP_VERSION 13.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:
