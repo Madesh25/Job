@@ -47,6 +47,8 @@ from jobengine.sweep.models import (
     MERGED,
     SAVED,
     SKIP_WORDS,
+    TEASER,
+    TEASER_FOUND,
     Job,
     Skipped,
     SourceResult,
@@ -814,6 +816,9 @@ def run_sweep(
                        else "failed this time")
             summary.not_checked.append(f"{SOURCE_LABELS[name]}: {problem}")
         summary.notes.extend(result.notes)
+        for teaser in result.teasers:  # FETCH-33 B: named in /fetchreport, never saved
+            loss.add(result.name, TEASER_FOUND if teaser.full_found else TEASER, teaser.label)
+            summary.teasers += 0 if teaser.full_found else 1
 
     total = sum(len(result.postings) for result in results)
     log.info("normalising and writing %d postings...", total)

@@ -70,6 +70,18 @@ class Skipped:
     reason: str
 
 
+@dataclass(frozen=True)
+class Teaser:
+    """A posting with a short teaser only (FETCH-33 B): never saved by itself."""
+
+    label: str  # "Title | Company | Place"
+    full_found: bool  # the full advert of the same job is among the source's postings
+
+
+TEASER = "short teaser, no full advert found"
+TEASER_FOUND = "short teaser, its full advert is read"
+
+
 @dataclass
 class SourceResult:
     """What one source returned in a run."""
@@ -88,6 +100,7 @@ class SourceResult:
     notes: list[str] = field(default_factory=list)
     emails: int | None = None  # gmail only: alert emails read
     workday_line: str = ""  # ATS only (LOG-08): Workday sites read now and left for later
+    teasers: list[Teaser] = field(default_factory=list)  # freehire only (FETCH-33 B)
 
 
 # Where each posting of a sweep ended (FETCH 10). Every posting lands in exactly one bucket,
@@ -297,6 +310,7 @@ class SweepSummary:
     other_cities: int = 0  # new postings of a job already saved, in another city
     too_senior: int = 0  # asked for more years than screening.max_years_required
     too_old: int = 0  # new postings older than sweep.max_posted_age_days
+    teasers: int = 0  # FETCH-33 B: short teasers without a full advert, not saved
     max_age_days: int | None = None
     ats_age_days: int | None = None  # company career sites (sweep.ats.max_posted_age_days)
     needs_language: int = 0  # needs a language other than English (sweep/fit.py)
@@ -410,6 +424,9 @@ class SweepSummary:
             lines.append(f"\U0001F3AF Own job link found: {len(self.direct_links)} of {done} "
                          "looked up" + (f", {self.direct_links_again} wait for the next /fetch"
                                         if self.direct_links_again else ""))
+        if self.teasers:
+            lines.append(f"\u2702\uFE0F Short teasers left out: {self.teasers} (/fetchreport "
+                         "teaser)")
         if self.closed_jobs:
             lines.append(f"\U0001F9F9 Closed jobs taken off your list: {len(self.closed_jobs)}")
         lines.append(f"\U0001F501 Seen before: {self.updated + self.reposts} · "
@@ -469,6 +486,9 @@ class SweepSummary:
                 lines.append("   Mostly old jobs from these alerts: " + ", ".join(
                     f"{board} {old} of {total}" for board, old, total in slow)
                     + ". Set them to daily and \"past 24 hours\" on the site.")
+        if self.teasers:
+            lines.append(f"\u2702\uFE0F Short teasers left out (no full advert found, not "
+                         f"saved): {self.teasers}")
         if self.needs_language:
             lines.append(f"\U0001F5E3 Needs a language other than English (not saved): "
                          f"{self.needs_language}")

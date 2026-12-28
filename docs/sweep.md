@@ -977,6 +977,10 @@ in the /fetch summary.
   "site infrastructure"); `sweep.job_sites` names job boards that alerts give as the company
   (Arbeitnow, DOU Polska ...): a new job of theirs is not saved, saved rows stay. A plural title
   counts like the singular ("AKS Engineers").
+- A posting of the freehire.me source shorter than `screening.full_min_chars` is a teaser, not
+  a job (FETCH-33 B, 28 Dec: of 283 postings for one search term 101 were WhatJobs teasers).
+  The full advert of the same company, country and job is saved instead, as it is; without one
+  the teaser is left out: "Short teasers left out: N", names with `/fetchreport teaser`.
 - Titles must contain a `sweep.title_include` term and no `sweep.title_exclude` term, matched as
   whole words on the canonical title (so "Internal" does not match "intern"). Lead, Principal,
   Staff, Manager and similar are dropped. LOG-07 (24 Nov): `ci cd`, `cicd`, `deployment
