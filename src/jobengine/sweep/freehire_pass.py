@@ -38,7 +38,8 @@ KEY = "freehire_pass"  # bot_state: {"asked": {"<page id>": "2026-12-24"}, "rule
 # FETCH-36 D (28 Dec, EDSN): raise this when the rules of copy_boards.freehire_fits or the
 # company names they compare change: every waiting job is then asked once more. The EDSN fix
 # was live, but its job had been asked an hour before and would have waited 2 days.
-RULES = 2
+# 3: FETCH-39, "... Warsaw" in Warszawa.
+RULES = 3
 DAYS = 14
 MAX_REQUESTS = 80
 MAX_SECONDS = 120.0

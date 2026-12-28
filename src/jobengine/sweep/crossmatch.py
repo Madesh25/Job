@@ -26,6 +26,7 @@ used for a "DevOps Engineer" alert.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from collections.abc import Callable
@@ -62,6 +63,31 @@ def plain_title(title: str | None) -> str:
 COUNTRY_CODES = {"netherlands": "nl", "poland": "pl", "ireland": "ie"}
 
 
+@functools.lru_cache(maxsize=512)
+def city_spellings(city: str | None) -> tuple[tuple[str, ...], ...]:
+    """Every spelling of a city as canonical words, the longest first: sweep.locations names
+    Warszawa also "warsaw", Den Haag also "the hague" and "s gravenhage". FETCH-39 (28 Dec):
+    "DevOps Engineer - Warsaw" in Warszawa was another title than itself, because only the
+    row's own spelling was left out of it."""
+    from jobengine.settings import get_settings
+    from jobengine.sweep.normalize import CITY_ALIASES
+
+    own = {canon(city), canon_city(city)} - {""}
+    if not own:
+        return ()
+    try:
+        locations = get_settings().sweep.get("locations") or {}
+    except Exception:  # no settings (a script): the short list of normalize only
+        locations = {}
+    names = own | {short for short, full in CITY_ALIASES.items() if full in own}
+    for spec in locations.values():
+        for shown, aliases in (spec.get("cities") or {}).items():
+            known = {canon(shown), *(canon(a) for a in aliases or [])}
+            if known & own:
+                names |= known
+    return tuple(sorted((tuple(n.split()) for n in names if n), key=len, reverse=True))
+
+
 def title_key(title: str | None, city: str | None = None, country: str | None = None) -> str:
     """The canonical title without work-mode words, the job's own city or country, and an
     "@ Company" ending."""
@@ -71,9 +97,14 @@ def title_key(title: str | None, city: str | None = None, country: str | None = 
     code = COUNTRY_CODES.get(canon(country))
     if code:
         place.add(code)
+    spellings = city_spellings(city)
     out: list[str] = []
     i = 0
     while i < len(words):
+        named = next((s for s in spellings if tuple(words[i:i + len(s)]) == s), None)
+        if named:  # the job's own city, however it is written
+            i += len(named)
+            continue
         if i + 1 < len(words) and (words[i], words[i + 1]) in NOISE_PAIRS:
             i += 2
             continue

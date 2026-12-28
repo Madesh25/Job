@@ -742,6 +742,13 @@ counts the saved days of the last week again and reads the jobs marked as descri
 - freehire.me is asked once more for every waiting job when the matching rules change
   (`RULES` in sweep/freehire_pass.py).
 
+## The city in a title (FETCH-39, 28 Dec)
+
+When titles are compared, the job's own city is left out of both in every spelling
+`sweep.locations` knows ("Warsaw" for Warszawa, "The Hague" for Den Haag). Before, "DevOps
+Engineer - Warsaw" in Warszawa did not even match itself. The waiting jobs are looked up and
+asked at freehire.me once more.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:
