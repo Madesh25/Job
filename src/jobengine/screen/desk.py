@@ -5383,8 +5383,12 @@ class Desk:
         from jobengine.sweep.fulltext import Config
 
         assert self.repo is not None
+        from jobengine.sweep import reopen
+
         known = waiting.described(self.state)
-        old = [r for r in old if r.page_id not in known]
+        listed = reopen.still_listed(self.state, self.today())  # FETCH-40 B: came back
+        old = [r for r in old if r.page_id not in known
+               and not reopen.is_listed(r.page_id, listed)]
         full_min = Config.from_settings(self.s).full_min
         found = []
         for row in old[:backlog.MAX_PER_RUN]:

@@ -1173,7 +1173,8 @@ when names are compared. Other text in brackets stays part of the name.
 - "No board found" without Workable's answer is checked again after a day, not after a week.
 - An Expired job that the company's own board lists under exactly the row's title comes back:
   Screened with a verdict, else New, with the board's link (sweep/reopen.py). Never one you
-  declined, applied to or marked "Skip as expired", nor one screened Skip.
+  declined, applied to or marked "Skip as expired", nor one screened Skip. The clean-up of old
+  jobs leaves it while the board still lists it (7 days after the last time).
 - A URL field holds one link. Of several in a saved row the first that opens stays, the others
   go on the job's page.
 

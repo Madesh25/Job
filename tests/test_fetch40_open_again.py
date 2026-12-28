@@ -57,9 +57,33 @@ def test_a_job_open_on_the_companys_board_comes_back():
     assert summary.reopened == [f"Dune Games, {ROLE} (Dublin)"] and summary.new == 0
     assert "Open again on the company's own board, back on your list: 1" in summary.short_text()
     assert ROLE in summary.friendly_text()
-    # it holds its text: the next /screen takes it, and the 7-day clean-up leaves it alone
-    assert "sony" in waiting.described(state)
-    assert [r.page_id for r in backlog.to_expire([job_row("sony", row)], TODAY)] == ["sony"]
+    assert "sony" in waiting.described(state)  # it holds its text: the next /screen takes it
+
+
+@pytest.mark.parametrize("text", [TEXT, "Short text only."])
+def test_the_clean_up_of_old_jobs_leaves_it_while_the_board_lists_it(text):
+    """Before, a job with a short text would expire and come back every day."""
+    from dataclasses import replace
+
+    from test_review_one_at_a_time import make_desk
+
+    listing = replace(posting(), description=text)
+    _s, row, state = sweep(saved(), listing)
+    d = make_desk()
+    d.state = state
+    d.repo.rows.clear()
+    d.repo.rows["sony"] = row
+    old = backlog.to_expire([job_row("sony", row)], TODAY)
+    assert [r.page_id for r in old] == ["sony"]  # by its age alone it would go
+    d.today = lambda: TODAY
+    d.jd_backlog_tick()
+    assert row["Status"] == "New"
+    # gone from the board for more than a week: the usual rule counts again
+    later = TODAY + timedelta(days=reopen.LISTED_DAYS + 1)
+    assert reopen.still_listed(state, TODAY) == {"sony"}
+    assert reopen.still_listed(state, later) == set()
+    reopen.note_listed(state, [], ["sony"], TODAY + timedelta(days=5))  # still on the board
+    assert reopen.still_listed(state, later) == {"sony"}
 
 
 @pytest.mark.parametrize("verdict", ["Apply high", "Needs review"])

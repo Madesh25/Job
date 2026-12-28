@@ -881,6 +881,7 @@ def run_sweep(
     touched: dict[str, tuple[str, str]] = {}  # dedupe key -> (label, ghost risk)
     with_body: set[str] = set()
     reopened: list[str] = []  # Expired rows that came back (FETCH-40 B)
+    on_board: set[str] = set()  # rows a company's own board listed in this /fetch
     with_full: set[str] = set()  # rows whose page has a full text, or was checked for one
     dry_ids = 0
     new_rows: dict[str, str] = {}  # FETCH-18 step 3: page id -> label of each new job
@@ -896,6 +897,8 @@ def run_sweep(
             # keeping the flags it has.
             plan_update.props["Visa flags"] = [*row.visa_flags, flag]
             plan_update.row.visa_flags = plan_update.props["Visa flags"]
+        if job.source == reopen.COMPANY_BOARD:
+            on_board.add(row.page_id)
         back = (reopen.props(row, job, by_you, today)
                 if repo and row.page_id not in reopened else {})
         if back:  # FETCH-40 B: Expired, and open on the company's own board
@@ -1041,6 +1044,8 @@ def run_sweep(
                     loss.add(outcome.source, NOT_WRITTEN, _label(outcome))
 
     # Pass 2: keep the best new jobs up to what is left of today's limit (free, no LLM).
+    if repo:
+        reopen.note_listed(state, reopened, on_board, today)
     if repo and reopened:
         _screen_again(repo, state, reopened, today, full_min)
     limit = max(0, int(s.sweep.get("daily_new_limit", DEFAULT_DAILY_NEW_LIMIT)))

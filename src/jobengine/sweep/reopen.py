@@ -34,6 +34,11 @@ log = logging.getLogger("jobengine.sweep")
 EXPIRED = "Expired"
 BY_YOU_KEY = "expired.by_you"  # bot_state: {"rows": {"<page id>": "2026-12-28"}}
 KEEP_DAYS = 365
+# bot_state: {"rows": {"<page id>": "<day the company's board last listed it>"}}: jobs that came
+# back. The clean-up of old jobs (screen/backlog.py) leaves them while the board lists them;
+# without this a job with a short text expired and came back every day.
+LISTED_KEY = "expired.reopened"
+LISTED_DAYS = 7
 MAX_LINK_ROWS = 25  # rows with several links repaired in one /fetch
 LINK = re.compile(r"https?://[^\s,;<>\"']+", re.I)
 
@@ -55,6 +60,30 @@ def note_expired_by_you(state: Any, page_id: str, today: date) -> None:
     rows = {p: d for p, d in ((state.get(BY_YOU_KEY) or {}).get("rows") or {}).items()
             if str(d) >= first}
     state.set(BY_YOU_KEY, {"rows": {**rows, _same(page_id): today.isoformat()}})
+
+
+def still_listed(state: Any, today: date) -> set[str]:
+    """Jobs that came back and that their company's board listed in the last LISTED_DAYS."""
+    saved = (state.get(LISTED_KEY) if state is not None else None) or {}
+    first = (today - timedelta(days=LISTED_DAYS)).isoformat()
+    return {p for p, day in (saved.get("rows") or {}).items() if str(day) >= first}
+
+
+def note_listed(state: Any, page_ids: Iterable[str], seen: Iterable[str], today: date) -> None:
+    """After a /fetch: `page_ids` came back now; an earlier one in `seen` (listed by a company
+    board in this /fetch) counts from today again."""
+    if state is None:
+        return
+    before = still_listed(state, today)
+    days = (state.get(LISTED_KEY) or {}).get("rows") or {}
+    now = {_same(p) for p in page_ids} | (before & {_same(p) for p in seen})
+    rows = {**{p: days[p] for p in before}, **dict.fromkeys(now, today.isoformat())}
+    if rows != days:
+        state.set(LISTED_KEY, {"rows": rows})
+
+
+def is_listed(page_id: str, listed: set[str]) -> bool:
+    return _same(page_id) in listed
 
 
 def props(row: IndexRow, job: Job, by_you: set[str], today: date) -> dict[str, Any]:
