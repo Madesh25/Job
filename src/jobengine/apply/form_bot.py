@@ -1208,7 +1208,7 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     if unnamed and not short:  # APPLY-20 B: what the page holds, for the next fix
         lines += ["", "🔎 Upload boxes named only by a button word (what is around each, for "
                   "the next fix):"]
-        lines += [f"- {_short(f.label) or '(no name)'}: {_short(f.context, 600)}"
+        lines += [f"- {_short(f.label) or '(no name)'}: {_short(f.context, 1500)}"
                   for f in unnamed]
     if result.blocked:
         lines += ["", f"🛡 Blocked {len(result.blocked)} request(s) the page tried to send "
@@ -1368,6 +1368,32 @@ READ_JS = r"""
     }
     return out.join(' < ');
   };
+  // APPLY-20 part B, second step (24 Dec): Egnyte's boxes hang on the page body in a closed
+  // menu with no words, so nothing around them names them. The report now also shows the
+  // box's own attributes and, in the order of the page, the visible buttons and headings
+  // that say Resume, CV, Cover or Attach, with what they point to (aria-controls, data-...),
+  // and where the upload boxes stand between them. Never a value typed or chosen.
+  const OWN = /^(id|name|accept|multiple|aria-[\w-]+|data-[\w-]+|ng-[\w-]+|onclick|for|href)$/;
+  const attrsOf = el => [...el.attributes].filter(a => OWN.test(a.name) &&
+      a.name !== 'data-je-field' && (a.name !== 'href' || a.value.startsWith('#'))).slice(0, 8)
+    .map(a => a.name + '="' + a.value.replace(/\s+/g, ' ').slice(0, 60) + '"').join(' ');
+  const outline = () => {
+    const out = [];
+    let box = 0;
+    for (const n of document.querySelectorAll('h1, h2, h3, h4, h5, h6, legend, label, button, ' +
+        'a, [role=button], input[type=file]')) {
+      if (n.type === 'file') {
+        box += 1;
+        out.push('[upload box ' + box + ']');
+        continue;
+      }
+      const words = seenText(n).slice(0, 40);
+      if (!/\b(resume|r\u00e9sum\u00e9|cv|curriculum|cover|attach)/i.test(words)) { continue; }
+      out.push(n.tagName.toLowerCase() + ' "' + words + '"' +
+        (attrsOf(n) ? ' {' + attrsOf(n) + '}' : ''));
+    }
+    return out.slice(0, 16).join(' > ');
+  };
   const labelOf = el => {
     const parts = [];
     if (el.labels) { for (const l of el.labels) { parts.push(text(l)); } }
@@ -1507,10 +1533,13 @@ READ_JS = r"""
         if (shownValue) { options = text(shownValue) ? [text(shownValue)] : []; break; }
       }
     }
-    const context = kind === 'file' && (!label || BUTTON_ONLY.test(label)) ? around(el) : '';
+    const context = kind === 'file' && (!label || BUTTON_ONLY.test(label)) ?
+        '{' + attrsOf(el) + '} in ' + around(el) : '';
     fields.push({ref: ref, kind: kind, label: label, options: options, required: required,
       hint: hint, context: context});
   }
+  const unnamed = fields.filter(f => f.context);
+  if (unnamed.length) { unnamed[0].context += ' | in the order of the page: ' + outline(); }
   return {fields: fields, blockers: blockers, title: document.title || '',
           applyLinks: applyLinks};
 }
