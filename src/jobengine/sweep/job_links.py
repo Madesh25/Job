@@ -83,10 +83,11 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 14  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 15  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
 # 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
-# 14: FETCH-22 C (names without branch words; a site found by name must name the company)
+# 14: FETCH-22 C (names without branch words; a site found by name must name the company);
+# 15: FETCH-23 A (Adzuna titles by their main words, with the city)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -393,6 +394,52 @@ def close_title(found: str | None, role: str | None, city: str | None = None,
             and 0 < len(extra) <= MAX_EXTRA_WORDS and not set(extra) & NEVER_EXTRA)
 
 
+# FETCH-23 A (24 Dec): Adzuna rewrites titles, mostly in the Netherlands: "Azure Cloud Platform
+# Engineer | Digital Transformation" is the ICC's "Cloud Platform Engineer (P-3)", "MAS DevOps
+# Engineer: Cloud Automation & Security" is LAMA's "DevOps Engineer". For an Adzuna row only,
+# the main words are compared (text after a dash, bar or colon and words in brackets left
+# out), always with a second proof (the row's city in the job's place) and only when exactly
+# one job fits. Level words must still be the same: never "Senior" for a plain title.
+_LOOSE = threading.local()  # .on: the row's title came from Adzuna
+_TITLE_TAIL = re.compile(r"\s+[-\u2013\u2014|]\s+|\s*:\s+|\s\|")
+_BRACKETS = re.compile(r"[(\[][^)\]]*[)\]]")
+
+
+def main_words(title: str | None, city: str | None = None,
+               country: str | None = None) -> set[str]:
+    """The words that say which job it is: no tail after " - ", " | " or ": ", no words in
+    brackets, no work mode or place words."""
+    from jobengine.sweep.crossmatch import plain_title
+
+    head = _TITLE_TAIL.split(plain_title(title or ""))[0]
+    return set(title_key(_BRACKETS.sub(" ", head), city, country).split())
+
+
+def loose_title(found: str | None, role: str | None, city: str | None = None,
+                country: str | None = None) -> bool:
+    """The same job by its main words: one title's words hold the other's, at most two more
+    (never a level word), at least two in common, and the same level words."""
+    want, got = main_words(role, city, country), main_words(found, city, country)
+    if len(want & got) < 2 or (want & NEVER_EXTRA) != (got & NEVER_EXTRA):
+        return False
+    small, big = (want, got) if len(want) <= len(got) else (got, want)
+    extra = big - small
+    return small <= big and len(extra) <= MAX_EXTRA_WORDS and not extra & NEVER_EXTRA
+
+
+def names_city(text: str | None, city: str | None) -> bool:
+    """The row's city is named in a place or a page text (the second proof)."""
+    if not city:
+        return False
+    words = {canon_city(w) for w in canon(text).split()}
+    home = canon_city(city)
+    return home in words or f" {canon(city)} " in f" {canon(text)} "
+
+
+def loose_on() -> bool:
+    return bool(getattr(_LOOSE, "on", False))
+
+
 # Words an alert adds to a title that a company's own list may leave out (5 Nov:
 # Xccelerated lists "Cloud Engineer" for the alert's "Cloud Engineer GCP", Reperio
 # "Platform Engineer" for "AWS Platform Engineer").
@@ -660,6 +707,21 @@ def _pick(deps: Deps, postings: list[Any], role: str, city: str | None,
         if len(text) >= full_min:
             log.info("close title for %s: %s", role, p.title)
             return Found(p.url, text, how)
+    if loose_on() and not close:  # FETCH-23 A: an Adzuna title, by its main words
+        loose = list({p.url: p for p in postings if p.url
+                      and loose_title(p.title, role, city, country)
+                      and names_city(p.location_text, city)}.values())
+        if len(loose) == 1:
+            p = loose[0]
+            text = (p.description or "").strip()
+            if p.description_is_snippet or len(text) < full_min:
+                text = _page_text(deps, p.url) or text
+            if len(text) >= full_min:
+                log.info("Adzuna title %s is %s (main words, same city)", role, p.title)
+                return Found(p.url, text, how)
+        elif len(loose) > 1:
+            log.info("Adzuna title %s: %d jobs fit by their main words, none taken", role,
+                     len(loose))
     return None
 
 
@@ -1009,8 +1071,10 @@ def search_url(base: str, html: str, role: str) -> str | None:
 
 
 def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
-              country: str | None, how: str, reads: list[int], site: str) -> Found | None:
-    """A job page counts when it is an employer page with the title and a description."""
+              country: str | None, how: str, reads: list[int], site: str,
+              loose: bool = False) -> Found | None:
+    """A job page counts when it is an employer page with the title and a description.
+    `loose` (FETCH-23 A, an Adzuna title): the main words, with the row's city on the page."""
     from jobengine import http
 
     if reads[0] <= 0 or not employer_page(url, company):
@@ -1024,7 +1088,10 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
         return None
     if not employer_page(final, company) or not names_company(final, html, company, site):
         return None
-    if not any(same_title(t, role, city, country) for t in page_titles(html)):
+    titles = page_titles(html)
+    if not any(same_title(t, role, city, country) for t in titles) and not (
+            loose and any(loose_title(t, role, city, country) for t in titles)
+            and names_city(BeautifulSoup(html, "html.parser").get_text(" "), city)):
         return None
     if other_country(final, html, country):
         log.info("job page %s is in another country than %s", final, country)
@@ -1113,11 +1180,33 @@ def _on_page(deps: Deps, final: str, html: str, company: str, role: str, city: s
         found = _pick(deps, data, role, city, country, f"{how} data")
         if found is not None:
             return found
-    for url in title_links(final, html, role, city, country)[:MAX_JOB_LINKS]:
+    links = title_links(final, html, role, city, country)
+    for url in links[:MAX_JOB_LINKS]:
         found = _job_page(deps, url, company, role, city, country, how, reads, site)
         if found is not None:
             return found
+    if loose_on() and not links:  # FETCH-23 A: one link with the Adzuna title's main words
+        loose = loose_links(final, html, role, city, country)
+        if len(loose) == 1:
+            return _job_page(deps, loose[0], company, role, city, country, how, reads, site,
+                             loose=True)
     return None
+
+
+def loose_links(base: str, html: str, role: str, city: str | None,
+                country: str | None) -> list[str]:
+    """Links on a page whose text has the row's main words (FETCH-23 A)."""
+    soup = BeautifulSoup(html, "html.parser")
+    out: list[str] = []
+    for a in soup.find_all("a", href=True):
+        heading = a.find(["h1", "h2", "h3", "h4", "h5"])
+        shown = heading.get_text(" ", strip=True) if heading is not None else a.get_text(
+            " ", strip=True)
+        if shown and loose_title(TITLE_SPLIT.split(shown)[0], role, city, country):
+            url = urljoin(base, str(a["href"]).strip()).split("#")[0]
+            if url.startswith("https://"):
+                out.append(url)
+    return list(dict.fromkeys(out))
 
 
 # FETCH-19 part C (23 Dec, Ubique Systems): its /careers shows 10 jobs as links, but all its
@@ -2142,6 +2231,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         city, country = values.get("City"), values.get("Country")
         careers = ""
         _JOB.searches = 0  # FETCH-22 B: one search for the job itself
+        _LOOSE.on = str(values.get("Board") or "") == "Adzuna"  # FETCH-23 A
         learned_board(company, role)
         found = from_board(deps, company, role, city, country, job_boards, no_board)
         if found is None:
