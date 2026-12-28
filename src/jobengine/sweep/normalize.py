@@ -565,7 +565,9 @@ class Rules:
 # reposted job: just delete it"). sweep.reposters in the config replaces this list.
 REPOSTERS = ("Jobgether", "JobLeads", "Lensa", "Talent.com", "Jobted", "Jobrapido",
              "Careerjet", "WhatJobs", "Jobsora", "Jooble", "Remote Rocketship", "Hirify",
-             "Jobs via Dice", "Jobright.ai", "Jobster", "Jobbird")
+             "Jobs via Dice", "Jobright.ai", "Jobster", "Jobbird",
+             # FETCH-33 D (28 Dec): its texts name other employers (Cyclad, Scalo, Andersen).
+             "Txo PL")
 REPOSTER = "reposting site, not the employer"
 
 
