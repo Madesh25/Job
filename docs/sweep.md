@@ -662,6 +662,14 @@ plain title). It needs a second proof, the row's city in the job's place (job bo
 job's page (careers page), and exactly one job may fit; two give nothing. Every other board
 keeps the exact title rule. LOOKUP_VERSION 15.
 
+FETCH-23 part B (24 Dec), board names guessed from the company (sweep/sources/ats.guess_slugs):
+the full name first ("Deloitte Netherlands" is deloittenetherlands), then the name with its
+noise words cut, then the cut name with the row's country ("Deloitte" in the Netherlands: also
+deloittenetherlands), at most 4 names. A slogan after a spaced dash ("MO4 - Setting New
+Offshore Standards") and the words Careers, Jobs, SE, AG and AB are no part of the name. A job
+system that answers HTTP 429, a server error or nothing makes the guess "not known": the
+company is not marked "no job board" for 14 days. LOOKUP_VERSION 16 (the old marks go).
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

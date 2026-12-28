@@ -1372,7 +1372,13 @@ def avature(company: TargetCompany, board: Board, page: PageGetter, keep: Prefil
 # Words dropped from a company name before it is tried as a board name.
 NAME_NOISE = {"sp", "z", "o", "oo", "s", "a", "sa", "bv", "b", "v", "nv", "n", "ltd", "limited",
               "inc", "gmbh", "plc", "llc", "group", "the", "ireland", "poland", "netherlands",
-              "polska", "nederland", "europe", "emea", "technology", "technologies"}
+              "polska", "nederland", "europe", "emea", "technology", "technologies",
+              # FETCH-23 B (24 Dec): "ProPursuit Careers"; "SE", "AG", "AB" are legal forms
+              "careers", "career", "jobs", "se", "ag", "ab"}
+# FETCH-23 B: a slogan after a spaced dash ("MO4 - Setting New Offshore Standards")
+_SLOGAN = re.compile(r"\s+[-\u2013\u2014|]\s+")
+COUNTRY_SLUG = {"Netherlands": "netherlands", "Poland": "poland", "Ireland": "ireland"}
+MAX_GUESS_SLUGS = 4
 
 
 def canon_name(name: str) -> str:
@@ -1391,12 +1397,31 @@ def name_slugs(name: str) -> list[str]:
     Recruitee host failed with "UnicodeError: label empty or too long")."""
     from jobengine.screen.add_link import short_company
 
-    base = re.sub(r"\(.*?\)", " ", short_company(name).lower())
+    base = re.sub(r"\(.*?\)", " ", short_company(_SLOGAN.split(name)[0]).lower())
     words = [w for w in re.split(r"[^a-z0-9]+", base) if w and w not in NAME_NOISE]
     if not words:
         return []
     return [slug for slug in dict.fromkeys(["".join(words), "-".join(words)])
             if len(slug) <= MAX_SLUG]
+
+
+def guess_slugs(name: str, country: str | None = None) -> list[str]:
+    """FETCH-23 B (24 Dec): the board names to try, best first. The full name before its
+    words are cut ("Deloitte Netherlands" is the SmartRecruiters board deloittenetherlands,
+    and the cut drops "Netherlands" and "Group"), then name_slugs, then the name with the
+    row's country added ("Deloitte" in the Netherlands: deloittenetherlands)."""
+    from jobengine.screen.add_link import short_company
+
+    head = _SLOGAN.split(name)[0]
+    base = re.sub(r"\(.*?\)", " ", short_company(head).lower())
+    full = [w for w in re.split(r"[^a-z0-9]+", base) if w]
+    cut = name_slugs(name)
+    out = ["".join(full)] if full else []
+    out += cut
+    land = COUNTRY_SLUG.get(str(country or ""))
+    if cut and land and land not in cut[0]:
+        out.append(cut[0].replace("-", "") + land)
+    return [s for s in dict.fromkeys(out) if s and len(s) <= MAX_SLUG][:MAX_GUESS_SLUGS]
 
 
 def _problem(exc: http.HttpError) -> str:
@@ -1512,9 +1537,10 @@ class Detector:
     def guess(self, company: TargetCompany) -> Board | None:
         """The company name as a Greenhouse, Lever, SmartRecruiters or Ashby board, when one
         exists and lists at least one job."""
+        self.unsure = False  # FETCH-23 B: a 429 or no answer is "not known", not "no board"
         if self.get is None:
             return None
-        for slug in name_slugs(company.name):
+        for slug in guess_slugs(company.name, company.region):
             probes = (
                 (Board("greenhouse", slug), f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs",
                  {}),
@@ -1531,7 +1557,11 @@ class Detector:
             for board, url, params in probes:
                 try:
                     data = self.get(url, params)
-                except (http.HttpError, UnicodeError):  # P27: a name no host can hold
+                except http.HttpError as exc:
+                    if exc.status == 429 or exc.status is None or exc.status >= 500:
+                        self.unsure = True
+                    continue
+                except UnicodeError:  # P27: a name no host can hold
                     continue
                 if _has_jobs(data):
                     log.info("board for %s found by name: %s %s", company.name, board.ats, slug)
