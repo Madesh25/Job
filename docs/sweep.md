@@ -1112,7 +1112,7 @@ many, for example `Kept the best 30 of 142 new jobs (daily limit 30, 0 already a
 ### Reposting sites (4 Nov, your decision)
 
 Sites that post other companies' jobs as their own (Jobgether, JobLeads, Lensa,
-Talent.com, Jooble, WhatJobs ...; `sweep.reposters` in the config replaces the list) are not
+Talent.com, Jooble, WhatJobs, Txo PL ...; `sweep.reposters` in the config replaces the list) are not
 the employer. A job from one is never saved ("reposting site, not the employer" in the
 skipped counts), and one already in Notion with Status New or Screened is deleted (Notion
 keeps it in its trash for 30 days). One you approved or built a resume for stays. The
