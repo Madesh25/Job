@@ -709,20 +709,15 @@ def run_sweep(
         title in another order or with other signs ("Platform & DevOps Engineer" and "DevOps
         / Platform Engineer"; Schubergphilis, PGGM, Limina), in the same place. Only when
         exactly one row fits. A title with other words ("- AWS", "- Azure") stays its own."""
-        from jobengine.sweep.crossmatch import title_key
-
-        def main_words(role: str | None, city: str | None, country: str | None) -> set[str]:
-            return set(title_key(role, city, country).split())
-
-        _firm_, _title, where = key_parts(job.dedupe_key)
-        want = main_words(job.role, job.city, job.country)
+        _firm_, title, where = key_parts(job.dedupe_key)
+        want = set(title.split())  # the Dedupe key's title words, as the other rules
         if len(want) < 2:
             return None
-        if not by_where:  # built once: each row's place and main words
+        if not by_where:  # built once: each row's place and title words
             for (firm, place_), rows in by_place.items():
-                for _t, row in rows:
+                for other, row in rows:
                     by_where.setdefault(place_, []).append(
-                        (row.company or firm, main_words(row.role, row.city, job.country), row))
+                        (row.company or firm, set(other.split()), row))
         hits = {id(row): row for name, words, row in by_where.get(where, [])
                 if words == want and near_company(name, job.company)}
         return next(iter(hits.values())) if len(hits) == 1 else None
