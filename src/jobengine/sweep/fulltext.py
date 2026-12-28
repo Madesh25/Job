@@ -104,7 +104,14 @@ def page_getter(s: Settings) -> PageGetter:
     """The page reader of /fetch: public pages, never a blocked site, and JSON only for the
     job systems' own calls (wants_json)."""
     return lambda url: http.get_page(url, s=s, blocked=blocked_hosts(s),
-                                     accept_json=wants_json(url))
+                                     accept_json=wants_json(url), accept_feed=wants_xml(url))
+
+
+def wants_xml(url: str) -> bool:
+    """A sitemap (FETCH-24, 24 Dec: werkenbijpggm.nl/nl/sitemap.xml lists every job), also
+    "/sitemap.xml/sitemap/.../1" (vantage.ie)."""
+    path = urlsplit(url).path.lower()
+    return path.endswith(".xml") or "/sitemap.xml/" in path
 
 
 # The answers of a site that refuses the bot (not a missing page: 404 is one job's problem).

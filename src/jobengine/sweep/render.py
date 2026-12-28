@@ -17,6 +17,7 @@ import logging
 import queue
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any
@@ -38,6 +39,15 @@ SETTLE_MS = 8_000  # time for the jobs list to appear after the page loaded
 # browsers go on. Closing waits CLOSE_SECONDS per browser at most.
 PAGE_SECONDS = 60.0
 CLOSE_SECONDS = 10.0
+# FETCH-24 (24 Dec): cyclad.eu/careers and careers.telekom.com show their job titles after
+# about 10 seconds, not 5: a page that settled earlier is given until TITLES_MS after it
+# loaded to show job titles (at least three links with a job word).
+TITLES_MS = 12_000
+_TITLE_WORDS = ("engineer|developer|devops|administrator|architect|specialist|analyst|"
+                "consultant|manager|inżynier|programista|specjalista|ontwikkelaar|beheerder|"
+                "medewerker")
+TITLES_JS = ("[...document.querySelectorAll('a')].filter(a => (a.innerText || '').length"
+             f" <= 160 && /{_TITLE_WORDS}/i.test(a.innerText || '')).length >= 3")
 
 
 # FETCH-18 step 1.4 (the user's yes, 23 Dec): a careers page whose job search is built with
@@ -223,10 +233,17 @@ class Renderer:
             answer = page.goto(url, wait_until="domcontentloaded", timeout=LOAD_MS)
             if answer is not None and answer.status >= 400:
                 raise http.HttpError(f"page not rendered: HTTP {answer.status}", answer.status)
+            loaded = time.monotonic()
             try:
                 page.wait_for_load_state("networkidle", timeout=SETTLE_MS)
             except Exception:  # a page that keeps loading: use what is there
                 log.info("page still loading after %d ms: %s", SETTLE_MS, http.safe_url(url))
+            if not role:  # FETCH-24: wait for the job titles, not for a fixed time
+                left = TITLES_MS - (time.monotonic() - loaded) * 1000
+                try:
+                    page.wait_for_function(TITLES_JS, timeout=max(left, 1))
+                except Exception:  # no job titles came: read what is there
+                    log.info("no job titles after %d ms: %s", TITLES_MS, http.safe_url(url))
             if role:  # FETCH-18 step 1.4: its own job search box, then its results
                 said = page.evaluate(SEARCH_JS, role)
                 if said != "typed":

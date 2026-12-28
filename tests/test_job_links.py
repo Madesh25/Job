@@ -302,7 +302,9 @@ def test_the_careers_page_search_box_is_used_like_by_hand():
     d = deps([row()], pages={CAREERS: careers_page(form=form), asked: found,
                              JOB: job_page("DevOps Engineer")}, careers={"dune data": CAREERS})
     assert job_links.run(d, BOARDS).labels == ["Dune Data, DevOps Engineer (careers page search)"]
-    assert d.page.opened[:2] == [CAREERS, asked]
+    # FETCH-24: the site's sitemap and the title as an address first (both cheap)
+    assert [u for u in d.page.opened if "sitemap" not in u and u != f"{CAREERS}/devops-engineer"
+            ][:2] == [CAREERS, asked]
 
 
 def test_forms_that_send_or_log_in_are_never_used():
@@ -380,7 +382,8 @@ def test_from_the_home_page_two_clicks_to_the_job():
              JOB: job_page("DevOps Engineer")}
     d = deps([row()], pages=pages, careers={"dune data": HOME})
     assert job_links.run(d, BOARDS).labels == ["Dune Data, DevOps Engineer (careers page)"]
-    assert d.page.opened == [HOME, careers, listing, JOB]
+    assert d.page.opened == [HOME, "https://www.dunedata.com/sitemap.xml",  # FETCH-24
+                             careers, listing, JOB]
 
 
 def test_links_to_other_sites_are_not_followed():
@@ -388,7 +391,8 @@ def test_links_to_other_sites_are_not_followed():
                              ("https://www.other.com/careers", "Careers at Other"))}
     d = deps([row()], pages=pages, careers={"dune data": HOME})
     job_links.run(d, BOARDS)
-    assert d.page.opened == [HOME]
+    # FETCH-24: the site's own sitemap is read too, never another site
+    assert d.page.opened == [HOME, "https://www.dunedata.com/sitemap.xml"]
 
 
 def test_a_javascript_careers_page_is_opened_in_the_browser():
@@ -1338,7 +1342,7 @@ def test_a_better_lookup_no_longer_looks_up_the_old_jobs_again():
     result = job_links.run(deps([row()], llm=search, state=state), BOARDS)
     assert result.tried == 1  # looked up again once
     saved = state.get(job_links.KEY)
-    assert saved["version"] == job_links.LOOKUP_VERSION == 16  # 16: FETCH-23 B
+    assert saved["version"] == job_links.LOOKUP_VERSION == 17  # 17: FETCH-24
     assert saved[job_links.MISSES] == {}  # the misses of the fixed bugs are dropped
     again = job_links.run(deps([row()], llm=Search(), state=state), BOARDS)
     assert again.tried == 0  # and never again: one look-up a job

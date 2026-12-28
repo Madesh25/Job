@@ -53,13 +53,15 @@ says "Full description for X of Y new jobs" and gives the reason for each job wi
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import html as html_lib
 import json
 import logging
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
@@ -83,12 +85,13 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 16  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 17  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
 # 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
 # 14: FETCH-22 C (names without branch words; a site found by name must name the company);
 # 15: FETCH-23 A (Adzuna titles by their main words, with the city);
-# 16: FETCH-23 B (board names: full name, with the country; a 429 is no "no board" mark)
+# 16: FETCH-23 B (board names: full name, with the country; a 429 is no "no board" mark);
+# 17: FETCH-24 (job sitemaps, the title as an address, the browser waits for job titles)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -1485,6 +1488,7 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
     # saved page was a Dutch list of technician jobs): a list of your kind found from it is
     # saved as the careers page instead.
     start_ours: list[bool | None] = [True if _homepage(careers) else None]
+    cheap = False  # FETCH-24: the sitemap and the title's address, tried once per job
     while queue and reads[0] > 0:
         url, how, depth = queue.pop(0)
         if render.page_key(url) in seen:
@@ -1495,7 +1499,9 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
             final, html = deps.page(url)
         except http.HttpError as exc:
             log.info("careers page not read %s: %s", urlsplit(url).hostname, exc)
+            _page_read(url, f"HTTP {exc.status}" if exc.status else "no answer")
             continue
+        _page_read(final, f"opened, {job_title_count(html)} job titles")
         site = eightfold_site(final, html, careers)  # FETCH-18 step 1.3
         if site is not None and site[0]:
             found = _from_eightfold(deps, site, company, role, city, country)
@@ -1523,6 +1529,17 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                          careers)
         if found is not None:
             return found
+        # FETCH-24 (24 Dec): the site's job sitemap and the title as an address, before more
+        # pages and before the browser. Only on a site that opened: one that refused the bot
+        # is asked nothing more.
+        host = urlsplit(final).hostname or ""
+        if not cheap and host not in getattr(_CHECK, "refused", set()):
+            cheap = True
+            found = from_sitemap(deps, final, company, role, city, country, boards)
+            if found is None and not _homepage(final):
+                found = from_title_address(deps, final, company, role, city, country)
+            if found is not None:
+                return found
         # 4 Nov: also a full-looking careers page that shows no job list (YachtCloud: big
         # menus and footer, the jobs come later by JavaScript); a long page that lists jobs
         # already is never opened again.
@@ -1549,7 +1566,10 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
                 # 5 Nov: Sii's job list needs the browser, which got HTTP 403; three of its
                 # jobs were skipped as ghosts. A list the browser could not open is no check.
                 _partial()
+                _page_read(f"{url} (browser)", f"HTTP {exc.status}" if exc.status
+                           else "did not open")
             else:
+                _page_read(f"{url} (browser)", f"opened, {job_title_count(html)} job titles")
                 if job_list_page(html) and our_list(html, rules):
                     _listed()
                 found = _on_page(deps, final, html, company, role, city, country, how, boards,
@@ -1579,6 +1599,147 @@ def from_site(deps: Deps, careers: str, company: str, role: str, city: str | Non
             if employer_page(link, company) and _ours(link, careers, company):
                 queue.append((link, "careers page", depth + 1))
     return None
+
+
+# ---------------------------------------------------------------- FETCH-24: sitemap, address
+
+SITEMAP_HINT = re.compile(r"job|vacan|vacat|career|karier|ofert|offer|praca|werk|position",
+                          re.I)
+SITEMAP_LOC = re.compile(r"<loc>\s*(?:<!\[CDATA\[)?\s*([^<\s\]]+)", re.I)
+MAX_CHILD_SITEMAPS = 3
+ADDRESS_LEAD = {"vacature", "vacancy", "job", "oferta", "praca"}  # "vacature-devops-engineer"
+MAX_SITEMAP_PAGES = 20_000
+
+
+@contextlib.contextmanager
+def _guessing() -> Iterator[None]:
+    """A read of an address the bot only guessed (a sitemap, careers.<name>.com, the title as
+    an address). When it fails, that says nothing about the company's job list: the job is not
+    marked "its job list did not answer the bot" for it (FETCH-24; since FETCH-22 B every
+    company without a careers.<name>.com got that mark, a wrong note and two more look-ups)."""
+    unread, why = getattr(_CHECK, "unread", ""), getattr(_CHECK, "page_why", "")
+    try:
+        yield
+    finally:
+        _CHECK.unread, _CHECK.page_why = unread, why
+
+
+def _sitemap_urls(deps: Deps, root: str, boards: dict[str, Any]) -> list[str]:
+    """Every page address in the site's sitemap.xml, and in at most MAX_CHILD_SITEMAPS child
+    sitemaps named for jobs (reperiohumancapital.com, itds.pl's job listings sitemap). Read
+    once per site in a /fetch (one company, many jobs)."""
+    from jobengine import http
+
+    key = f"sitemap:{root}"
+    if key in boards:
+        return list(boards[key])
+    out: list[str] = []
+    children: list[str] = []
+    with _guessing():
+        try:
+            locs = SITEMAP_LOC.findall(deps.page(f"{root}/sitemap.xml")[1])
+        except http.HttpError as exc:
+            log.info("sitemap of %s not read: %s", urlsplit(root).hostname, exc)
+            locs = []
+        for loc in (html_lib.unescape(u) for u in locs):
+            (children if fulltext.wants_xml(loc) else out).append(loc)
+        mine = [u for u in children if same_site(u, root)]
+        # The ones named for jobs; a site without one is read whole when it is small (atps.nl
+        # keeps its vacancies in article-sitemap.xml).
+        jobs = [u for u in mine if SITEMAP_HINT.search(urlsplit(u).path)]
+        mine = jobs or (mine if len(mine) <= MAX_CHILD_SITEMAPS else [])
+        for child in mine[:MAX_CHILD_SITEMAPS]:
+            if (urlsplit(child).hostname or "") in getattr(_CHECK, "refused", set()):
+                break  # a site that refused the bot is never asked again
+            try:
+                found = SITEMAP_LOC.findall(deps.page(child)[1])
+            except http.HttpError as exc:
+                log.info("job sitemap %s not read: %s", child, exc)
+                continue
+            out += [html_lib.unescape(u) for u in found]
+    boards[key] = out[:MAX_SITEMAP_PAGES]
+    if out:
+        log.info("sitemap of %s: %d pages", urlsplit(root).hostname, len(out))
+    return list(boards[key])
+
+
+def address_title(url: str) -> str:
+    """The job title in an address: ".../vacatures/platform-engineer-managed-services" and
+    ".../jobs/2026/8102-platform-engineer" (a part that is only a job number is passed over)."""
+    for part in reversed([p for p in urlsplit(url).path.split("/") if p]):
+        words = [w for w in re.split(r"[-_+.\s]+", unquote(part)) if w]
+        while words and (words[-1].isdigit() or words[-1].lower() in ("html", "htm", "php")):
+            words.pop()
+        while words and (words[0].isdigit() or words[0].lower() in ADDRESS_LEAD):
+            words.pop(0)
+        if words:
+            return " ".join(words)
+    return ""
+
+
+def from_sitemap(deps: Deps, careers: str, company: str, role: str, city: str | None,
+                 country: str | None, boards: dict[str, Any]) -> Found | None:
+    """FETCH-24: the job pages of the site's sitemap whose address holds the row's title. Each
+    is read and checked like any job page (its title, its company, its country)."""
+    parts = urlsplit(careers)
+    words = title_key(card_title(role), city, country).split()
+    if parts.scheme != "https" or not parts.netloc or len(words) < 2:
+        return None
+    longest = max(words, key=len)  # a quick look first: a sitemap may list thousands of pages
+    hits = [u for u in _sitemap_urls(deps, f"https://{parts.netloc}", boards)
+            if longest in u.lower() and u.startswith("https://") and same_site(u, careers)
+            and same_title(address_title(u), role, city, country)]
+    reads = [MAX_JOB_LINKS]
+    for url in list(dict.fromkeys(hits))[:MAX_JOB_LINKS]:
+        _CHECK.page_why = ""
+        found = _job_page(deps, url, company, role, city, country, "sitemap", reads, careers)
+        if found is not None:
+            return found
+        why = getattr(_CHECK, "page_why", "")
+        if why and why not in ("HTTP 404", "HTTP 410"):  # it is there, only not readable
+            _seen()
+    return None
+
+
+def from_title_address(deps: Deps, careers: str, company: str, role: str, city: str | None,
+                       country: str | None) -> Found | None:
+    """FETCH-24: the careers address with the title as its end (carriere.infosupport.com/
+    vacatures/platform-engineer-managed-services): one page read, checked like any job page."""
+    words = re.findall(r"[a-z0-9]+", canon(card_title(plain_title(role))))
+    if len(words) < 2 or not careers.startswith("https://"):
+        return None
+    base = careers.split("?")[0].split("#")[0].rstrip("/")
+    if re.search(r"\.\w{2,5}$", urlsplit(base).path):  # a page (index.html), not a folder
+        return None
+    with _guessing():
+        return _job_page(deps, f"{base}/{'-'.join(words)}", company, role, city, country,
+                         "careers page address", [1], careers)
+
+
+def job_title_count(html: str) -> int:
+    """How many links on a page are job titles (for the note: FETCH-24 step 6)."""
+    soup = BeautifulSoup(html, "html.parser")
+    return sum(1 for a in soup.find_all("a", href=True)
+               if (t := a.get_text(" ", strip=True)) and len(t) <= MAX_LINE
+               and JOB_WORDS.search(t))
+
+
+MAX_PAGES_NOTED = 4
+
+
+def _page_read(url: str, answer: str) -> None:
+    """FETCH-24 step 6: a careers page read for this job and what it showed."""
+    pages = getattr(_CHECK, "pages", None)
+    if pages is None:
+        pages = _CHECK.pages = []
+    if len(pages) < MAX_PAGES_NOTED and not any(p.startswith(url + ":") for p in pages):
+        pages.append(f"{url}: {answer}")
+
+
+def pages_read() -> str:
+    """" Pages read: <address>: HTTP 403; <address>: opened, 0 job titles." or ""."""
+    pages = getattr(_CHECK, "pages", None) or []
+    return f" Pages read: {'; '.join(pages)}." if pages else ""
 
 
 def _may_search(deps: Deps, searched: list[bool], renders: list[int], depth: int,
@@ -1694,7 +1855,8 @@ def guess_site(deps: Deps, company: str, country: str | None) -> str:
 
     for url in guessed_sites(company, country):
         try:
-            _final, html = deps.page(url)
+            with _guessing():  # no such address says nothing about the company's job list
+                _final, html = deps.page(url)
         except http.HttpError:
             continue
         if not text_names(html, company):
@@ -2370,7 +2532,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                         f"{NOTE} ({today}): {company}'s own site could not be checked (its "
                         f"job list did not answer the bot: {unread}). "
                         + ("It is looked up again at the next /fetch." if again else
-                           "The job waits for /jd.")])
+                           "The job waits for /jd.") + pages_read()])
             return
         elif not getattr(_CHECK, "read", False):
             # P5 / F25-12 (4 Dec, Lufthansa Systems from Adzuna): the note did not say which
@@ -2393,7 +2555,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 noted[page_id] = today
                 deps.repo.append_body(page_id, [
                     f"{NOTE} ({today}): {company}'s own site could not be checked ({why}). "
-                    "The job waits for /jd."])
+                    "The job waits for /jd." + pages_read()])
             return
         with lock:
             days = misses.setdefault(page_id, [])
@@ -2405,7 +2567,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 deps.repo.append_body(page_id, [
                     f"{NOTE} ({today}): not on {company}'s own job list (likely a ghost job, "
                     "or not there yet). It is not looked up again: it waits for /jd (paste "
-                    "it or send its saved page), or skip it."])
+                    "it or send its saved page), or skip it." + pages_read()])
                 return
             text = (f"{NOTE} ({today}): not on {company}'s own job list (checked "
                     f"{', '.join(days)}). It is only on {board}: likely a ghost job or one the "
@@ -2415,6 +2577,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 text += ", so it is skipped (Screen verdict Skip)."
             else:
                 text += "."
+            text += pages_read()
             deps.repo.append_body(page_id, [text])
             result.ghosts.append(f"{company}, {role}")
 
@@ -2434,6 +2597,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
             _CHECK.partial = False
             _CHECK.unread = ""
             _CHECK.page_why = ""
+            _CHECK.pages = []
             _CHECK.refused = set()
             _SEEN.titles = {}
             try:

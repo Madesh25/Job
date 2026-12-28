@@ -677,6 +677,31 @@ and with other signs ("Platform & DevOps Engineer" and "DevOps / Platform Engine
 exactly one row fits. A title with other words ("Cloud Engineer - AWS" and "- Azure") stays its
 own row (sweep/runner.py, normalize.near_company).
 
+## Following a job list further (FETCH-24, 24 Dec)
+
+When the careers page opened but does not link the job, two cheap ways come before more pages
+and before the browser, once per job:
+
+1. The site's `sitemap.xml` (read once per site in a /fetch) and at most 3 child sitemaps named
+   for jobs; a small site without one (at most 3 children, atps.nl) is read whole. A page whose
+   address holds the row's title ("/jobs/2026/8102-platform-engineer") is opened and checked
+   like any job page: title, company, country, full text.
+2. The careers address with the title as its end ("/vacatures/platform-engineer-managed-
+   services"), checked the same way. Not from a homepage.
+
+A site that refused the bot (401, 403, 429) is asked nothing more. The browser no longer reads
+a list as soon as the page is quiet: it waits until at least three job titles are shown, at
+most 12 seconds after the page loaded (cyclad.eu, careers.telekom.com).
+
+The "Company site check" note now ends with what was read: "Pages read: <address>: HTTP 403;
+<address>: opened, 0 job titles; <address> (browser): opened, 12 job titles." So a wrong list
+can be told from a missing job.
+
+An address the bot only guessed (a sitemap, careers.<name>.com, the title as an address) that
+does not answer says nothing about the company's job list. From FETCH-22 B until this fix,
+a company without a careers.<name>.com was noted as "its job list did not answer the bot" and
+its jobs were looked up up to two more times. LOOKUP_VERSION 17.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

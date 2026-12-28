@@ -45,7 +45,7 @@ def test_a_refused_job_list_is_not_a_ghost_job_and_is_tried_again():
     assert "likely a ghost job" not in page["body"][-1]
     assert "could not be checked (its job list did not answer the bot: Dune Data's job " \
            "board: HTTP 429)" in page["body"][-1]
-    assert page["body"][-1].endswith("It is looked up again at the next /fetch.")
+    assert "It is looked up again at the next /fetch." in page["body"][-1]
     assert "p0" not in state.get(job_links.KEY)["tried"]  # tried again next /fetch
     later = deps([row()], get=refusing_board(), state=state, pages={CAREERS: LIST},
                  careers={job_links.company_key("Dune Data"): CAREERS})
