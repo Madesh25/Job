@@ -44,6 +44,7 @@ from jobengine.screen import (
     batch,
     jd_capture,
     jd_link,
+    job_system,
     keywords_report,
     learning,
     saved_page,
@@ -735,6 +736,12 @@ class Desk:
         # A job board's public API (a Greenhouse job, 10 Nov): JSON instead of a page.
         self.get_json_page: Callable[[str], tuple[str, str]] = \
             lambda url: http.get_page(url, s=self.s, accept_json=True, timeout=ADD_TIMEOUT)
+        # FETCH-38: a job system's public list and its feed, as /fetch reads them.
+        self.get_api: Callable[[str, Any], Any] = \
+            lambda url, params: http.get_json(url, params=params or None, s=self.s)
+        self.get_feed: Callable[[str], tuple[str, str]] = \
+            lambda url: http.get_page(url, s=self.s, blocked=blocked_hosts(self.s),
+                                      accept_feed=True, timeout=ADD_TIMEOUT)
 
     @property
     def repo(self) -> JobsRepo | None:
@@ -3246,7 +3253,7 @@ class Desk:
                                        f"{role} ({country}) from your message.")]
             return None, [Reply(f"Could not open the job page ({exc}). Send /contacts {url} "
                                 "<company>, <country> to find contacts without it.")]
-        job = gh or self._page_job(final, page)
+        job = gh or self._page_job(url, final, page)
         if gh is None and "/embed/" in final:
             final = url  # 6-01: a script page sent the bot to the board, keep the job link
         rules = Rules.from_config(self.s.sweep)
@@ -5134,6 +5141,10 @@ class Desk:
             clear = found.clear(country, city)
         if clear is not None:
             return self._fill_from_link(clear, final, job, country, city)
+        twins = [] if found.any() else jd_link.same_job_elsewhere(
+            job, city, waiting_for_jd(self.repo, self.state))
+        if twins:  # FETCH-38 B: another company name, so only offered, never filled
+            return self._offer_twins(url, job, country, city, twins)
         # Unsure, or no waiting job fits: you choose. A page that is not the job (a careers
         # list a closed job leads to) never becomes a new row by itself.
         choices = found.choices()
@@ -5149,6 +5160,18 @@ class Desk:
                       else "")
             text = jd_link.NO_FIT.format(company=job.company, title=job.title, where=where,
                                          others=others)
+        return [Reply(text, [*buttons, ("New job", f"jl:{jd_link.NEW_JOB}")])]
+
+    def _offer_twins(self, url: str, job: add_link.PageJob, country: str | None,
+                     city: str | None, rows: list[JobRow]) -> list[Reply]:
+        """The waiting jobs with exactly the page's title and city as buttons (Sogeti's page is
+        on careers.capgemini.com). You decide: the company is not proven."""
+        self.state.set(jd_link.PICK_KEY, {"url": url, "at": self.now().isoformat(),
+                                          "rows": [short_id(r.page_id) for r in rows]})
+        where = ", ".join(p for p in (city, country) if p)
+        text = jd_link.TWINS.format(company=job.company, title=job.title, where=where)
+        buttons = [(jd_link.button_label(r, company=True), f"jl:{short_id(r.page_id)}")
+                   for r in rows]
         return [Reply(text, [*buttons, ("New job", f"jl:{jd_link.NEW_JOB}")])]
 
     def _waiting_match(self, job: add_link.PageJob) -> jd_link.Match:
@@ -5169,7 +5192,7 @@ class Desk:
             return [Reply(JOB_CLOSED.format(url=url))]
         except http.HttpError as exc:
             return self._link_not_opened(url, row, jd_link.NOT_OPENED.format(error=exc))
-        job = gh or self._page_job(final, page)
+        job = gh or self._page_job(url, final, page)
         rules = Rules.from_config(self.s.sweep)
         country, city = place(job.location, rules)
         full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
@@ -5724,11 +5747,11 @@ class Desk:
             log.info("/add: %s timed out, trying once more", http.safe_url(url))
             return self.get_slow_page(url)
 
-    def _page_job(self, final: str, page: str) -> add_link.PageJob:
-        """The job on a page, with the title and city of the company's own job list when the
-        page is on one (FETCH-35 B)."""
-        return add_link.on_own_board(final, page, self.get_json_page,
-                                     add_link.read_page(final, page))
+    def _page_job(self, url: str, final: str, page: str) -> add_link.PageJob:
+        """The job on a page; when its link or page belongs to a job system the bot has a
+        reader for, with that system's title, place, text and company (FETCH-38)."""
+        readers = job_system.Readers(self.get_api, self.get_json_page, self.get_feed)
+        return job_system.read(url, final, page, add_link.read_page(final, page), readers)
 
     def add_command(self, args: str) -> list[Reply]:
         """/add <job link>: the company's own job page (LinkedIn and other apps usually send
@@ -5752,7 +5775,7 @@ class Desk:
             return [Reply(JOB_CLOSED.format(url=url))]
         except http.HttpError as exc:
             return [Reply(f"Could not open the job page ({exc}).\n{ADD_PASTE.format(url=url)}")]
-        job = gh or self._page_job(final, page)
+        job = gh or self._page_job(url, final, page)
         if not job.description or not job.title or not job.company:
             missing = "description" if not job.description else "company or role"
             return [Reply(f"The page does not show the job's {missing} in a way the bot can "
@@ -6144,6 +6167,8 @@ def fake_desk(s: Settings, today: date, now: Callable[[], datetime] | None = Non
     desk.get_page = no_network
     desk.get_slow_page = no_network  # FETCH-21: /jd <company link> reads it (not in --fake)
     desk.get_json_page = no_network
+    desk.get_feed = no_network
+    desk.get_api = lambda url, params: no_network(url)
 
     def no_file(url: str) -> tuple[str, str, bytes]:
         raise http.HttpError(f"GET {url} failed: no network in --fake")

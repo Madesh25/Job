@@ -63,8 +63,10 @@ def test_a_recruiters_page_does_not_fit_by_its_address():
     """The page states another employer: the address alone is no proof."""
     page = acuity_page(employer="Northwind Cloud Ltd")
     d = desk({ACUITY: page})
-    [reply] = d.jd(ACUITY)
-    assert reply.buttons == [("New job", "jl:new")]
+    [reply] = d.jd(ACUITY)  # FETCH-38 B: only offered, for its same title and city
+    assert reply.buttons == [("Acuity: Dev Ops Engineer (Cork, Ireland)", "jl:li-no-jd"),
+                             ("New job", "jl:new")]
+    assert "another company name" in reply.text and "body" not in waiting_row(d)
     job = add_link.PageJob(ACUITY, "Dev Ops Engineer", "Acuity Brands")
     row = JobRow("p", "Acuity", "Dev Ops Engineer", "Ireland", "Cork")
     assert jd_link.match_site(ACUITY, job, [row]).exact == [row]

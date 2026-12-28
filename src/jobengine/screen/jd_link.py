@@ -53,6 +53,9 @@ PICK = ("{company}, {title} ({where}): which waiting job is it? Tap it, or New j
         "it as a new one.")
 NO_FIT = ("{company}, {title} ({where}): no job that waits for its description has this "
           "company and title. Tap New job to save it as a new one{others}.")
+TWINS = ("{company}, {title} ({where}): no job of this company waits for its description. A job "
+         "with the same title and city waits under another company name. Is it the same job? "
+         "Tap it only when it is, or New job.")
 PICK_PASTE = ("{note}\nThe address looks like {company}, which has jobs that wait for their "
               "description. Tap the job, then paste its text. Or tap New job.")
 PICK_GONE = "That choice is older than {minutes} minutes. Send /jd <company link> again."
@@ -193,8 +196,21 @@ def _together(company: str | None) -> str:
     return "".join(dedupe_company(company).split())
 
 
-def button_label(row: JobRow) -> str:
-    """A waiting job on a button: its title and place, short enough for Telegram."""
+def same_job_elsewhere(job: PageJob, city: str | None, rows: Iterable[JobRow]) -> list[JobRow]:
+    """FETCH-38 part B (28 Dec: "The White Team" and TheWhiteam, Capgemini and Sogeti): the
+    waiting jobs with exactly the page's title in exactly its city, whatever their company.
+    Only for buttons: nothing here proves the company."""
+    if not city or not job.title:
+        return []
+    return [row for row in rows if row.city and canon_city(row.city) == canon_city(city)
+            and same_title(job.title, row.role, row.city, row.country)][:MAX_PICKS]
+
+
+def button_label(row: JobRow, company: bool = False) -> str:
+    """A waiting job on a button: its title and place, short enough for Telegram; with its
+    `company` first when the buttons are of several."""
     where = ", ".join(str(p) for p in (row.city, row.country) if p)
     label = f"{row.role or 'Untitled'}{f' ({where})' if where else ''}"
+    if company:
+        label = f"{row.company}: {label}"
     return label if len(label) <= 60 else label[:59] + "..."
