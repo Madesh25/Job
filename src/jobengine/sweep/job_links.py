@@ -420,10 +420,30 @@ def main_words(title: str | None, city: str | None = None,
     return set(title_key(_BRACKETS.sub(" ", head), city, country).split())
 
 
+# FETCH-36 A (28 Dec): "DevOps Engineer (Azure)" and "DevOps Engineer (AWS)" were the same job
+# by their main words; Reperio has both. One name for each platform.
+_PLATFORM_NAMES = {"amazon": "aws", "microsoft": "azure", "google": "gcp", "k8s": "kubernetes"}
+
+
+def platforms(title: str | None) -> set[str]:
+    """The platforms (TECH_WORDS) a whole title names, also in brackets and after a dash."""
+    return {_PLATFORM_NAMES.get(w, w) for w in canon(title).split() if w in TECH_WORDS}
+
+
+def other_platform(a: str | None, b: str | None) -> bool:
+    """Both titles name platforms and they do not agree. "Azure/AWS" agrees with "Azure"; a
+    title without one agrees with every title."""
+    left, right = platforms(a), platforms(b)
+    return bool(left and right) and not (left <= right or right <= left)
+
+
 def loose_title(found: str | None, role: str | None, city: str | None = None,
                 country: str | None = None) -> bool:
     """The same job by its main words: one title's words hold the other's, at most two more
-    (never a level word), at least two in common, and the same level words."""
+    (never a level word), at least two in common, the same level words, and no other platform
+    anywhere in the title."""
+    if other_platform(found, role):
+        return False
     want, got = main_words(role, city, country), main_words(found, city, country)
     if len(want & got) < 2 or (want & NEVER_EXTRA) != (got & NEVER_EXTRA):
         return False
@@ -461,6 +481,14 @@ def shorter_title(found: str | None, role: str | None, city: str | None = None,
     missing = [w for w in want if w not in got]
     return (len(got) >= 2 and all(w in want for w in got) and bool(missing)
             and all(w in TECH_WORDS for w in missing))
+
+
+def _whole_titles(html: str) -> list[str]:
+    """The page's job titles (page_titles), and its browser and share titles uncut."""
+    soup = BeautifulSoup(html, "html.parser")
+    share = soup.find("meta", property="og:title")
+    return [*page_titles(html), soup.title.get_text(" ", strip=True) if soup.title else "",
+            str(share.get("content") or "") if share is not None else ""]
 
 
 def page_titles(html: str) -> list[str]:
@@ -1098,6 +1126,8 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
     titles = page_titles(html)
     if not any(same_title(t, role, city, country) for t in titles) and not (
             loose and any(loose_title(t, role, city, country) for t in titles)
+            # "DevOps Engineer | AWS": a cut title says less than the whole one
+            and not any(other_platform(t, role) for t in _whole_titles(html))
             and names_city(BeautifulSoup(html, "html.parser").get_text(" "), city)):
         return None
     if other_country(final, html, country):
@@ -1209,7 +1239,8 @@ def loose_links(base: str, html: str, role: str, city: str | None,
         heading = a.find(["h1", "h2", "h3", "h4", "h5"])
         shown = heading.get_text(" ", strip=True) if heading is not None else a.get_text(
             " ", strip=True)
-        if shown and loose_title(TITLE_SPLIT.split(shown)[0], role, city, country):
+        if shown and not other_platform(shown, role) and loose_title(
+                TITLE_SPLIT.split(shown)[0], role, city, country):
             url = urljoin(base, str(a["href"]).strip()).split("#")[0]
             if url.startswith("https://"):
                 out.append(url)
