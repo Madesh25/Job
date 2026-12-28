@@ -718,8 +718,9 @@ def test_a_job_link_with_http_is_opened_with_https():
 
 
 def test_prod_has_the_job_link_limits_of_dev():
-    """28 Dec, before go-live (your request): prod has the limits DEV was tested with. 17 Nov, FEAT-01: 3 browsers at the same time (2 GB on Cloud Run: about 880 MB with
-    3 browsers on real job pages). Only prod keeps 3 companies at a time."""
+    """28 Dec, before go-live (your request): prod has the limits DEV was tested with.
+    17 Nov, FEAT-01: 3 browsers at the same time (2 GB on Cloud Run: about 880 MB with 3
+    browsers on real job pages). Only prod keeps 3 companies at a time."""
     for env, workers in (("local", 5), ("dev", 5), ("prod", 3)):
         cfg = load_settings(env, {}).sweep["job_links"]
         assert (cfg["max_rows"], cfg["max_searches"], cfg["max_rendered"]) == (80, 60, 150), env
