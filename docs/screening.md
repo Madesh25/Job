@@ -388,6 +388,15 @@ sets `Status` to `Screened` only if it is `New` or `Screened`, so a row never mo
   otherwise the jobs are buttons before New job. A page title "Company - Title" gives the title,
   and a page of the company's own Recruitee list gives title and city from that list. Jobs whose
   only link is freehire.me's page come last in `/jd`: "only a short teaser is known".
+- FETCH-38 (28 Dec, screen/job_system.py): a link of Workable, Recruitee, Teamtailor, Lever,
+  Ashby, Personio, Traffit, SmartRecruiters or Oracle gives title, place, text and company of
+  that one job through the system's public list or job call, as `/fetch` reads it (Workable's
+  page has no text without a browser). The job is found by its id in the link, never by its
+  title. The page is opened first: when it refuses the bot, the list is not asked. One more
+  try after no answer, none after a refusal. `/add` and `/contacts` read links the same way.
+- When no waiting job has the page's company, the waiting jobs with exactly the same title and
+  city are offered as buttons with their company ("Sogeti: DevOps Engineer ..." for a page of
+  careers.capgemini.com), never filled without your tap.
 - `/jd` alone (10 Nov, your requests: one flow for every board; only recent jobs) shows a
   button per board (LinkedIn first, then by count) with its jobs posted in the last 3 days
   (`JD_DAYS`; the Swept date when there is no Posted date), and All. Older ones are not

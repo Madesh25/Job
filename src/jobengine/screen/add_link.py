@@ -11,15 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from jobengine import http
 from jobengine.sweep import fulltext
 from jobengine.sweep.normalize import without_region
 from jobengine.sweep.sources.ats import Board, board_from_url, canon_name
@@ -192,35 +191,6 @@ def title_without_company(title: str, company: str) -> str:
         text = text[cut.end():]
     text = text.split("|")[0].split(" - ")[0].strip()
     return "" if is_company(text) else text
-
-
-def on_own_board(final: str, page: str, read: Callable[[str], tuple[str, str]],
-                 job: PageJob) -> PageJob:
-    """The job as the company's own Recruitee list gives it, when the page is one on the
-    company's domain (FETCH-35 B): its title and city are fields there, not guesses. The
-    page's values stay when the list does not answer or does not hold the job."""
-    from jobengine.sweep.models import TargetCompany
-    from jobengine.sweep.sources import ats
-
-    board = ats.board_in_page(final, page) if page else None
-    if board is None or board.ats != "recruitee" or not board.host:
-        return job
-    company = TargetCompany(job.company, final, "Unknown", True, None)
-    try:
-        postings, _, _ = ats.recruitee(company, board, None, lambda t, p: True, read)
-    except http.HttpError as exc:
-        log.info("job list of %s not read: %s", board.host, exc)
-        return job
-    path = urlsplit(final).path.rstrip("/")
-    found = [p for p in postings if urlsplit(p.url).path.rstrip("/") == path]
-    if len(found) != 1:
-        return job
-    posting = found[0]
-    text = posting.description or ""
-    return replace(job, title=posting.title or job.title,
-                   location=posting.location_text or job.location,
-                   description=text if len(text) > len(job.description or "") else
-                   job.description)
 
 
 def read_page(url: str, page: str) -> PageJob:

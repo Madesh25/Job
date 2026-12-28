@@ -388,7 +388,12 @@ def from_api(job: Job, get_page: PageGetter) -> str | None:
         log.info("Oracle job details not read for %s: %s", job.company, exc)
         return None
     items = data.get("items") if isinstance(data, dict) else None
-    item = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+    return oracle_text(items[0] if isinstance(items, list) and items
+                       and isinstance(items[0], dict) else {})
+
+
+def oracle_text(item: dict[str, Any]) -> str | None:
+    """The job's text in one item of Oracle's detail call."""
     parts = []
     for key, heading in ORACLE_PARTS:
         text = _html_text(str(item.get(key) or ""))

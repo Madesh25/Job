@@ -150,9 +150,10 @@ def test_no_fitting_job_saves_nothing_before_you_tap():
     assert len(d.repo.rows) == rows and "body" not in waiting_row(d)
     unknown = WORKABLE_PAGE.replace("Northwind Cloud Ltd", "Elsewhere Labs")
     d = desk_with({WORKABLE: unknown})
-    [reply] = d.jd(WORKABLE)
-    assert reply.buttons == [("New job", "jl:new")]
-    assert len(d.repo.rows) == rows
+    [reply] = d.jd(WORKABLE)  # FETCH-38 B: the same title and city is offered, never filled
+    assert reply.buttons == [("Northwind Cloud: Platform Engineer (Cork, Ireland)",
+                              "jl:li-no-jd"), ("New job", "jl:new")]
+    assert len(d.repo.rows) == rows and "body" not in waiting_row(d)
 
 
 def test_an_old_choice_is_refused():
