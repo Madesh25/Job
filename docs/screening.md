@@ -400,6 +400,10 @@ sets `Status` to `Screened` only if it is `New` or `Screened`, so a row never mo
 - FETCH-39 (28 Dec): these are also offered, first, when the page's company has other waiting
   jobs. The city is read from the page's own fields too (itemprop addressLocality or
   streetAddress, SuccessFactors' jobGeoLocation).
+- FETCH-41 C (28 Dec, sweep/page_data.py): when the page's only heading is a job title and its
+  JobPosting data names another job (JustRelate: heading "DevOps Engineer", data "Senior Account
+  Manager" in Paris), that data is left out: title, place and text come from the page itself.
+  `/fetch` reads such a page the same way.
 - `/jd` alone (10 Nov, your requests: one flow for every board; only recent jobs) shows a
   button per board (LinkedIn first, then by count) with its jobs posted in the last 3 days
   (`JD_DAYS`; the Swept date when there is no Posted date), and All. Older ones are not

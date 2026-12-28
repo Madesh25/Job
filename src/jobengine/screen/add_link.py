@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from jobengine.sweep import fulltext
+from jobengine.sweep import fulltext, page_data
 from jobengine.sweep.normalize import without_region
 from jobengine.sweep.sources.ats import Board, board_from_url, canon_name
 
@@ -215,6 +215,9 @@ def read_page(url: str, page: str) -> PageJob:
     """Title, company, place and description of a job page; empty fields when unknown."""
     soup = BeautifulSoup(page, "html.parser")
     job = PageJob(url=url, description=fulltext.extract(page))
+    title = page_data.drop_other_job(soup)  # FETCH-41 C: the data is about another job
+    if title:
+        job.title = title
     posting = _posting(soup)
     if posting:
         job.title = _text(posting.get("title"))
