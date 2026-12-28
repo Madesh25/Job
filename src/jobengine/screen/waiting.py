@@ -4,9 +4,9 @@ LinkedIn is never read, so its Unscreened rows always wait for /jd. Other sites 
 bot too: Pracuj.pl, IrishJobs and Jobs.ie answer HTTP 403, so their alert jobs are saved
 without a description. Your decision (8 Oct): they wait for /jd like LinkedIn jobs.
 
-This bot_state entry remembers those rows ({page id: a day}), written by the sweep's backfill
-(a page that gave nothing: the day it was tried) and by /screen (a row with no description:
-the day first seen).
+This bot_state entry remembers those rows ("rows": {page id: a day}), written by the sweep's
+backfill (a page that gave nothing: the day it was tried) and by /screen (a row with no
+description: the day first seen).
 /jd lists LinkedIn rows plus the noted rows that are still Unscreened, and the backfill does
 not read a noted row again for RETRY_DAYS, so the same blocked pages are not opened on every
 /fetch.
@@ -16,7 +16,7 @@ days are forgotten once, so every waiting row is read again at the next /fetch.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import date, timedelta
 from typing import Any
 
@@ -26,11 +26,20 @@ KEEP_DAYS = 45
 MAX_ROWS = 500
 
 
+def _days(value: Any, part: str) -> dict[str, str]:
+    rows = value.get(part) if isinstance(value, dict) else None
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
 def noted(state: Any) -> dict[str, str]:
     """Page id -> ISO day noted. {} without a state."""
-    value = state.get(KEY) if state is not None else None
-    rows = (value or {}).get("rows")
-    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+    return _days(_saved(state), "rows")
+
+
+def noted_and_described(state: Any) -> tuple[set[str], set[str]]:
+    """The noted rows and the ones with a full description (FETCH-28), with one state read."""
+    saved = _saved(state)
+    return set(_days(saved, "rows")), set(_days(saved, FULL))
 
 
 def _saved(state: Any) -> dict[str, Any]:
@@ -97,3 +106,72 @@ def due_after_new_lookup(state: Any, today: date, version: int) -> int:
     due = {k: min(v, back) for k, v in rows.items()}
     state.set(KEY, {**saved, "rows": due, "version": version})
     return sum(1 for k in rows if rows[k] > back)
+
+
+# ---------------------------------------------------------------- jobs that have their text
+#
+# FETCH-28 (24 Dec, 9 November jobs) and FETCH-32 part B (Thales): a job with a LinkedIn or an
+# Adzuna link counted as waiting for /jd whatever its page held, and /screen takes the jobs
+# found today only. So a job that got its full text a few days later was in the /jd list, was
+# never offered to /screen, and was set Expired after 7 days. The jobs whose page holds a full
+# description are remembered here: they do not wait for /jd, every /screen takes them whatever
+# the day they were found, and they never expire unscreened.
+
+FULL, LOOKED = "full", "looked"  # parts of the KEY entry: {page id: day}
+LOOK_AGAIN_DAYS = 7
+MAX_LOOKS = 60  # page reads per /fetch; the pages written in this /fetch come first
+
+
+def described(state: Any) -> set[str]:
+    """Page ids of the unscreened jobs whose page holds a full description."""
+    return noted_and_described(state)[1]
+
+
+def _keep(state: Any, saved: dict[str, Any], full: dict[str, str],
+          looked: dict[str, str]) -> None:
+    """Save the two lists; a described job is no longer noted as waiting."""
+    rows = {k: v for k, v in _days(saved, "rows").items() if k not in full}
+    new = {**saved, "rows": rows, FULL: full, LOOKED: looked}
+    if new != saved:
+        state.set(KEY, new)
+
+
+def mark_described(state: Any, page_ids: Iterable[str], today: date) -> None:
+    ids = list(page_ids)
+    if state is None or not ids:
+        return
+    saved = _saved(state)
+    full = {**_days(saved, FULL), **{p: today.isoformat() for p in ids}}
+    looked = {k: v for k, v in _days(saved, LOOKED).items() if k not in full}
+    _keep(state, saved, full, looked)
+
+
+def find_described(state: Any, waiting_ids: list[str], unscreened: set[str],
+                   written: set[str], today: date, has_full: Callable[[str], bool]) -> int:
+    """At the end of a /fetch: read the pages of the jobs that seem to wait (`waiting_ids`)
+    and remember those with a full description. The pages `written` in this /fetch first, then
+    the ones never looked at or not for LOOK_AGAIN_DAYS days, at most MAX_LOOKS. Jobs no longer
+    `unscreened` are dropped. The number found."""
+    if state is None:
+        return 0
+    saved = _saved(state)
+    full = {k: v for k, v in _days(saved, FULL).items() if k in unscreened}
+    looked = {k: v for k, v in _days(saved, LOOKED).items() if k in unscreened}
+    since = (today - timedelta(days=LOOK_AGAIN_DAYS)).isoformat()
+    todo = [p for p in waiting_ids if p not in full]
+    todo = ([p for p in todo if p in written]
+            + [p for p in todo if p not in written and looked.get(p, "") <= since])
+    found = 0
+    for page_id in todo[:MAX_LOOKS]:
+        try:
+            has = has_full(page_id)
+        except Exception:  # Notion did not answer: looked at again next time
+            continue
+        if has:
+            full[page_id] = today.isoformat()
+            looked.pop(page_id, None)
+            found += 1
+        else:
+            looked[page_id] = today.isoformat()
+    _keep(state, saved, full, looked)
+    return found

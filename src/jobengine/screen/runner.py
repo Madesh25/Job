@@ -602,7 +602,10 @@ def unscreened_rows(deps: ScreenDeps, today: date | None = None,
     rows = [job_row(pid, v) for pid, v in
             deps.repo.query_rows(select_filter("Screen verdict", "Unscreened"))
             if pid not in waiting and v.get("Status") != "Expired"]  # S5: too old
-    rows = [r for r in rows if in_scope(r, scope, today)]
+    # FETCH-28: a job that got its full text later than the day it was found is taken by every
+    # /screen, whatever its scope.
+    full = described(deps.state)
+    rows = [r for r in rows if r.page_id in full or in_scope(r, scope, today)]
     ranked = best.scores(deps.state, today) if today else {}
     rows.sort(key=lambda r: r.posted_date or date.min, reverse=True)
     rows.sort(key=lambda r: ranked.get(r.page_id.replace("-", ""), float("-inf")),
@@ -683,7 +686,9 @@ def screen_pending(
     clean_skip_reasons(deps)
     every = unscreened_rows(deps, today)
     first = {r.page_id for r in again}
-    rows = again + [r for r in every if in_scope(r, scope, today) and r.page_id not in first]
+    full = described(deps.state)
+    rows = again + [r for r in every if r.page_id not in first
+                    and (r.page_id in full or in_scope(r, scope, today))]
     # FETCH-01 (9 Dec): "24 older jobs: /screen week", then /screen week and /screen all
     # screened 0: the older rows were waiting for a description. Only rows a run can screen
     # are offered.
@@ -934,7 +939,7 @@ def work_counts(repo: JobsRepo, state: Any = None) -> WorkCounts:
     waiting = {r.page_id for r in waiting_for_jd(repo, state)}
     # FETCH-01 (9 Dec): /status said "4 to screen" and /screen all screened 0: rows a
     # screening run found without a description (noted, any Status) are not "to screen".
-    skip = waiting | set(waiting_noted(state))
+    skip = (waiting | set(waiting_noted(state))) - described(state)
     to_screen = sum(1 for pid, v in repo.query_rows(select_filter("Screen verdict", "Unscreened"))
                     if v.get("Status") != "Expired" and pid not in skip)
     return WorkCounts(to_screen, len(waiting), len(pending_rows(repo)))
@@ -952,10 +957,16 @@ def waiting_noted(state: Any) -> dict[str, str]:
     return waiting.noted(state) if state is not None else {}
 
 
-def waits_for_jd(row: JobRow, noted: set[str] | dict[str, str]) -> bool:
-    """The row waits for /jd (see waiting_for_jd): one rule for /status and /screen."""
+def described(state: Any) -> set[str]:
+    return waiting.described(state) if state is not None else set()
+
+
+def waits_for_jd(row: JobRow, noted: set[str] | dict[str, str],
+                 full: set[str] | frozenset[str] = frozenset()) -> bool:
+    """The row waits for /jd (see waiting_for_jd): one rule for /status and /screen. Never a
+    row whose page holds a full description (`full`, FETCH-28)."""
     url = str(row.url or "")
-    return row.status in WAITING_STATUSES and (
+    return row.status in WAITING_STATUSES and row.page_id not in full and (
         (row.board == "LinkedIn" and "linkedin." in url) or row.page_id in noted
         or snippet_only_url(row.url))
 
@@ -968,11 +979,11 @@ def waiting_for_jd(repo: JobsRepo, state: Any = None) -> list[JobRow]:
         rows = repo.query_rows({"and": [select_filter("Screen verdict", "Unscreened"),
                                         select_filter("Board", "LinkedIn")]})
         return [job_row(pid, v) for pid, v in rows]
-    known = set(waiting.noted(state))
+    known, full = waiting.noted_and_described(state)
     # 5 Nov: a LinkedIn row whose own link on the company's site was found (sweep/job_links)
     # has its description: it no longer waits for /jd. LOG-03 (24 Nov): only a New row waits;
     # the 202 jobs set Expired that morning (S5) were still counted (266 against /jd's 50).
     rows = [row for row in (job_row(pid, v) for pid, v in
                             repo.query_rows(select_filter("Screen verdict", "Unscreened")))
-            if waits_for_jd(row, known)]  # P6: Adzuna snippets too
+            if waits_for_jd(row, known, full)]  # P6: Adzuna snippets too
     return sorted(rows, key=lambda r: (r.board != "LinkedIn", r.board or ""))

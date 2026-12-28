@@ -5318,12 +5318,32 @@ class Desk:
         today = self.today()
         rows = [job_row(pid, values) for pid, values in self.repo.query_rows(
             select_filter("Screen verdict", "Unscreened"))]
-        old = backlog.to_expire(rows, today)
+        old = self._without_full_text(backlog.to_expire(rows, today))
         done, left = backlog.expire(old, self.repo.update, today, self.state)
         total = backlog.day_total(self.state, today)
         if left or not total:
             return []  # the rest go in the next runs today; the message comes then
         return [Reply(backlog.text(total, 0, len(self.jd_rows())))]
+
+    def _without_full_text(self, old: list[JobRow]) -> list[JobRow]:
+        """FETCH-28: a never screened job whose page holds its full description is not set
+        Expired: it is remembered, and the next /screen takes it. The page is read for the
+        jobs this run would expire."""
+        from jobengine.sweep.fulltext import Config
+
+        assert self.repo is not None
+        known = waiting.described(self.state)
+        old = [r for r in old if r.page_id not in known]
+        full_min = Config.from_settings(self.s).full_min
+        found = []
+        for row in old[:backlog.MAX_PER_RUN]:
+            try:
+                if description(self.repo.read_body(row.page_id), full_min)[1] == "full":
+                    found.append(row.page_id)
+            except Exception as exc:  # its page did not answer: it expires as before
+                log.info("page of %s not read before it expires: %s", row.page_id, exc)
+        waiting.mark_described(self.state, found, self.today())
+        return [r for r in old if r.page_id not in found]
 
     def jd_board(self) -> str | None:
         return (self.state.get(JD_BOARD_KEY) or {}).get("board")
@@ -5548,6 +5568,7 @@ class Desk:
         from jobengine.sweep import jd_rate
 
         jd_rate.mark_full(self.state, page_id)  # FETCH-26: counts at once in the 7-day rate
+        waiting.mark_described(self.state, [page_id], self.today())  # FETCH-28
         replies = [Reply(f"Saved the description ({len(text)} characters). Screening it now...")]
         replies.append(Reply(self.screen(page_id)))
         replies.extend(self._card_for(page_id))

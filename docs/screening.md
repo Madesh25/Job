@@ -494,3 +494,9 @@ jobs were lost in the pile (`src/jobengine/screen/backlog.py`):
   cleared today: 202 ..."; LOG-11, 24 Nov: it came after each run, 100 and then 2 before
   `/screen` and `/fetchreport`). On the PC it runs in the scheduled loop, on Cloud Run with
   the daily task.
+- FETCH-28 (24 Dec): a job whose page holds a full description does not wait for `/jd`, whatever
+  its link (LinkedIn, Adzuna) or site note. `/fetch` looks for them at its end (the pages it
+  wrote first, at most 60 page reads, a page not again for 7 days) and remembers them in Bot
+  State key `jd_waiting`. `/jd`, `/status` and the counts leave them out, every `/screen` takes
+  them whatever the day they were found, and the 7-day clean-up reads a page before it expires
+  the job: one with its full text is kept for `/screen`.
