@@ -11,7 +11,8 @@ new jobs are saved and before the look-up:
   for which no browser page was left);
 - one request each, at most MAX_REQUESTS a /fetch and MAX_SECONDS, with freehire.me's limits
   (below 50 a minute, stop on 429; sweep/freehire.py);
-- a job asked without a result is not asked again for ASK_AGAIN_DAYS days;
+- a job asked without a result is not asked again for ASK_AGAIN_DAYS days, but once more
+  when the matching rules changed (RULES);
 - a row that holds the company's own job number ("ats:" in Posting IDs) is never filled from
   a copy (copy_boards.own_job_number): its job system is read by the look-up.
 
@@ -33,7 +34,11 @@ from jobengine.notion_repo import select_filter
 
 log = logging.getLogger("jobengine.sweep")
 
-KEY = "freehire_pass"  # bot_state: {"asked": {"<page id>": "2026-12-24"}}
+KEY = "freehire_pass"  # bot_state: {"asked": {"<page id>": "2026-12-24"}, "rules": 2}
+# FETCH-36 D (28 Dec, EDSN): raise this when the rules of copy_boards.freehire_fits or the
+# company names they compare change: every waiting job is then asked once more. The EDSN fix
+# was live, but its job had been asked an hour before and would have waited 2 days.
+RULES = 2
 DAYS = 14
 MAX_REQUESTS = 80
 MAX_SECONDS = 120.0
@@ -100,6 +105,9 @@ def run(s: Any, repo: Any, state: Any, today: date, full_min: int,
     saved = (state.get(KEY) if state is not None else None) or {}
     keep = (today - timedelta(days=DAYS)).isoformat()
     asked = {k: v for k, v in (saved.get("asked") or {}).items() if str(v) > keep}
+    if asked and saved.get("rules") != RULES:
+        log.info("freehire pass: new rules, %d jobs are asked once more", len(asked))
+        asked = {}
     rows = repo.query_rows(select_filter("Screen verdict", "Unscreened"))
     todo = candidates(rows, today, asked)
     deadline = clock() + MAX_SECONDS
@@ -138,5 +146,5 @@ def run(s: Any, repo: Any, state: Any, today: date, full_min: int,
         log.info("%s, %s: description from freehire.me before the look-up: %s", company, role,
                  found.url)
     if state is not None:
-        state.set(KEY, {"asked": asked})
+        state.set(KEY, {"asked": asked, "rules": RULES})
     return result

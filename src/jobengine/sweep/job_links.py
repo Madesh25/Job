@@ -85,14 +85,15 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 18  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 19  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
 # 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
 # 14: FETCH-22 C (names without branch words; a site found by name must name the company);
 # 15: FETCH-23 A (Adzuna titles by their main words, with the city);
 # 16: FETCH-23 B (board names: full name, with the country; a 429 is no "no board" mark);
 # 17: FETCH-24 (job sitemaps, the title as an address, the browser waits for job titles);
-# 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain, Traffit)
+# 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain, Traffit);
+# 19: FETCH-36 (another address of the company, its short name, job cards)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -747,7 +748,7 @@ def from_board(deps: Deps, company: str, role: str, city: str | None, country: s
     if key not in boards:
         target = TargetCompany(name, "", "Unknown", True, country)
         detector = ats.Detector(deps.s, None, deps.get, None, deps.today)
-        board = detector.guess(target)
+        board = detector.guess(target) or _short_name_board(deps, company)
         # FETCH-23 B: a 429, a time-out or a server error is "not known": no 14-day mark
         if board is None and no_board is not None and not getattr(detector, "unsure", False):
             no_board[key] = deps.today.isoformat()
@@ -758,6 +759,28 @@ def from_board(deps: Deps, company: str, role: str, city: str | None, country: s
     if _in_country(boards[key], city, country):
         _listed()
     return _pick(deps, boards[key], role, city, country, "company job board")
+
+
+def _short_name_board(deps: Deps, company: str) -> Any:
+    """FETCH-36 B: the Recruitee list under the company's short name in brackets
+    (edsn.recruitee.com), only when its jobs state the same company: four letters can be
+    another firm."""
+    from jobengine import http
+    from jobengine.sweep.sources import ats
+
+    short = normalize.bracket_short_name(company).lower()
+    if not short or deps.get is None:
+        return None
+    try:
+        data = deps.get(ats.RECRUITEE_API.format(token=short), {})
+    except http.HttpError:
+        return None
+    offers = data.get("offers") if isinstance(data, dict) else None
+    names = {normalize.dedupe_company(str(o.get("company_name") or "")) for o in offers or []
+             if isinstance(o, dict)}
+    if names != {normalize.dedupe_company(company)}:
+        return None
+    return ats.Board("recruitee", short)
 
 
 def _full_min(deps: Deps) -> int:
@@ -900,12 +923,24 @@ JOB_WORDS = re.compile(
 MIN_JOB_LINKS = 3
 
 
+def link_title(a: Any) -> str:
+    """The job title a link shows: its own text, or for a whole job card (title, place, level
+    and text in one link, longer than MAX_LINE) its heading, else its first line. FETCH-36 C
+    (28 Dec, brunel.net): 16 such cards were counted as 0 job titles."""
+    text = a.get_text(" ", strip=True)
+    if len(text) <= MAX_LINE:
+        return text
+    heading = a.find(["h1", "h2", "h3", "h4", "h5", "h6"])
+    shown = heading.get_text(" ", strip=True) if heading is not None else ""
+    return shown or next(iter(a.stripped_strings), "")
+
+
 def job_list_page(html: str) -> bool:
     """The page lists jobs: at least MIN_JOB_LINKS links whose text is a job title."""
     soup = BeautifulSoup(html, "html.parser")
     count = 0
     for a in soup.find_all("a", href=True):
-        text = a.get_text(" ", strip=True)
+        text = link_title(a)
         if text and len(text) <= MAX_LINE and JOB_WORDS.search(text):
             count += 1
             if count >= MIN_JOB_LINKS:
@@ -920,7 +955,7 @@ def our_list(html: str, rules: normalize.Rules) -> bool:
     is never on them, so a miss there is no sign of a ghost job."""
     soup = BeautifulSoup(html, "html.parser")
     for a in soup.find_all("a", href=True):
-        texts = [a.get_text(" ", strip=True)]
+        texts = [link_title(a)]
         texts += [h.get_text(" ", strip=True) for h in a.find_all(["h2", "h3", "h4", "h5"])]
         for text in texts:
             title = TITLE_SPLIT.split(text)[0] if text else ""
@@ -1029,8 +1064,7 @@ def title_links(base: str, html: str, role: str, city: str | None,
     soup = BeautifulSoup(html, "html.parser")
     out: list[str] = []
     for a in soup.find_all("a", href=True):
-        texts = [a.get_text(" ", strip=True), str(a.get("title") or ""),
-                 str(a.get("aria-label") or "")]
+        texts = [link_title(a), str(a.get("title") or ""), str(a.get("aria-label") or "")]
         texts += [h.get_text(" ", strip=True)
                   for h in a.find_all(["h1", "h2", "h3", "h4", "h5", "strong", "span"])]
         heading = a.find(["h1", "h2", "h3", "h4", "h5"])
@@ -1721,7 +1755,7 @@ def job_title_count(html: str) -> int:
     """How many links on a page are job titles (for the note: FETCH-24 step 6)."""
     soup = BeautifulSoup(html, "html.parser")
     return sum(1 for a in soup.find_all("a", href=True)
-               if (t := a.get_text(" ", strip=True)) and len(t) <= MAX_LINE
+               if (t := link_title(a)) and len(t) <= MAX_LINE
                and JOB_WORDS.search(t))
 
 
@@ -1838,36 +1872,66 @@ def guessed_sites(company: str, country: str | None) -> list[str]:
     from jobengine.sweep.sources.ats import name_slugs
 
     slugs = name_slugs(search_name(company))
-    if not slugs:
-        return []
-    slug = slugs[0]
-    out = [f"https://careers.{slug}.com/", f"https://jobs.{slug}.com/"]
     code = GUESS_COUNTRY.get(str(country or ""))
-    if code:
-        out.append(f"https://www.{slug}.{code}/careers")
-    return out
+    out: list[str] = []
+    short = normalize.bracket_short_name(company).lower()
+    if short:  # FETCH-36 B (28 Dec): EDSN's jobs are on vacatures.edsn.nl
+        if code == "nl":
+            out += [f"https://vacatures.{short}.nl/", f"https://werkenbij.{short}.nl/"]
+        slugs = [short, *slugs]
+    for slug in slugs[:2 if short else 1]:
+        out += [f"https://careers.{slug}.com/", f"https://jobs.{slug}.com/"]
+        if code:
+            out.append(f"https://www.{slug}.{code}/careers")
+    return list(dict.fromkeys(out))
+
+
+def other_addresses(careers: str, refused: bool = False) -> list[str]:
+    """FETCH-36 B (28 Dec, Acuity): www.acuityinc.ie refused the bot, and the job list is on
+    careers.acuityinc.com. The two careers addresses with the same name and .com, never for a
+    job system's address, each asked once. A site that `refused` the bot is left alone as a
+    whole: only an address on another domain is tried (acuityinc.ie refused, acuityinc.com is
+    another site), never careers.acme.com after www.acme.com said no."""
+    from jobengine.screen.add_link import company_from_host
+
+    host = (urlsplit(careers).hostname or "").lower()
+    name = company_from_host(careers).lower()
+    if not name or any(a in host for a in ATS_HOSTS):
+        return []
+    if refused and f".{host}".endswith(f".{name}.com"):
+        return []
+    return [url for url in (f"https://careers.{name}.com/", f"https://jobs.{name}.com/")
+            if urlsplit(url).hostname != host]
+
+
+REFUSALS = ("HTTP 401", "HTTP 403", "HTTP 429")
+
+
+def _not_opened(careers: str) -> str:
+    """What the careers page answered when it did not open in this look-up (its note in
+    pages_read: "HTTP 403", "no answer"), else ""."""
+    for page in getattr(_CHECK, "pages", None) or []:
+        if page.startswith(f"{careers}: ") and "opened" not in page:
+            return page[len(careers) + 2:]
+    return ""
 
 
 def guess_site(deps: Deps, company: str, country: str | None) -> str:
     """The first guessed address that really is this company's careers page, else "". A
     guessed domain may belong to another firm with the same short name ('Link Group', 'TGS'),
     so the page must also name the company in its text."""
-    from jobengine import http
-
     for url in guessed_sites(company, country):
-        try:
-            with _guessing():  # no such address says nothing about the company's job list
-                _final, html = deps.page(url)
-        except http.HttpError:
-            continue
-        if not text_names(html, company):
-            log.info("guessed careers page %s does not name %s", url, company)
-            continue
-        found = _checked(deps, url, company)
+        found = _guessed_ok(deps, url, company)
         if found:
             log.info("careers page for %s guessed: %s", company, found)
             return found
     return ""
+
+
+def _guessed_ok(deps: Deps, url: str, company: str) -> str:
+    """A guessed address when it opens and names the company (_site_ok), else ""."""
+    with _guessing():  # no such address says nothing about the company's job list
+        return _checked(deps, url, company)
 
 
 def find_site(deps: Deps, company: str, country: str | None, key: str,
@@ -2388,6 +2452,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 return
             result.boards_learned.extend(learned)
 
+    elsewhere: set[str] = set()  # companies whose other addresses were tried (FETCH-36 B)
     careers_seen: dict[str, str] = {}  # page id -> the careers page this lookup used (P5)
 
     def lookup(page_id: str, values: dict[str, Any]) -> str | None:
@@ -2413,6 +2478,19 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                         sites[key] = {"url": better[0], "date": deps.today.isoformat()}
                     log.info("careers page of %s is now %s (its homepage led there)",
                              company, better[0])
+                answer = _not_opened(careers) if found is None else ""
+                if answer and key not in elsewhere:
+                    elsewhere.add(key)  # FETCH-36 B: once for a company
+                    url = next((u for u in other_addresses(careers, answer in REFUSALS)
+                                if _guessed_ok(deps, u, company)), "")
+                    if url:
+                        log.info("careers page of %s: %s did not open, %s did", company,
+                                 careers, url)
+                        careers_seen[page_id] = careers = url
+                        if key not in deps.careers:
+                            with lock:
+                                sites[key] = {"url": url, "date": deps.today.isoformat()}
+                        found = from_site(deps, url, company, role, city, country, job_boards)
         # 30 Oct: with a careers page read, a search for the exact job found no more (0 of
         # 20). FETCH-22 B (24 Dec, Nordea, Wageningen University, EPAM): a careers page that
         # lists no jobs or not this one is no proof, so the job is searched for too, as long
