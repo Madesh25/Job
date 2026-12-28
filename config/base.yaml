@@ -929,7 +929,7 @@ sweep:
     own_site_companies: [Google, Meta, Apple, IBM, Microsoft, Infosys, TCS,
                          Tata Consultancy Services (TCS), Tech Mahindra, LTIMindtree,
                          Cognizant, Ericsson, Booking.com, ASML, EPAM Systems, Comarch,
-                         Asseco Poland, Samsung R&D, bunq, Uber, Version 1, Brainly, KPMG,
+                         Asseco Poland, Samsung R&D, bunq, Version 1, Brainly, KPMG,
                          UBS, Revolut, Rabobank, Goldman Sachs, ABN AMRO, SAP, HSBC,
                          Deloitte, HubSpot]
     # C4 (26 Oct): Microsoft and Ericsson use Eightfold career sites (ats_boards below).
@@ -938,8 +938,13 @@ sweep:
     eightfold_in_fetch: false
   # Company name -> {ats, token} for companies whose careers URL is their own domain and whose
   # board is not found automatically. Workday also needs host and site; Eightfold needs host
-  # (the career site) and token (the company's domain in its links).
+  # (the career site) and token (the company's domain in its links); Oracle needs host and
+  # token (the site name in its links). A name without a country tag counts for its "(NL)" and
+  # "(IE)" rows too.
   ats_boards:
+    # FETCH-37 C (28 Dec): jobs.uber.com shows the jobs of this Oracle site. Before, Uber was
+    # in own_site_companies and never read.
+    Uber: {ats: oracle, token: UberCareers, host: iaziqy.fa.ocs.oraclecloud.com}
     Microsoft: {ats: eightfold, token: microsoft.com, host: apply.careers.microsoft.com}
     Microsoft (IE): {ats: eightfold, token: microsoft.com, host: apply.careers.microsoft.com}
     Microsoft (NL): {ats: eightfold, token: microsoft.com, host: apply.careers.microsoft.com}
