@@ -466,7 +466,10 @@ sweep:
     max_per_run: 5
   job_links:
     enabled: true
-    max_rows: 40
+    # 28 Dec, before go-live (your request): max_rows, max_searches and max_rendered are the
+    # values DEV was tested with (40, 40 and 120 before). max_seconds still ends a look-up
+    # first, and with 3 workers prod starts fewer jobs in that time than DEV with 5.
+    max_rows: 80
     # Seconds the lookup may start new jobs in one /fetch (FETCH-06, 14 Dec: over 4 of 11
     # minutes); jobs not looked up then are tried at the next /fetch.
     max_seconds: 150
@@ -474,7 +477,7 @@ sweep:
     # check (also /runnow check) may go on with the jobs still waiting this many seconds.
     backlog_seconds: 450
     # AI web searches per sweep: a company's careers page (remembered 60 days) or one job.
-    max_searches: 40
+    max_searches: 60
     # Google's copy of a job whose site could not be checked (4 Nov). Off since 20 Nov (AI
     # cost): Gemini gives "0 result links" for these searches, so 0 of 26 were found on 19
     # and 20 Nov while they were about half of each /fetch's Google searches (5,000 free a
@@ -501,7 +504,7 @@ sweep:
     # 17 Nov (FEAT-01, measured): 3 browsers read 26 job pages in 15 s instead of 46 s, at
     # about 880 MB with the app (each browser about 170 MB more). 4 would leave too little of
     # Cloud Run's 2 GB for heavy pages.
-    max_rendered: 120
+    max_rendered: 150
     browsers: 3
     # Companies looked up at the same time (your idea of 30 Oct): searches and page reads
     # are mostly waiting. All jobs of one company stay on one worker.
