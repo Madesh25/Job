@@ -122,6 +122,22 @@ def test_a_long_wait_is_respected(monkeypatch, retry_after, requests):
     assert all(s <= http.MAX_RETRY_AFTER for s in web.slept)
 
 
+def test_a_board_found_before_is_not_forgotten_on_a_refusal(monkeypatch):
+    """The weekly check of a found board met a refusal: the board stays known."""
+    moro = company("Morotech", "https://moro.example/careers")
+    web = Web(monkeypatch)
+    state = FakeBotState()
+    assert fetch([moro], state).read == ["Morotech"]  # found by its name
+    web.refuse = lambda n, url: True
+    web.now += 1000
+    week = TODAY + timedelta(days=8)
+    result = fetch([*UNKNOWN, moro], state, week)
+    assert result.busy == ["Morotech"] and "Morotech" not in result.not_supported
+    web.refuse = lambda n, url: False
+    web.now += 1000
+    assert fetch([moro], state, week + timedelta(days=1)).read == ["Morotech"]
+
+
 def test_other_hosts_and_the_next_fetch(monkeypatch):
     web = Web(monkeypatch, refuse=lambda n, url: n == 1, retry_after="3600")
     fetch([KNOWN[0]])

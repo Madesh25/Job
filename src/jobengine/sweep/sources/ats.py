@@ -1594,10 +1594,16 @@ class Detector:
 
     def _record(self, company: TargetCompany, board: Board | None,
                 problem: str | None, unsure: bool = False) -> Board | None:
+        old = self.cache.get(company.name) or {}
+        if board is None and unsure and old.get("ats") and old.get("url") == (
+                company.careers_url or ""):
+            board = Board.from_dict(old)  # found before; a refusal now does not undo that
+        else:
+            unsure = unsure and board is None
         entry = {**(board.as_dict() if board else {"ats": None}),
                  "checked": self.today.isoformat(), "url": company.careers_url or ""}
-        if board is None and unsure:
-            entry["unsure"] = True
+        if unsure:
+            entry["unsure"] = True  # checked again tomorrow (_due)
         if board is None and problem:
             entry["problem"] = problem
         self.cache[company.name] = entry
@@ -1625,6 +1631,8 @@ class Detector:
                 out[company.name] = board
             else:
                 to_check.append(company)
+        # The boards found before come first: their check asks for the name that worked.
+        to_check.sort(key=lambda c: not (self.cache.get(c.name) or {}).get("ats"))
         return out, to_check
 
     def check(self, companies: list[TargetCompany], workers: int) -> dict[str, Board | None]:
@@ -1892,6 +1900,9 @@ def fetch(
         while again and not busy:
             task = again.pop(0)
             take([task], [read_board(task)])
+    place = {c.name: n for n, c in enumerate(active)}  # the lists in Target Companies order
+    result.not_supported.sort(key=place.__getitem__)
+    result.own_site.sort(key=place.__getitem__)
     result.busy = [company.name for company, _board in [*busy, *again]]
     detector.save()
     turns.save()
