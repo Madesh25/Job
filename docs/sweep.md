@@ -1119,6 +1119,12 @@ keeps it in its trash for 30 days). One you approved or built a resume for stays
 /fetch summary lists them: "Deleted from Notion, posted by a site that reposts other
 companies' jobs".
 
+### A short name in brackets (FETCH-34, 28 Dec)
+
+"Energie Data Services Nederland (EDSN) B.V." and "Energie Data Services Nederland" are one
+company: a short name in brackets made of the first letters of the other words is left out
+when names are compared. Other text in brackets stays part of the name.
+
 ### When the lookup gets better (4 Nov)
 
 `job_links.LOOKUP_VERSION` goes up when the direct link search itself improves. The next
