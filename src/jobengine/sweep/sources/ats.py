@@ -202,7 +202,7 @@ def board_from_url(url: str) -> Board | None:
 
 
 def detect_board(company: TargetCompany, overrides: Mapping[str, Any]) -> Board | None:
-    override = overrides.get(company.name)
+    override = overrides.get(company.name) or overrides.get(without_region(company.name).strip())
     if override:
         return Board.from_dict(override)
     return board_from_url(company.careers_url or "")

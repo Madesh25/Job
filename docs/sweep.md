@@ -708,6 +708,9 @@ its jobs were looked up up to two more times. LOOKUP_VERSION 17.
   `rotterdam.swisscom.com`): the address says nothing, so the page does (Teamtailor's career
   site code; Recruitee's files together with `/o/<job>` links). The same public list is then
   read on that domain: `/jobs.rss` and `/api/offers/`. Both sites' robots.txt allow it.
+- Uber (FETCH-37 C, 28 Dec): jobs.uber.com shows the jobs of an Oracle site, which is set in
+  `sweep.ats_boards`; Uber left `own_site_companies`. A name there without a country tag counts
+  for its "(NL)" and "(IE)" rows too.
 - Traffit (Nexio, Pekao CoNext, Square One): the careers page links to
   `<company>.traffit.com/public/an/<id>`. Its public list for career pages
   (`/public/job_posts/published`, documented by Traffit, no key) gives the newest 100 adverts
