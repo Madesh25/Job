@@ -139,6 +139,20 @@ def test_the_same_job_twice_on_the_board_is_named_once():
     assert len(summary.reopened) == 1 and row["URL"] == BOARD
 
 
+def test_the_sony_row():
+    """The row as it is in Notion: screened, Expired without a Skip reason, two links."""
+    old = "https://boards.greenhouse.example/dune/jobs/7949603002"
+    other = "https://jobs.dune.example/en/jobs/dublin/r-125374/"
+    before = saved(**{"URL": f"{old} or {other}", "Skip reason": None,
+                      "Screen verdict": "Apply low", "Posting IDs": "gmail:1, ats:6191600004"})
+    summary, row, _state = sweep(before, posting())
+    assert (row["Status"], row["URL"]) == ("Screened", BOARD) and len(summary.reopened) == 1
+    assert row["body"] == [f"Also posted at: {old}", f"Also posted at: {other}"]
+    # the board did not answer in this /fetch: nothing is lost, the next one brings it back
+    summary, row, _state = sweep(dict(before))
+    assert row["Status"] == "Expired" and row["URL"] == before["URL"]
+
+
 # --------------------------------------------------------------------- one link in a field
 
 A, B = "https://closed.example/1", "https://open.example/2"

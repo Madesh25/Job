@@ -1175,6 +1175,8 @@ when names are compared. Other text in brackets stays part of the name.
   Screened with a verdict, else New, with the board's link (sweep/reopen.py). Never one you
   declined, applied to or marked "Skip as expired", nor one screened Skip. The clean-up of old
   jobs leaves it while the board still lists it (7 days after the last time).
+- The bot's own Expired has the Skip reason Expired. A row without one stays Expired (it may be
+  your choice), except when its URL held several links: no check could open that.
 - A URL field holds one link. Of several in a saved row the first that opens stays, the others
   go on the job's page.
 

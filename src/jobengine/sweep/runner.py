@@ -912,7 +912,9 @@ def run_sweep(
         if repo:
             repo.update(row.page_id, plan_update.props)
             if plan_update.moved_link:  # a better link replaced it: keep the old one too
-                repo.append_body(row.page_id, [f"Also posted at: {plan_update.moved_link}"])
+                repo.append_body(row.page_id, [
+                    f"Also posted at: {link}" for link in
+                    reopen.links_in(plan_update.moved_link) or [plan_update.moved_link]])
             full = (bool(job.description) and not job.description_is_snippet
                     and len(job.description or "") >= full_min)
             if job.description and (row.page_id not in with_body or (

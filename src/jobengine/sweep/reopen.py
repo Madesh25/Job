@@ -12,7 +12,7 @@ with " or ", which no link check can open.
   expired", kept in bot_state since 28 Dec; a Status you set in Notion has no Skip reason
   Expired), and one screened Skip.
 - A URL field gets one link. Of two links in a saved row, the first that opens stays; the
-  others go on the job's page.
+  others go on the job's page. An Expired row is left until it comes back.
 """
 
 from __future__ import annotations
@@ -86,9 +86,18 @@ def is_listed(page_id: str, listed: set[str]) -> bool:
     return _same(page_id) in listed
 
 
+def _by_the_bot(row: IndexRow) -> bool:
+    """The bot's own "Expired" has the Skip reason Expired. Without one it may be your choice
+    (set in Notion, or "Skip as expired" before 8 Nov), so the row stays; but not when its URL
+    held several links: no check could open that, so "the posting looks closed" was wrong
+    (Sony's row)."""
+    return row.skip_reason == EXPIRED or (
+        not row.skip_reason and len(links_in(row.url)) > 1)
+
+
 def props(row: IndexRow, job: Job, by_you: set[str], today: date) -> dict[str, Any]:
     """The Notion values that bring an Expired row back, {} when it stays as it is."""
-    if (row.status != EXPIRED or row.skip_reason != EXPIRED or job.source != COMPANY_BOARD
+    if (row.status != EXPIRED or not _by_the_bot(row) or job.source != COMPANY_BOARD
             or not job.url or row.applied or row.verdict == "Skip"
             or _same(row.page_id) in by_you):
         return {}
@@ -116,8 +125,8 @@ def one_link(rows: Iterable[IndexRow], repo: Any, get_page: Callable[[str], Any]
     done = 0
     for row in rows:
         links = links_in(row.url)
-        if len(links) < 2:
-            continue
+        if len(links) < 2 or (row.status == EXPIRED and _by_the_bot(row)):
+            continue  # an Expired one gets the board's link when it comes back (props)
         if done >= MAX_LINK_ROWS:
             break
         keep = next((link for link in links if openable(link) and _opens(link, get_page)),
