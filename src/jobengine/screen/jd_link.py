@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlsplit
 from jobengine import http
 from jobengine.screen.add_link import PageJob
 from jobengine.screen.models import JobRow
+from jobengine.sweep.crossmatch import title_key
 from jobengine.sweep.job_links import (
     ATS_HOSTS,
     CAREERS_PREFIX,
@@ -39,7 +40,7 @@ from jobengine.sweep.job_links import (
     same_title,
     shorter_title,
 )
-from jobengine.sweep.normalize import canon_city, dedupe_company
+from jobengine.sweep.normalize import canon_city, dedupe_company, same_job_titles
 
 PICK_KEY = "jd_link_pick"  # bot_state: the link whose job you pick with a button
 NEW_JOB = "new"  # the "New job" button's argument
@@ -64,6 +65,9 @@ PICK_PASTE = ("{note}\nThe address looks like {company}, which has jobs that wai
 PICK_GONE = "That choice is older than {minutes} minutes. Send /jd <company link> again."
 HAS_IT = ("{company}, {title} has its description already ({chars} characters, verdict "
           "{verdict}). Nothing changed.")
+
+SECOND = ("The same job may wait a second time. Tap a job only when it is the same one: it gets "
+          "this description too. If none is, do nothing.")
 
 
 def link_kind(url: str, blocked: Iterable[str]) -> str:
@@ -207,6 +211,30 @@ def same_job_elsewhere(job: PageJob, city: str | None, rows: Iterable[JobRow]) -
         return []
     return [row for row in rows if row.city and canon_city(row.city) == canon_city(city)
             and same_title(job.title, row.role, row.city, row.country)][:MAX_PICKS]
+
+
+def second_copies(described: JobRow, job: PageJob, city: str | None,
+                  rows: Iterable[JobRow]) -> list[JobRow]:
+    """FETCH-41 B (28 Dec): the job of the link has its description, and the same advert may
+    wait a second time: under another company name with exactly its title (Quento, described as
+    Qualco Group), or at the same company with a close one ("SecOps/DevOps Eng" from Adzuna for
+    ITDS's "Cybersecurity DevOps/SecOps Engineer"), always in the same city. Only for buttons."""
+    where = canon_city(city or described.city)
+    if not where:
+        return []
+    exact, close = [], []
+    for row in rows:
+        if row.page_id == described.page_id or not row.city or canon_city(row.city) != where:
+            continue
+        titles = [t for t in (job.title, described.role) if t]
+        if any(same_title(t, row.role, row.city, row.country) for t in titles):
+            exact.append(row)
+        elif same_company(row.company, described.company) and any(
+                _close(t, row.role, row.city, row.country) or same_job_titles(
+                    title_key(t, row.city, row.country),
+                    title_key(row.role, row.city, row.country)) for t in titles):
+            close.append(row)
+    return [*exact, *close][:MAX_PICKS]
 
 
 def button_label(row: JobRow, company: bool = False) -> str:

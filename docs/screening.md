@@ -429,6 +429,15 @@ In the fake bot (`python -m jobengine.telegram_bot --fake`), `tap <data>` presse
 for example `tap ap:pl-clean`. The fake bot uses the sweep and screening fixtures in one
 in-memory Job Opportunities; rows without an LLM fixture are screened as "nothing stated".
 
+## The same advert waits a second time (FETCH-41 B, 28 Dec)
+
+When the job of a `/jd` link has its description already, `/jd` still says so. Then the waiting
+jobs that may be the same one are buttons: exactly the same title under any company (Quento
+beside Qualco Group), or a close title at the same company ("SecOps/DevOps Eng" for
+"Cybersecurity DevOps/SecOps Engineer"), always in the same city. The city is the page's, else
+the described job's. The tapped job gets the text from the same link; nothing is filled without
+a tap, and the described job is not touched.
+
 ## /add <job link> (23 Oct, your request)
 
 When LinkedIn or another app sends you to the company's own job page, send that link with
