@@ -716,6 +716,15 @@ its jobs were looked up up to two more times. LOOKUP_VERSION 17.
   `sitemap.xml` and opens its page; the feed address (`/services/`) is not allowed by that
   site's robots.txt and is not used there.
 
+## What counts as a description (FETCH-33 A, 28 Dec)
+
+One rule everywhere, screening's own (`description()` in screen/runner.py): the text after the
+newest "Description source:" line, up to the bot's next note, at least
+`screening.full_min_chars`. Before, /fetch also counted its "Company site check" note, so a
+teaser of 424 characters was "full" (62% was really 47%). The first /fetch with this change
+counts the saved days of the last week again and reads the jobs marked as described
+(FETCH-28) once more.
+
 ## FETCH-18 on real sites (FETCH-19, 23 Dec)
 
 The retest after FETCH-18 found 227 jobs still waiting. What changed:

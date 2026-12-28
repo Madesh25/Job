@@ -5587,7 +5587,8 @@ class Desk:
         from jobengine.sweep import jd_rate
 
         jd_rate.mark_full(self.state, page_id)  # FETCH-26: counts at once in the 7-day rate
-        waiting.mark_described(self.state, [page_id], self.today())  # FETCH-28
+        if len(text) >= int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS)):
+            waiting.mark_described(self.state, [page_id], self.today())  # FETCH-28
         replies = [Reply(f"Saved the description ({len(text)} characters). Screening it now...")]
         replies.append(Reply(self.screen(page_id)))
         replies.extend(self._card_for(page_id))

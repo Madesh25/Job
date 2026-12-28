@@ -130,19 +130,18 @@ class Pool:
 
 
 def _has_full(blocks: list[str], full_min: int) -> bool:
-    """True when the newest description in the page body is a full one (not a snippet), as
-    screening reads it (screen/runner.description)."""
-    start = max((i for i, b in enumerate(blocks) if b.startswith(DESCRIPTION_HEADER)),
-                default=None)
-    if start is None:
-        # A body without a source line (an old /jd paste) counts as full when it is long.
-        return len("".join(blocks).strip()) >= full_min
-    body = []
-    for text in blocks[start + 1:]:
-        if text.startswith(DESCRIPTION_HEADER) or text.startswith("Screening ("):
-            break
-        body.append(text)
-    return SNIPPET_MARK not in blocks[start] and len("".join(body).strip()) >= full_min
+    """True when the newest description in the page body is a full one, by screening's own
+    rule (screen/runner.description). FETCH-33 A (28 Dec, Kalamba Games): this had a count of
+    its own that took the bot's "Company site check" note for a part of the description, so a
+    teaser of 424 characters was "full"."""
+    from jobengine.screen.runner import BOT_BLOCKS, description
+
+    if any(b.startswith(DESCRIPTION_HEADER) for b in blocks):
+        return description(blocks, full_min)[1] == "full"
+    # A body without a source line (an old /jd paste) counts as full when it is long; the
+    # bot's own notes on the page are no part of it.
+    own = "".join(b for b in blocks if not b.startswith(BOT_BLOCKS))
+    return len(own.strip()) >= full_min
 
 
 @dataclass

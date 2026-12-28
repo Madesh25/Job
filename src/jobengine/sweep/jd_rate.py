@@ -27,6 +27,8 @@ log = logging.getLogger("jobengine.sweep")
 KEY = "jd_rate"  # bot_state: {"days": {"2026-12-24": {"full": 3, "without": ["<page id>"]}}}
 GOAL = 0.9
 DAYS = 7
+RULE = 2  # FETCH-33 A: the bot's own notes are no part of a description (see recount)
+RECOUNT = 200  # pages read by that one count
 RECHECK = 60  # pages read again per /fetch, the newest days first
 MAX_LIST = 30  # /jd never lists more than this many at once
 
@@ -42,9 +44,11 @@ def _window(days: dict[str, dict[str, Any]], today: date) -> dict[str, dict[str,
     return {day: v for day, v in days.items() if first <= day <= today.isoformat()}
 
 
-def _save(state: Any, days: dict[str, dict[str, Any]]) -> None:
+def _save(state: Any, days: dict[str, dict[str, Any]], rule: int | None = None) -> None:
     if state is not None:
-        state.set(KEY, {"days": days})
+        saved = state.get(KEY) or {}
+        rule = rule or saved.get("rule")
+        state.set(KEY, {"days": days, **({"rule": rule} if rule else {})})
 
 
 def _same(a: str, b: str) -> bool:
@@ -88,6 +92,39 @@ def recheck(state: Any, today: date, has_full: Callable[[str], bool | None],
         days[day]["without"] = kept
     _save(state, days)
     return found
+
+
+def recount(state: Any, today: date, new_rows: Callable[[str], Iterable[str]],
+            has_full: Callable[[str], bool | None]) -> int:
+    """FETCH-33 A (28 Dec): once after RULE goes up, the saved days are counted again: 5 jobs
+    of 28 Dec with a teaser were stored as full. `new_rows(day)`: page ids of the jobs found
+    that day. One that is not in "without" and has no full description moves there. The
+    number moved; a page that does not answer keeps its count."""
+    if state is None or (state.get(KEY) or {}).get("rule") == RULE:
+        return 0
+    days = _window(_days(state), today)
+    moved = read = 0
+    for day in sorted(days, reverse=True):
+        value = days[day]
+        if not value["full"]:
+            continue
+        for page_id in new_rows(day):
+            if read >= RECOUNT or not value["full"]:
+                break
+            if any(_same(page_id, p) for p in value["without"]):
+                continue
+            read += 1
+            try:
+                now = has_full(page_id)
+            except Exception as exc:
+                log.info("description of %s not counted again: %s", page_id, exc)
+                continue
+            if now is False:
+                value["full"] -= 1
+                value["without"].append(page_id)
+                moved += 1
+    _save(state, days, RULE)
+    return moved
 
 
 def mark_full(state: Any, page_id: str) -> None:

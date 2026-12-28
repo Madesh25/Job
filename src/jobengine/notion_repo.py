@@ -352,6 +352,8 @@ def matches(values: dict[str, Any], flt: dict[str, Any] | None) -> bool:
                 return value == cond["equals"]
             if "contains" in cond:
                 return cond["contains"] in (value or "")
+    if "equals" in (flt.get("date") or {}):
+        return str(value or "")[:10] == flt["date"]["equals"]
     raise ValueError(f"unsupported filter {flt}")
 
 
