@@ -563,7 +563,19 @@ sweep:
     - deployment engineer
     - cloud security
     - mlops
+    # FETCH-26 D (24 Dec): "Azure Cloud / AKS Engineers" (AKS is Azure's Kubernetes).
+    - aks
+  # FETCH-26 C (24 Dec): job boards that alerts name as the company. A new job of theirs is
+  # not saved ("a job board, not the employer" in /fetchreport); saved rows stay.
+  job_sites: [Consultancy, Arbeitnow, Global Roles, ROM Utrecht Region, DOU Polska, DOU,
+              OverheidZZP]
+  # A title that is another trade at one company only: Arup is a building firm.
+  title_exclude_at:
+    Arup: [site infrastructure]
   title_exclude:
+    # FETCH-26 C: Nutanix "... Marketing ...", Just Eat "No Experience Required".
+    - marketing
+    - no experience required
     - lead
     - principal
     - head of
@@ -685,6 +697,10 @@ sweep:
         Hengelo: [hengelo]
         Oss: [oss]
         Harderwijk: [harderwijk]
+        # FETCH-26 D (24 Dec): "location not recognised" in the alert mails.
+        Lijnden: [lijnden]
+        Veghel: [veghel]
+        Sassenheim: [sassenheim]
         # F27-05 / F27-07 (7 Dec, Full test 2 B-01, your choice): "DevOps Engineer |
         # CowManager | Harmelen (Hybrid)" was "place not recognised". Harmelen and other
         # towns near the big cities that job alerts name.

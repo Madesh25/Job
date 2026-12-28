@@ -933,6 +933,11 @@ in the /fetch summary.
 
 ## Scope and normalising
 
+- FETCH-26 parts C and D (24 Dec): titles with "Marketing" or "No Experience Required" are left
+  out; `sweep.title_exclude_at` leaves out a title at one company only (Arup, a building firm:
+  "site infrastructure"); `sweep.job_sites` names job boards that alerts give as the company
+  (Arbeitnow, DOU Polska ...): a new job of theirs is not saved, saved rows stay. A plural title
+  counts like the singular ("AKS Engineers").
 - Titles must contain a `sweep.title_include` term and no `sweep.title_exclude` term, matched as
   whole words on the canonical title (so "Internal" does not match "intern"). Lead, Principal,
   Staff, Manager and similar are dropped. LOG-07 (24 Nov): `ci cd`, `cicd`, `deployment
