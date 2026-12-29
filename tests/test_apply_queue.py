@@ -89,7 +89,9 @@ def make_desk(webhook=False, approved=4):
     d = fake_desk(s, FAKE_TODAY, now=Clock())
     d._track_now = lambda: NOW
     for n, page_id in enumerate(list(d.repo.rows)[:4]):
-        d.repo.rows[page_id]["Status"] = "Resume built"
+        # APPLY-25: only a form the bot can fill is queued
+        d.repo.rows[page_id].update({"Status": "Resume built",
+                                     "URL": f"https://jobs.lever.co/dune/{n}"})
         # APPLY-03: only a job whose resume you approved is queued
         # APPLY-11: an approved resume has a file the bot can open (a Drive file here)
         d.resume.resume_log.create({"Job": [page_id], "Revision": 1, "File": f"drive-{n}",

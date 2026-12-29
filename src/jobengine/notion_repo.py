@@ -75,6 +75,8 @@ JOB_PROPERTY_TYPES = {
     # Written by screening, used by the contact finder (LOG-18, 27 Nov): how many contacts
     # the job gets. Written only where the database has the column (NEW_JOB_COLUMNS).
     "Contacts to find": "number",
+    # APPLY-25 (29 Dec): Autopilot, Assisted or By hand, written after screening.
+    "Apply by": "select",
     # Written by the contact finder (Module 05).
     "Contacts": "relation",
     "Contact source": "select",
@@ -547,7 +549,7 @@ def page_values(page: dict[str, Any]) -> dict[str, Any]:
 
 # Columns added after the databases were made: left out of a write until the database has
 # them (prod gets them at go-live), so a missing column never fails screening.
-NEW_JOB_COLUMNS = ("Contacts to find",)
+NEW_JOB_COLUMNS = ("Contacts to find", "Apply by")
 
 
 def table_name(data_source_id: str, s: Settings) -> str:

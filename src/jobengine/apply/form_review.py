@@ -146,6 +146,15 @@ def outcome(stopped: str, answers: Sequence[Answer]) -> str:
     return "partly" if open_ else "complete"
 
 
+def _count_way(site: str, kind: str) -> None:
+    """APPLY-25: how the forms the bot can fill went, per day, for the weekly report."""
+    from jobengine.apply.form_finder import FILLABLE
+    from jobengine.track import day_ledger
+
+    if site in FILLABLE.values():
+        day_ledger.count(f"autopilot.{kind}")
+
+
 def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
           site: str = "") -> str:
     """Count one dry run for its site type (or the `site` name given, AUTO-MON-06: "Apple");
@@ -154,6 +163,7 @@ def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
     if state is None:
         return kind
     key = site or site_key(url)
+    _count_way(key, kind)
     with _lock:
         counts = dict(((state.get(TALLY_KEY) or {}).get("counts")) or {})
         one = dict(counts.get(key) or {})

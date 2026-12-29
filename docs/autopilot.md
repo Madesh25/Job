@@ -250,3 +250,23 @@ on. While it is on:
 
 It ends by itself on the day you are back (that day's first autopilot summary starts with a
 welcome back), or at once with `/resume`. Bot State `holiday` keeps the day you are back.
+
+## Who fills the form (APPLY-25, 29 Dec, `apply/form_finder.py`)
+
+Your decision: "If the bot can do it by itself, let it do it by itself. If it can't, let me do that."
+
+- After each `/screen` the new jobs for `/pending` are looked at once (15 per run, at most 90 seconds,
+  the rest next time). When the link is no form yet, the bot asks the public job list of the company,
+  and freehire.me's search which form system the posting is on. Its links are never opened. Only the
+  one posting with the same title in the same city is taken; the old link stays on the job's page.
+- Each job has a mark, on the card and in the column "Apply by":
+  - Autopilot: Greenhouse, Lever, Ashby, Workable, Recruitee, Personio, Teamtailor, JustJoin IT, or a
+    company form that a dry run filled completely;
+  - Assisted: the form needs your own account or refuses the bot (Workday, SmartRecruiters ...);
+  - By hand: no form found, or a company form that was never tried. The queue tries such a form once
+    and the mark is right from then on.
+- After Approve resume an Assisted or By hand job comes at once with its link and the PDF; `/copy` has
+  the quick answers. The others go to the queue, as before.
+- `/pending autopilot`, `/pending assisted` and `/pending byhand` show one group.
+- The weekly audit counts the groups and how many autopilot forms were filled completely (goal: 8 to
+  9 of 10).

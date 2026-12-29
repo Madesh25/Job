@@ -39,7 +39,8 @@ def test_the_short_card_and_more():
     lines = card.text.splitlines()
     assert lines[1:4] == ["Vistula Cloud, DevOps Engineer", "📍 Kraków, Poland", "Gaps: none"]
     assert lines[4].startswith("Why: strong on ")
-    assert len(lines) == 6 and lines[5] == "https://jobs.example.com/pl-clean"
+    assert len(lines) == 7 and lines[6] == "https://jobs.example.com/pl-clean"
+    assert lines[5] == "✋ By hand: company site, form not tested yet"  # APPLY-25
     assert [b[0] for b in card.buttons] == ["Approve", "Skip", "More", "Next"]
     more = card.buttons[2][1]
     assert more == f"mo:{i}:pl-clean" and len(more.encode()) <= 64
