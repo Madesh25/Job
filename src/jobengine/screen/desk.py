@@ -454,6 +454,16 @@ def gaps_line(row: JobRow, body: list[str] | None = None) -> str:
     return f"Gaps: {'; '.join(gaps[:TOP_GAPS])}{more}"
 
 
+def language_line(body: list[str]) -> list[str]:
+    """SCREEN-21: ["🗣 The advert lists Polish ..."] when the newest screening noted it."""
+    start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
+    for line in body[start + 1:] if start is not None else []:
+        if line.startswith("Note: the advert lists "):
+            text = line.removeprefix("Note: ").removesuffix(": read it yourself")
+            return [f"🗣 {text[0].upper()}{text[1:]}"]
+    return []
+
+
 def match_counts(body: list[str]) -> dict[str, int]:
     """Strong, Transferable and Gap counts from the newest "Screening (" section."""
     start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
@@ -1097,6 +1107,7 @@ class Desk:
             f"{row.sponsorship or 'Not mentioned'} | Visa: {', '.join(row.visa_flags) or 'none'}",
             *self.match_lines(row, body, counts),
         ]
+        lines += language_line(body)
         permits = self.irish_permits(row)
         if permits:
             lines.append(f"Irish permits: {permits[1]} issued to {permits[0]} (DETE list)")
@@ -1132,6 +1143,7 @@ class Desk:
                  "job): the autopilot leaves it to you."] if ghost_note(body) else []
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
                  f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
+                 *language_line(body),
                  *([ADZUNA_ONLY] if adzuna else []), *ghost]
         if row.url:
             lines.append(short_link(row.url) or row.url)
