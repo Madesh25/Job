@@ -130,6 +130,20 @@ message and is not stopped by /end.
     (saved as your answer and in the Answer bank, Source "Dry run correction") or one
     sentence ("it missed the visa question", "the form was not read"). Every reply becomes
     a row of the Notion **Auto-apply issues** table (Status "To fix") for the weekend fix.
+  - By itself (APPLY-22, 29 Dec, `apply/form_issues.py`): after each dry run and each queued job
+    the bot writes every problem of the form there: a captcha or login, a form not found or not
+    read, a required question left empty, an option that did not match, an upload that failed, a
+    last page or Submit not reached, an answer the final check found wrong. One row for each
+    problem: the same issue type, on the same form type (for "Other" the same website), at the
+    same question or step. `Jobs affected` counts the jobs, which are listed on the row's page. A
+    later run without the problem marks the job "Solved 30 Dec"; when all are, Status is Fixed.
+    Your own reports stay To fix until you change them.
+  - No personal data goes there: an answer about you (salary, phone, address, birthday, name,
+    documents and more) is only "filled" or "empty".
+  - Left out: a closed job, a job without an approved resume, and what the bot leaves to you on
+    purpose (an optional consent, an optional cover letter upload, a question aimed at an AI).
+  - The report under the dry run names the rows; the weekly audit counts the problems seen that
+    week; `/health` names the columns the table lacks (they are left out of the write).
   - The Answer bank's approved rows are read by every dry run, together with your `/answer`
     list (the `/answer` list wins on the same question). You can edit or add rows in
     Notion.

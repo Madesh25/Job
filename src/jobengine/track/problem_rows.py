@@ -95,6 +95,7 @@ class Outcome:
     closed: int = 0  # rows whose jobs are all solved
     failed: int = 0  # rows Notion did not take
     rows: list[str] = field(default_factory=list)  # links of the rows of this run's problems
+    names: list[str] = field(default_factory=list)  # "<title> (3 jobs): <link>", same order
 
 
 class Rows:
@@ -103,9 +104,10 @@ class Rows:
     def __init__(self, table: Any, state: Any, key: str, env: str, today: date,
                  status: str, open_: str, closed: str,
                  on_close: Callable[[Mapping[str, Any], list[Line]], dict[str, Any]]
-                 = lambda values, lines: {}):
+                 = lambda values, lines: {}, title: str = "Job"):
         self.table, self.state, self.key, self.env, self.today = table, state, key, env, today
         self.status, self.open, self.closed, self.on_close = status, open_, closed, on_close
+        self.title = title  # the table's title column
         saved = (state.get(key) if state is not None else None) or {}
         # {job page id: {problem key: row page id}}
         self.jobs: dict[str, dict[str, str]] = {
@@ -115,6 +117,7 @@ class Rows:
         self.changes: dict[str, list[tuple[Edit, Callable[[], None]]]] = {}
         self.creates: dict[str, tuple[Problem, list[JobRef]]] = {}
         self.touched: set[str] = set()
+        self.mine: set[str] = set()  # the rows of the problems found in this run
         self.out = Outcome()
 
     # ---------------------------------------------------------------- what a run finds
@@ -134,6 +137,7 @@ class Rows:
         if row is not None and row in self.values:
             if self.values[row][1].get(self.status) != self.closed:
                 self.touched.add(row)
+                self.mine.add(row)
                 return
         else:
             row = self._find(problem)
@@ -143,6 +147,7 @@ class Rows:
                 jobs.append(job)
             return
         self.out.joined += 1
+        self.mine.add(row)
         self._remember(job, problem.key, row)
         self._edit(row, lambda lines: self._open(lines, job),
                    lambda: self._forget(job.page_id, problem.key))
@@ -177,7 +182,7 @@ class Rows:
             if str(values.get(SEEN) or "")[:10] != self.today.isoformat():
                 self._try(lambda row=row: self.table.update(
                     self.values[row][0], {SEEN: self.today}))
-            self._listed(row)
+            self._listed(row, values)
         if self.state is not None:
             self.state.set(self.key, {"jobs": {k: v for k, v in self.jobs.items() if v}})
         return self.out
@@ -193,13 +198,13 @@ class Rows:
 
     def _create(self, problem: Problem, jobs: list[JobRef]) -> None:
         lines = [Line("", "", self.env, j.label, bare(j.page_id)) for j in jobs]
-        page_id = self.table.create({
-            **problem.new, self.status: self.open, COUNT: _count(lines), SEEN: self.today,
-            ENVIRONMENT: [self.env]}, [line.text() for line in lines])
+        props = {**problem.new, self.status: self.open, COUNT: _count(lines), SEEN: self.today,
+                 ENVIRONMENT: [self.env]}
+        page_id = self.table.create(props, [line.text() for line in lines])
         for job in jobs:
             self._remember(job, problem.key, bare(page_id))
         self.out.new += 1
-        self._listed(bare(page_id))
+        self._listed(bare(page_id), props)
 
     def _change(self, row: str, edits: list[Edit]) -> None:
         page_id, values = self.values[row]
@@ -230,8 +235,8 @@ class Rows:
             self.out.closed += 1
             props.update(self.on_close(values, lines))
         self.table.update(page_id, props)
-        if is_open:
-            self._listed(row)
+        if is_open and row in self.mine:
+            self._listed(row, {**values, **props})
 
     # ---------------------------------------------------------------- small parts
 
@@ -275,10 +280,14 @@ class Rows:
     def _forget(self, page_id: str, key: str) -> str:
         return (self.jobs.get(bare(page_id)) or {}).pop(key, "")
 
-    def _listed(self, row: str) -> None:
+    def _listed(self, row: str, values: Mapping[str, Any]) -> None:
         link = page_link(row)
-        if link not in self.out.rows:
-            self.out.rows.append(link)
+        if link in self.out.rows:
+            return
+        self.out.rows.append(link)
+        jobs = int(values.get(COUNT) or 1)
+        self.out.names.append(f"{values.get(self.title) or 'a row'} ({jobs} job"
+                              f"{'' if jobs == 1 else 's'}): {link}")
 
 
 def _count(lines: Iterable[Line]) -> int:
@@ -295,6 +304,13 @@ class FakeProblemTable:
 
     def _page(self, page_id: str) -> dict[str, Any]:
         return self.pages[int(page_id, 16) - 1]
+
+    @property
+    def created(self) -> list[dict[str, Any]]:
+        return [p["values"] for p in self.pages]
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [dict(p["values"]) for p in self.pages]
 
     def page_rows(self) -> list[tuple[str, dict[str, Any]]]:
         return [(f"{n + 1:032x}", dict(p["values"])) for n, p in enumerate(self.pages)]

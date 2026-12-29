@@ -146,7 +146,8 @@ def test_errors_days_off_and_your_marks():
     found = lines(report, "Where it went wrong this week")
     assert found[0] == ("🔴 You marked 1 resume(s) wrong in the spot check: Vistula Cloud, "
                         "DevOps: wrong title")
-    assert found[1] == "🟠 1 wrong answers in application forms (dry runs): Wrong answer 1"
+    assert found[1] == ("🟠 1 problem(s) on application forms (dry runs and the "
+                        "queue), none fixed yet: Wrong answer 1")
     assert found[2].startswith("🔴 The bot recorded work on 4 of 7 days")
     assert found[3] == "🟠 4 errors and 9 warnings were logged. The most frequent:"
     assert found[4] == "🔵    9x warning in jobengine.sweep: Adzuna gave HTTP N"

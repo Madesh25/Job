@@ -1903,10 +1903,12 @@ class Desk:
                 form_review.tally(self.state, url, "needs your own account", [], site=site)
             except Exception as exc:  # a count never stops the reply
                 log.info("dry run: site tally not counted: %s", exc)
+            noted = self._form_problems(row.page_id if row else "", job, url,
+                                        f"{site} needs your own account")
             return [Reply(f"🧪 Dry run{f' ({job})' if job else ''}: nothing was sent.\n{url}\n"
                           f"Stopped: {site} needs your own account (its form shows only after "
                           "you sign in, and the bot never signs in): apply on this one "
-                          "yourself.")]
+                          "yourself." + noted)]
         if started:  # /dryrun by hand: say at once that it runs (LOG-01)
             self.say(Reply(f"🧪 Dry run started{f': {job}' if job else ''}. The bot opens the "
                            "form in a browser and fills it; it never submits. About 1 to 3 "
@@ -1957,6 +1959,8 @@ class Desk:
 
         run_log.job(job_line(job or url, result)  # AUTO-MON-03 C
                     + ("; CV missing: no PDF" if cv_missing else ""))
+        noted = self._form_problems(row.page_id if row else "", job, url, "", result,
+                                    resume is not None)  # APPLY-22
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
         if submit and row is not None and result.stopped.startswith(CLOSED_STOP):
@@ -1971,8 +1975,8 @@ class Desk:
             except Exception as exc:
                 log.info("auto-apply: site tally not counted: %s", exc)
             return self._queue_by_hand(
-                job or url, url, "", "the bot found no application form on the job page (it "
-                "may be behind an Apply button or a sign-in)", opened=True)
+                row.page_id, job or url, url, "", "the bot found no application form on the job "
+                "page (it may be behind an Apply button or a sign-in)", opened=True, noted=noted)
         replies = []
         if result.submitted:  # pressed but not confirmed, or not ready: yours to check
             replies.append(Reply(form_submit.report(result, job or url)))
@@ -1999,8 +2003,20 @@ class Desk:
 
         # S10: what is left for you here, every filled field in the Run Log page.
         text = run_log.brief(form_bot.report(result, job), form_bot.report(result, job, True))
-        replies.append(Reply(text[:MAX_TEXT], buttons))
+        replies.append(Reply(text[:MAX_TEXT - len(noted)] + noted, buttons))
         return replies
+
+    def _form_problems(self, page_id: str, job: str, url: str, stopped: str,
+                       result: Any = None, had_resume: bool = False) -> str:
+        """APPLY-22: the problems of one form into "Auto-apply issues"; the lines that name
+        the rows, for the end of the report ("" when there are none)."""
+        from jobengine.apply import form_bot, form_issues
+
+        lines = form_issues.note(
+            self.autoapply_issues, self.state, self.s.app_env, self.today(), page_id=page_id,
+            job=job, url=url, result=result or form_bot.Result(url=url, stopped=stopped),
+            had_resume=had_resume)
+        return f"\n\n{lines}" if lines else ""
 
     def _queue_skip(self, page_id: str, job: str, url: str) -> list[Reply] | None:
         """AUTO-MON-03 A (16 Dec, from the /dryrun tests of 15 Dec): before the queue opens a
@@ -2019,27 +2035,29 @@ class Desk:
             return self._queue_expired(page_id, job, url, closed)
         site = account_site(url)
         if site:  # on your PC too: the bot never signs in
-            return self._queue_by_hand(job, url, site, f"{site} needs your own account")
+            return self._queue_by_hand(page_id, job, url, site, f"{site} needs your own account")
         site = refusing_site(url)
         if site and self.s.app_env != "local":
-            return self._queue_by_hand(job, url, site, f"{site} refuses the bot from Cloud Run")
+            return self._queue_by_hand(page_id, job, url, site,
+                                       f"{site} refuses the bot from Cloud Run")
         return None
 
-    def _queue_by_hand(self, job: str, url: str, site: str, why: str,
-                       opened: bool = False) -> list[Reply]:
+    def _queue_by_hand(self, page_id: str, job: str, url: str, site: str, why: str,
+                       opened: bool = False, noted: str = "") -> list[Reply]:
         """A queued job the bot cannot fill: yours to apply, counted as blocked for its site
         (AUTO-MON-06)."""
         from jobengine.apply import form_review
         from jobengine.track import run_log
 
         if not opened:
+            noted = self._form_problems(page_id, job, url, why)
             run_log.job(f"{job}: Apply by hand, {why}")
             try:
                 form_review.tally(self.state, url, why, [], site=site)
             except Exception as exc:  # a count never stops the queue
                 log.info("auto-apply: site tally not counted: %s", exc)
         return [Reply(f"📝 Apply by hand: {job}\n{url}\nWhy not by the bot: {why}"
-                      + ("." if opened else " (no browser opened)."))]
+                      + ("." if opened else " (no browser opened).") + noted)]
 
     def _queue_expired(self, page_id: str, job: str, url: str, why: str) -> list[Reply]:
         """A queued job whose posting is closed: Expired, as "Skip as expired" sets it."""
@@ -2380,7 +2398,8 @@ class Desk:
         if form_review.REF not in replied_to:
             return None
         saved = form_review.correct(self.state, replied_to, text, self.tracking_now().date(),
-                                    self.answer_bank, self.autoapply_issues)
+                                    self.answer_bank, self.autoapply_issues,
+                                    self.s.app_env)
         return [Reply(saved)] if saved else None
 
     def _form_ai(self, values: dict[str, Any], body: list[str], profile: dict[str, str],
@@ -4179,13 +4198,16 @@ class Desk:
                            not self.permits_note.startswith("NOT")))
         except Exception as exc:  # /health never fails over the permits list
             checks.append((f"Irish permits list: not checked ({type(exc).__name__})", False))
-        if self.research_table is not None:  # FETCH-43
+        for name, table in (("JD research", self.research_table),  # FETCH-43, APPLY-22
+                            ("Auto-apply issues", self.autoapply_issues)):
+            if table is None:
+                continue
             try:
-                lacks = self.research_table.missing_columns()
-                checks.append((f"JD research table: lacks the column(s) {', '.join(lacks)}"
-                               if lacks else "JD research table: OK", not lacks))
+                lacks = table.missing_columns()
+                checks.append((f"{name} table: lacks the column(s) {', '.join(lacks)}"
+                               if lacks else f"{name} table: OK", not lacks))
             except Exception as exc:  # /health names it, never fails
-                checks.append((f"JD research table: not readable ({exc})", False))
+                checks.append((f"{name} table: not readable ({exc})", False))
         try:  # Phase 19 A-00 (3 Nov): the AI money lines were only in the morning check
             from jobengine.track import balancer, costs
 
@@ -6230,8 +6252,9 @@ def fake_desk(s: Settings, today: date, now: Callable[[], datetime] | None = Non
     desk.companies = FakeCompanyAdder()
     desk.mails = []  # type: ignore[attr-defined]  # (subject, text) of each mail to you
     from jobengine.notion_repo import FakeTable
+    from jobengine.track.problem_rows import FakeProblemTable
 
-    desk.answer_bank, desk.autoapply_issues = FakeTable(), FakeTable()
+    desk.answer_bank, desk.autoapply_issues = FakeTable(), FakeProblemTable()
     from jobengine.notion_repo import FakeAuditTable
 
     desk.audit_table = FakeAuditTable()
