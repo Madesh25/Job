@@ -12,7 +12,7 @@ No AI: every answer is yours.
   a recognised IND sponsor; Ireland: General Employment Permit, no labour market test because
   DevOps is on the Critical Skills Occupations List).
 - **Salary:** "Open, any range at or above the visa minimum", the visa minimum for that country
-  (2026: Netherlands EUR 4,357 a month gross under 30; Ireland EUR 36,605 a year; Poland none),
+  (Netherlands EUR 4,523 a month gross under 30 from 1 January 2027; Ireland EUR 36,605 a year; Poland none),
   the salary the posting states, and "Current salary: Prefer not to say".
 - **Notice and start:** 90 days, can be shortened to 30 to 40 days; start about 3 months after
   the offer, including the permit.
