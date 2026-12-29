@@ -222,41 +222,6 @@ def _fill_details(s: Settings, client: NotionClient, config: ConfigStore, state:
                                 company_details.max_per_run(s), progress)
 
 
-def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, today: date,
-                boards: tuple[str, ...], with_body: set[str], progress: Progress,
-                companies: list[TargetCompany], first: set[str] | None = None) -> Any:
-    """The direct job links pass with the real network and AI (sweep/job_links.py). Careers
-    pages built by JavaScript are opened in a browser when Playwright is installed."""
-    from jobengine.llm import make_llm
-    from jobengine.safety import llm_allowed
-    from jobengine.sweep import render
-
-    cfg = job_links.settings(s)
-    browser = None
-    if cfg.get("browser", True) and render.available():
-        browser = render.Renderer(s, int(cfg.get("max_rendered", render.DEFAULT_MAX_PAGES)),
-                                  int(cfg.get("browsers", render.DEFAULT_BROWSERS)))
-    else:
-        log.info("direct job links: no browser (Playwright not installed), careers pages "
-                 "built by JavaScript are not read")
-    try:
-        return job_links.run(
-            job_links.Deps(
-                s=s, repo=repo,
-                page=fulltext.page_getter(s),  # FETCH-19 A: Oracle and Eightfold answer JSON
-                feed=lambda url: http.get_page(url, s=s, accept_feed=True,
-                                               blocked=fulltext.blocked_hosts(s)),
-                get=lambda url, params: http.get_json(url, params=params or None, s=s),
-                post=lambda url, body: http.post_json(url, json=body, s=s),
-                llm=make_llm(s, config) if llm_allowed(s) else None, state=state, today=today,
-                careers=job_links.careers_of(companies), render=browser, config=config,
-                targets=companies),
-            boards, with_body, progress, first)
-    finally:
-        if browser is not None:
-            browser.close()
-
-
 def _link_boards(s: Settings) -> tuple[str, ...]:
     """The boards whose rows are looked up on the company's own site."""
     boards = crossmatch.waiting_boards(
@@ -305,6 +270,41 @@ def look_up_waiting(s: Settings, deps: SweepDeps, state: Any, today: date,
         except Exception:  # never lose the look-up over the counters
             log.exception("the jobs of the look-up not counted")
     return out
+
+
+def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, today: date,
+                boards: tuple[str, ...], with_body: set[str], progress: Progress,
+                companies: list[TargetCompany], first: set[str] | None = None) -> Any:
+    """The direct job links pass with the real network and AI (sweep/job_links.py). Careers
+    pages built by JavaScript are opened in a browser when Playwright is installed."""
+    from jobengine.llm import make_llm
+    from jobengine.safety import llm_allowed
+    from jobengine.sweep import render
+
+    cfg = job_links.settings(s)
+    browser = None
+    if cfg.get("browser", True) and render.available():
+        browser = render.Renderer(s, int(cfg.get("max_rendered", render.DEFAULT_MAX_PAGES)),
+                                  int(cfg.get("browsers", render.DEFAULT_BROWSERS)))
+    else:
+        log.info("direct job links: no browser (Playwright not installed), careers pages "
+                 "built by JavaScript are not read")
+    try:
+        return job_links.run(
+            job_links.Deps(
+                s=s, repo=repo,
+                page=fulltext.page_getter(s),  # FETCH-19 A: Oracle and Eightfold answer JSON
+                feed=lambda url: http.get_page(url, s=s, accept_feed=True,
+                                               blocked=fulltext.blocked_hosts(s)),
+                get=lambda url, params: http.get_json(url, params=params or None, s=s),
+                post=lambda url, body: http.post_json(url, json=body, s=s),
+                llm=make_llm(s, config) if llm_allowed(s) else None, state=state, today=today,
+                careers=job_links.careers_of(companies), render=browser, config=config,
+                targets=companies),
+            boards, with_body, progress, first)
+    finally:
+        if browser is not None:
+            browser.close()
 
 
 NEW_READS = 80  # new jobs whose page is read at the end of /fetch (FETCH-18 step 3)
