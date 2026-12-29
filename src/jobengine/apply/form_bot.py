@@ -227,6 +227,8 @@ class Result:
     sent_choice: str = ""  # APPLY-06: the one residence choice the page sent ("Poland")
     first_step: list[str] = field(default_factory=list)  # APPLY-06: what that step did
     rules_note: str = ""  # FORM-RULES: "Form rules not read ..." when Notion failed
+    gaps: list[Any] = field(default_factory=list)  # APPLY-26: form_look.Gap
+    look_note: str = ""  # APPLY-26: what the AI look did and cost
     not_reached: str = ""  # APPLY-22: a later page of the form that did not open
 
 
@@ -1222,6 +1224,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     if result.refilled:  # APPLY-01
         lines.append(f"↻ The form changed while it was being filled: it was read again and "
                      f"{result.refilled} field(s) filled once more.")
+    if result.look_note:  # APPLY-26
+        lines.append(result.look_note)
     if done and not short:
         lines.append("")
         lines += [f"✅ {_short(a.field.label)}: {_short(a.value or '', 120)} ({_why(a)})"
@@ -2495,10 +2499,20 @@ def _next_page(page: Any, fields: Sequence[Field], step: Callable[[str], None]
     return found, blockers, title, _labels(found) != _labels(fields)
 
 
+def _look(look: Any, page: Any, result: Result, answers: list[Answer],
+          values: Mapping[str, str], saved: Sequence[Mapping[str, str]], rules: Any) -> None:
+    """APPLY-26: the AI looks at what is still open on this page (off: `look` is None)."""
+    if look is None:
+        return
+    site = _site_of(page.url)
+    look(page, answers, lambda f: plan([f], values, saved, None, rules, site)[0])
+    result.gaps, result.look_note = look.gaps, look.line()
+
+
 def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
                  saved: Sequence[Mapping[str, str]], resume_path: Path | None,
                  ai: Callable[[list[Answer]], int] | None, step: Callable[[str], None],
-                 result: Result, rules: Any = None) -> list[Answer]:
+                 result: Result, rules: Any = None, look: Any = None) -> list[Answer]:
     """APPLY-06: the next pages of a form on several pages, each filled as the first one,
     until a page shows a Submit button (or no Next button): the dry run stops there."""
     out: list[Answer] = []
@@ -2524,6 +2538,7 @@ def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
         page.wait_for_timeout(READBACK_MS)
         _read_back(page, answers)
         _refill_cleared(page, answers)
+        _look(look, page, result, answers, values, saved, rules)
         attached = attached or any(a.source == "resume" for a in answers)
         out += answers
         fields = found
@@ -2539,11 +2554,13 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
             resume: tuple[str, bytes] | None = None,
             finish: Callable[[Any, Result, Sending], None] | None = None,
             now: Callable[[], datetime] = datetime.now,
-            stop: Callable[[], None] | None = None, rules: Any = None) -> Result:
+            stop: Callable[[], None] | None = None, rules: Any = None,
+            look: Any = None) -> Result:
     """Open the form, fill it, take a screenshot. `ai` answers the questions left open
     (apply/form_ai.py, step 2). `prepare` gets the browser context before the page opens and
     `check` the filled page (tests serve and read their own form). `stop` is called between
-    the steps and raises to stop the run (/end, LOG-01); each step is logged with its time."""
+    the steps and raises to stop the run (/end, LOG-01); each step is logged with its time.
+    `look` (apply/form_look.py, APPLY-26) is the backup for what the code could not finish."""
     result = Result(url=url)
     result.rules_note = str(getattr(rules, "error", "") or "")  # FORM-RULES: not read
     try:
@@ -2566,7 +2583,8 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
     try:
         done = _run(s, url, values, saved, result, folder=folder, prepare=prepare, check=check,
                     ai=ai, resume_path=resume_path, name=name, now=now,
-                    sync_playwright=sync_playwright, finish=finish, stop=stop, rules=rules)
+                    sync_playwright=sync_playwright, finish=finish, stop=stop, rules=rules,
+                    look=look)
         if not done.stopped:  # a form filled (dry run or auto-apply): the daily scorecard
             from jobengine.track import day_ledger
 
@@ -2584,7 +2602,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
          resume_path: Path | None, name: str, now: Callable[[], datetime],
          sync_playwright: Any,
          finish: Callable[[Any, Result, Sending], None] | None = None,
-         stop: Callable[[], None] | None = None, rules: Any = None) -> Result:
+         stop: Callable[[], None] | None = None, rules: Any = None,
+         look: Any = None) -> Result:
     sending = Sending()
     choice = ChoicePass(personal=personal_words(values))
     began = time.monotonic()
@@ -2738,10 +2757,11 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 page.wait_for_timeout(READBACK_MS)  # let the form's own scripts run first
                 _read_back(page, result.answers)
                 _refill_cleared(page, result.answers)  # P31: a field a later one reset
+                _look(look, page, result, result.answers, values, saved, rules)
                 step("form filled")
                 one_page = len(result.answers)
                 result.answers = first + result.answers + _later_pages(
-                    page, fields, values, saved, resume_path, ai, step, result, rules)
+                    page, fields, values, saved, resume_path, ai, step, result, rules, look)
                 if len(result.answers) != one_page and finish is not None:
                     # APPLY-06: auto-submit finds the boxes and the Submit button by the
                     # fields' marks, and those of an earlier page are gone: never submitted.

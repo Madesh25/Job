@@ -2030,7 +2030,8 @@ class Desk:
             result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
                                       ai=self._form_ai(values, body, profile, saved),
                                       resume=resume, finish=finish, stop=stop,
-                                      rules=form_rules.load(self.form_rules_rows))
+                                      rules=form_rules.load(self.form_rules_rows),
+                                      look=self._form_look(config))
         finally:
             self.state.set(DRYRUN_RUNNING_KEY, {})
         if cv_missing:
@@ -2090,6 +2091,17 @@ class Desk:
         text = run_log.brief(form_bot.report(result, job), form_bot.report(result, job, True))
         replies.append(Reply(text[:MAX_TEXT - len(noted)] + noted, buttons))
         return replies
+
+    def _form_look(self, config: Any) -> Any:
+        """APPLY-26: the AI look at what the code could not finish; None while it is off."""
+        from jobengine.apply import form_look
+
+        if self.deps.llm is None or not form_look.switched_on(config):
+            return None
+        return form_look.Look(
+            self.deps.llm(config),
+            lambda: form_look.spent(self.state, self.today().strftime("%Y-%m")),
+            form_look.cap(config))
 
     def _form_problems(self, page_id: str, job: str, url: str, stopped: str,
                        result: Any = None, had_resume: bool = False) -> str:

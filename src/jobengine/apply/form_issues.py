@@ -23,7 +23,7 @@ import logging
 import re
 import threading
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
@@ -123,7 +123,7 @@ def _stopped(why: str) -> Issue | None:
     return Issue(NOT_READ, step, f"Step: opening the form. {_clean('', text)}")
 
 
-def _field(a: Answer) -> Issue | None:
+def field_problem(a: Answer) -> Issue | None:
     """The problem of one question, None when it is answered or left to you on purpose."""
     f, note = a.field, a.note
     if note.startswith(ON_PURPOSE) or note.startswith("your resume:"):
@@ -181,7 +181,12 @@ def problems(result: Any, had_resume: bool = False) -> list[Issue]:
     found: list[Issue | None] = []
     if result.stopped:
         found.append(_stopped(result.stopped))
-    found += [_field(a) for a in result.answers]
+    for gap in result.gaps:  # APPLY-26: also when the AI look filled it
+        issue = field_problem(gap.before)
+        if issue is not None:
+            found.append(replace(issue, saw=f"{issue.saw} {gap.line()}",
+                                 answer="filled" if gap.solved else issue.answer))
+    found += [field_problem(a) for a in result.answers]
     if (had_resume and result.answers and not result.stopped
             and not any(a.source == "resume" for a in result.answers)):
         found.append(Issue(UPLOAD, "resume", "Step: attaching the resume. The bot saw no upload "
