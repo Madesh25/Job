@@ -139,7 +139,8 @@ def test_solved_jobs_are_marked_and_the_last_one_closes_the_row():
     w.repo.rows[pid(2)]["Screen verdict"] = "Apply high"  # screened meanwhile
     assert w.fetch().closed == 1
     assert row["values"]["Research"] == "Done"
-    assert "Solved: the text came from copy on freehire.me (Workday)" == row["values"]["What I found"]
+    assert row["values"]["What I found"] == (
+        "Solved: the text came from copy on freehire.me (Workday)")
     # the same problem comes back: the same row, open again
     w.repo.rows[pid(3)] = {k: v for k, v in job(3, role="Platform").items() if k != "page_id"}
     out = w.fetch({pid(3): NO_CAREERS})
