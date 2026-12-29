@@ -127,6 +127,15 @@ RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
 REQUIRED_MARK = re.compile(r"^\s*required\b|\(required\)|\brequired\s*$|\*\s*$", re.I)
 ROCKET_ID_BOX = re.compile(r"\brocket ?id\b")
 OPTIONAL_CONSENT = "an optional consent: left unticked (your rule: only mandatory ones)"
+# APPLY-23 B (29 Dec, MORO): "I consent to the collection, processing and storage of my personal
+# data for recruitment purposes" without a required mark. It is not marketing, so the form may
+# refuse to go without it: named in the report, and never submitted while it is open.
+UNMARKED_CONSENT = ("a consent box about your data that the form does not mark as required: left "
+                    "unticked, look at it yourself")
+ABOUT_YOUR_DATA = re.compile(r"\b(personal data|personal information|data protection|privacy|"
+                             r"gdpr|processing|rodo|danych osobowych|persoonsgegevens)\b")
+ADVERTISING = re.compile(r"\b(marketing|newsletter|talent (?:pool|community)|job alerts?|future|"
+                         r"offers|sms|text messages?)\b")
 ROCKET_ID_NOTE = ("the Rocket ID box: ticked only when the form is sent (your choice), never in "
                   "a dry run")
 
@@ -137,6 +146,9 @@ def consent_answer(f: Field) -> Answer:
         return Answer(f, note=ROCKET_ID_NOTE)
     if f.required or REQUIRED_MARK.search(f.label or ""):
         return Answer(f, value="ticked (required)", option=0, source="consent")
+    text = norm(f.label)
+    if ABOUT_YOUR_DATA.search(text) and not ADVERTISING.search(text):
+        return Answer(f, note=UNMARKED_CONSENT)
     return Answer(f, note=OPTIONAL_CONSENT)
 
 
@@ -1265,6 +1277,16 @@ READ_JS = r"""
     }
     return true;
   };
+  const cookieBox = el => {
+    for (let p = el.parentElement, d = 0; p && p !== document.body && d < 10;
+         p = p.parentElement, d++) {
+      if (p.querySelector('input[type=text], input[type=email], input[type=file], textarea')) {
+        return false;
+      }
+      if (/cookie/i.test(p.textContent || '')) { return true; }
+    }
+    return false;
+  };
   // The site's own job search, menus and header are not the application form.
   const siteSearch = el => !!el.closest('[role=search], nav, header, footer') ||
     // 16 Nov: "search" as a word of the address, not inside a name ("quberesearch...").
@@ -1492,8 +1514,11 @@ READ_JS = r"""
       continue;
     }
     // 17 Nov: a radio button drawn by its label (the input itself invisible) is a choice.
-    if (type !== 'file' && !shown(el) &&
-      !(type === 'radio' && el.labels && [...el.labels].some(shown))) { continue; }
+    // APPLY-23 B (29 Dec, MORO on Workable): a checkbox drawn by its label the same way
+    // (opacity 0) in the form; never the switches of a cookie window.
+    const drawn = el.labels && [...el.labels].some(shown);
+    if (type !== 'file' && !shown(el) && !(drawn && (type === 'radio' ||
+        (type === 'checkbox' && !cookieBox(el))))) { continue; }
     if (siteSearch(el)) { continue; }
     const label = labelOf(el);
     const hint = [el.name, el.id, el.getAttribute('autocomplete')].filter(Boolean).join(' ');
