@@ -29,21 +29,26 @@ COUNT, SEEN, ENVIRONMENT = "Jobs affected", "Last seen", "Environment"
 NEW_COLUMNS = (COUNT, SEEN, ENVIRONMENT)  # left out of a write until the table has them
 _PAGE_ID = re.compile(r"([0-9a-f]{32})(?:\?.*)?$")
 _LINE = re.compile(r"^(?P<state>Open|Solved \d{1,2} [A-Z][a-z]{2}) \[(?P<env>[^\]]*)\] "
-                   r"(?P<label>.+): (?P<link>https://www\.notion\.so/(?P<id>[0-9a-f]{32}))"
+                   r"(?P<label>.+): (?P<link>https?://\S+)"
                    r"(?: \((?P<how>.*)\))?$")
 
 
+NOTION = "https://www.notion.so/"
+
+
 def bare(page_id: str) -> str:
-    return page_id.replace("-", "").lower()
+    """A Notion page id without dashes; a link (a job without a row) stays as it is."""
+    short = page_id.replace("-", "").lower()
+    return short if re.fullmatch(r"[0-9a-f]{32}", short) else page_id
 
 
 def page_link(page_id: str) -> str:
-    return f"https://www.notion.so/{bare(page_id)}"
+    return page_id if page_id.startswith("http") else f"{NOTION}{bare(page_id)}"
 
 
 @dataclass(frozen=True)
 class JobRef:
-    page_id: str
+    page_id: str  # or the job's link when it has no row (a /dryrun with a link)
     label: str  # "Company, Role (place)"
 
 
@@ -62,13 +67,13 @@ class Line:
     solved: str  # "" while open, else "30 Dec"
     env: str
     label: str
-    job: str  # the job's page id without dashes
+    job: str  # the job's page id without dashes, or its link
     how: str = ""
 
     def text(self) -> str:
         head = f"Solved {self.solved}" if self.solved else "Open"
         tail = f" ({self.how})" if self.how else ""
-        return f"{head} [{self.env}] {self.label}: https://www.notion.so/{self.job}{tail}"
+        return f"{head} [{self.env}] {self.label}: {page_link(self.job)}{tail}"
 
 
 def read_line(block_id: str, text: str) -> Line | None:
@@ -76,7 +81,8 @@ def read_line(block_id: str, text: str) -> Line | None:
     if m is None:
         return None
     solved = m["state"].removeprefix("Solved ") if m["state"] != "Open" else ""
-    return Line(block_id, solved, m["env"], m["label"], m["id"], m["how"] or "")
+    return Line(block_id, solved, m["env"], m["label"],
+                m["link"].removeprefix(NOTION), m["how"] or "")
 
 
 Edit = Callable[[list[Line]], None]

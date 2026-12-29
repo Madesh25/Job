@@ -101,10 +101,11 @@ def clean_link(url: str | None) -> str:
 
     link = str(url or "")
     posting = linkedin_posting_id(link)
-    if posting:
-        return f"https://www.linkedin.com/jobs/view/{posting.split(':', 1)[1]}/"
     parts = urlsplit(link)
     host = (parts.hostname or "").lower()
+    if posting:
+        return urlunsplit((parts.scheme, parts.netloc,
+                           f"/jobs/view/{posting.split(':', 1)[1]}/", "", ""))
     if "linkedin." in host or "adzuna." in host:
         return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
     return link
@@ -154,7 +155,7 @@ def source_of(blocks: Iterable[str]) -> str:
     heads = [t for t in blocks if t.startswith(DESCRIPTION_HEADER)]
     text = heads[-1].removeprefix(DESCRIPTION_HEADER).strip(" :") if heads else ""
     text = re.sub(r"\(?https?://\S+", "", text).split("(direct link", 1)[0]
-    return text.replace(", for reading only", "").strip(" (),")[:80]
+    return text.replace(", for reading only", "").rstrip(" (,").strip()[:80]
 
 
 def _found(values: Mapping[str, Any], lines: list[problem_rows.Line]) -> dict[str, Any]:

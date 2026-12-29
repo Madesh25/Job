@@ -332,7 +332,11 @@ def test_a_line_reads_back_as_it_was_written():
             f"https://www.notion.so/{pid(7)} (its page)")
     line = read_line("b", text)
     assert line.text() == text and line.label == "Dune, DevOps: Cloud (Zeist)"
-    assert read_line("b", "a sentence you wrote yourself") is None and bare("AB-c") == "abc"
+    assert read_line("b", "a sentence you wrote yourself") is None
+    assert len(bare("3f43edc2-b0d4-8139-8300-000b8ca7d752")) == 32 and bare("p-1") == "p-1"
+    link = "Open [prod] a form: https://jobs.dune.example/apply/1?gh_jid=7"
+    assert read_line("b", link).job == "https://jobs.dune.example/apply/1?gh_jid=7"
+    assert read_line("b", link).text() == link
 
 
 # ---------------------------------------------------------------------- the report counts all
