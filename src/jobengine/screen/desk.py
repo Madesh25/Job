@@ -878,8 +878,9 @@ class Desk:
         assert self.repo is not None
         ref, today = self.reference(), self.today()
         rows = pending_rows(self.repo)
+        marks = self._marks()
 
-        def key(row: JobRow) -> tuple[int, int, int, int]:
+        def key(row: JobRow) -> tuple[int, int, int, int, int]:
             tier, top, score = rank_key(row, ref, today)
             newer = 0 if old_job_age(row, today) is not None else 1  # F25-05: old jobs last
             # F26-08 (7 Dec, Full test 1 C-06): "newer" came before the verdict, so a fresh
@@ -887,7 +888,12 @@ class Desk:
             # inside it the fresh jobs come first, and an old job still never comes before a
             # fresh one of the same verdict.
             # A company that got Irish permits last year likely sponsors again (feature 6).
-            return tier, newer, top, score + (2 if self.irish_permits(row) else 0)
+            # FETCH-44 (29 Dec): with the same verdict a job the autopilot can apply to comes
+            # first; a job with a difficult form only comes later, it is never dropped.
+            auto = self.way_of(row.page_id, row.url, row.company, marks).way \
+                == form_finder.AUTOPILOT
+            return (tier, newer, int(auto), top,
+                    score + (2 if self.irish_permits(row) else 0))
 
         return sorted(rows, key=key, reverse=True)
 
@@ -4924,6 +4930,7 @@ class Desk:
             today=now.date(), jobs=jobs, contacts=contacts, ledger=ledger,
             issues=issue_log.week(self.state, monday), previous=previous,
             ways=self._week_ways(jobs, monday),
+            ways_before=self._week_ways(jobs, monday - timedelta(days=7)),
             spot_notes=spot_check.notes(self.state), form_issues=forms,
             fetch=filter_watch.week_of(self.state.get(filter_watch.KEY), monday),
             boards=self.state.get(board_watch.KEY),
@@ -6328,12 +6335,16 @@ class Desk:
             return [Reply("No new companies to suggest. After each /fetch, companies with jobs "
                           "for your roles that are not in Target Companies show up here.")]
         key, item = items[0]
-        url, platform = discover.site_of(item.get("urls") or [])
+        url, platform = discover.careers_of(item)
         roles = item.get("roles") or []
         shown = "; ".join(roles[:discover.MAX_ROLES])
         more = f" and {len(roles) - discover.MAX_ROLES} more" if len(roles) > discover.MAX_ROLES \
             else ""
-        if url and platform not in ("Unknown", "Custom"):
+        if platform in form_finder.FILLABLE.values():  # FETCH-44
+            fits = item.get("fits")
+            site = (f"Form: {platform}, the autopilot can fill it. Its own job list: {url}"
+                    + (f"\nOpen jobs there that fit: {fits}" if fits is not None else ""))
+        elif url and platform not in ("Unknown", "Custom"):
             site = f"Job board: {platform}, {url} (every /fetch can read it)"
         elif url:
             site = f"Site: {url} (the next /fetch looks for its job board there)"
@@ -6375,7 +6386,7 @@ class Desk:
             if add_link.known_company(name, [c.name for c in self.reference().companies]):
                 discover.drop(self.state, key)
                 continue
-            url, _platform = discover.site_of(item.get("urls") or [])
+            url, _platform = discover.careers_of(item)
             country = next((c for c in item.get("countries") or [] if c in add_link.COUNTRIES),
                            None)
             note = (f"Added by /newcompanies (Add all) on {self.today().isoformat()}: jobs "
@@ -6422,7 +6433,7 @@ class Desk:
             discover.drop(self.state, key, never_again=True)
             return [Reply(f"OK: {item.get('name')} is not suggested again."),
                     *self.newcompanies_command()]
-        url, _platform = discover.site_of(item.get("urls") or [])
+        url, _platform = discover.careers_of(item)
         country = next((c for c in item.get("countries") or [] if c in add_link.COUNTRIES), None)
         note = (f"Added by /newcompanies on {self.today().isoformat()}: jobs seen through "
                 f"{', '.join(item.get('boards') or [])}")

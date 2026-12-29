@@ -90,6 +90,7 @@ class AuditInput:
     # F26-13: Error Log rows of the week by Level (None: no Error Log here)
     error_rows: Mapping[str, int] | None = None
     ways: Mapping[str, int] = field(default_factory=dict)  # APPLY-25: "Autopilot" -> jobs
+    ways_before: Mapping[str, int] = field(default_factory=dict)  # the week before (FETCH-44)
 
 
 @dataclass
@@ -230,16 +231,19 @@ def settled(jobs: Iterable[dict[str, Any]], today: date) -> Funnel:
     return funnel
 
 
-def way_lines(ways: Mapping[str, int], week: Mapping[str, float]) -> list[str]:
+def way_lines(ways: Mapping[str, int], week: Mapping[str, float],
+              before: Mapping[str, int] | None = None) -> list[str]:
     """APPLY-25: who fills the forms of this week's jobs, and how the bot's forms went."""
     from jobengine.apply.form_finder import AUTOPILOT, WAYS
 
     out = []
     total = sum(ways.values())
+    old = sum((before or {}).values())
+    was = (f" (the week before: {pct((before or {}).get(AUTOPILOT, 0) / old)})" if old else "")
     if total:
         out.append("- Who fills the form (this week's jobs to review): "
                    + ", ".join(f"{w} {ways.get(w, 0)}" for w in WAYS)
-                   + f"; the autopilot share is {pct(ways.get(AUTOPILOT, 0) / total)}")
+                   + f"; the autopilot share is {pct(ways.get(AUTOPILOT, 0) / total)}{was}")
     done, partly, blocked = (int(week.get(f"autopilot.{k}", 0))
                              for k in ("complete", "partly", "blocked"))
     if done + partly + blocked:
@@ -272,7 +276,7 @@ def scorecard(data: AuditInput, monday: date, sunday: date) -> tuple[list[str], 
         f"{_n(week.get('mails_sent', 0))} mails sent, {_n(week.get('replies', 0))} replies, "
         f"AI about ${week.get('cost', 0):.2f}",
     ]
-    lines += way_lines(data.ways, week)
+    lines += way_lines(data.ways, week, data.ways_before)
     props = {"Applied": applied, "Replies": int(week.get("replies", 0)),
              "Interviews": interviews, "Reply rate": round(group.rate, 4),
              "Mails sent": int(week.get("mails_sent", 0)), "AI cost": round(week.get("cost", 0), 2)}

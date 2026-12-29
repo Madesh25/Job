@@ -354,6 +354,7 @@ class SweepSummary:
     backfilled: list[str] = field(default_factory=list)  # sweep/backfill.py
     alert_emails: int | None = None  # email alerts read (None: the source did not run)
     site_missed: list[str] = field(default_factory=list)  # sweep/discover.py
+    form_employers: list[str] = field(default_factory=list)  # FETCH-44: found this /fetch
     new_companies: int = 0  # new suggestions for /newcompanies (sweep/discover.py)
     learned_boards: int = 0  # learned job boards read in this /fetch (sweep/auto_boards.py)
     # 13 Nov (fetch idea 3): new alert jobs per alert sender: [too old, all]
@@ -626,6 +627,9 @@ class SweepSummary:
         if self.new_companies:
             lines += ["", f"\U0001F50E New companies hiring for your roles, not in Target "
                           f"Companies: {self.new_companies}. /newcompanies to add them"]
+        if self.form_employers:  # FETCH-44
+            lines += ["", f"\U0001F916 Companies whose form the autopilot can fill: "
+                          f"{'; '.join(self.form_employers[:8])}. /newcompanies to add them"]
         if self.learned_boards or self.boards_learned:
             new = (f"; new: {', '.join(self.boards_learned[:5])}"
                    + (f" and {len(self.boards_learned) - 5} more"

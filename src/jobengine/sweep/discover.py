@@ -78,6 +78,14 @@ def site_of(urls: Iterable[str]) -> tuple[str, str]:
     return "", "Unknown"
 
 
+def careers_of(item: dict[str, Any]) -> tuple[str, str]:
+    """(Careers URL, ATS platform) of a suggestion: the job list found for it (FETCH-44), else
+    what its links show."""
+    if item.get("form_url"):
+        return str(item["form_url"]), str(item.get("form") or "Custom")
+    return site_of(item.get("urls") or [])
+
+
 @dataclass
 class Found:
     new: dict[str, dict[str, Any]] = field(default_factory=dict)  # key -> item
@@ -154,20 +162,24 @@ def skipped(state: Any) -> list[str]:
 
 def suggestions(state: Any, companies: list[TargetCompany]) -> list[tuple[str, dict[str, Any]]]:
     """The open suggestions, best first: a company on a visa sponsor list (they hire from
-    abroad; Phase 22 Q-12: a plain recruiter came first), then a readable job board, then more
-    roles, then newest."""
+    abroad; Phase 22 Q-12: a plain recruiter came first), then a form the autopilot can fill
+    (FETCH-44), then a readable job board, then more roles, then newest."""
     if state is None:
         return []
+    from jobengine.apply.form_finder import FILLABLE
+
     known = {company_key(c.name) for c in companies}
     turned_down = set(skipped(state))
     items = ((state.get(KEY) or {}).get("items")) or {}
     open_items = [(k, v) for k, v in items.items() if k not in known and k not in turned_down]
 
-    def order(kv: tuple[str, dict[str, Any]]) -> tuple[int, int, int]:
-        _url, platform = site_of(kv[1].get("urls") or [])
+    def order(kv: tuple[str, dict[str, Any]]) -> tuple[int, int, int, int]:
+        _url, platform = careers_of(kv[1])
+        fills = platform in FILLABLE.values()  # FETCH-44: the autopilot can fill its form
         readable = platform not in ("Unknown", "Custom")
         sponsor = bool(kv[1].get("sponsor"))  # on a visa sponsor list: they hire from abroad
-        return (0 if sponsor else 1, 0 if readable else 1, -len(kv[1].get("roles") or []))
+        return (0 if sponsor else 1, 0 if fills else 1, 0 if readable else 1,
+                -len(kv[1].get("roles") or []))
 
     open_items.sort(key=lambda kv: kv[1].get("last", ""), reverse=True)  # newest first, then
     return sorted(open_items, key=order)  # stable: newest stays first within the same order
