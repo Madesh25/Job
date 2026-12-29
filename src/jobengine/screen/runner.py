@@ -649,6 +649,17 @@ def remote_rescreen(deps: ScreenDeps) -> list[JobRow]:
 SKIP_REASON_CLEAN_KEY = "screen.skip_reason_clean"  # bot_state: {"done": true}
 
 
+def _clean_up(step: Callable[[], Any]) -> Any:
+    """LOG-21 F (29 Dec): a one-time clean-up never stops the screening. In the new prod table
+    Notion refused its filter (no option "Fully remote") and nothing was screened. It is tried
+    again at the next /screen."""
+    try:
+        return step()
+    except http.HttpError as exc:
+        log.warning("a clean-up before the screening was left out: %s", exc)
+        return None
+
+
 def clean_skip_reasons(deps: ScreenDeps) -> int:
     """Once: an old Skip reason on a job whose verdict is no longer Skip is cleared."""
     assert deps.repo is not None
@@ -682,8 +693,8 @@ def screen_pending(
         return summary
     used = daily.used_today(deps.state, today)
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
-    again = remote_rescreen(deps)
-    clean_skip_reasons(deps)
+    again: list[JobRow] = _clean_up(lambda: remote_rescreen(deps)) or []
+    _clean_up(lambda: clean_skip_reasons(deps))
     every = unscreened_rows(deps, today)
     first = {r.page_id for r in again}
     full = described(deps.state)

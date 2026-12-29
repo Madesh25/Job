@@ -31,6 +31,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from jobengine.notion_repo import JobsRepo, select_filter
 from jobengine.sweep import fulltext
@@ -134,6 +135,18 @@ def waiting_boards(sender_boards: dict[str, str], blocked: tuple[str, ...]) -> t
         if name and name not in names:
             names.append(name)
     return tuple(names)
+
+
+def option_boards(s: Any) -> tuple[str, ...]:
+    """The Board options the bot's filters name (/health, LOG-21 F)."""
+    from jobengine.sweep import tidy_links
+    from jobengine.sweep.fulltext import blocked_hosts
+    from jobengine.sweep.sources import freehire
+
+    names = waiting_boards((s.sweep.get("gmail") or {}).get("sender_boards") or {},
+                           tuple(blocked_hosts(s)))
+    return tuple(dict.fromkeys([*names, *SNIPPET_BOARDS, *tidy_links.SEARCH_PAGES,
+                                freehire.BOARD]))
 
 
 class Pool:

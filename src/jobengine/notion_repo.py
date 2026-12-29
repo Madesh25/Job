@@ -518,11 +518,18 @@ class NotionClient:
             try:
                 data = self.request("POST", path, payload, params)
             except http.HttpError as exc:
-                if not params or exc.status != 400:
+                if exc.status != 400:
                     raise
-                log.warning("filter_properties rejected, reading all properties instead")
+                name = table_name(data_source_id, self._s)
+                if not params:
+                    raise http.HttpError(f"Notion table {name}: {exc}", 400) from None
                 params = None
-                data = self.request("POST", path, payload, params)
+                try:
+                    data = self.request("POST", path, payload, params)
+                except http.HttpError as again:  # not the columns: the filter is refused
+                    raise http.HttpError(f"Notion table {name}: {again}", again.status) from None
+                log.warning("Notion refused the column list for table %s, all columns are read "
+                            "instead: %s", name, exc)
             yield from data.get("results") or []
             if not data.get("has_more"):
                 return
@@ -538,6 +545,16 @@ def page_values(page: dict[str, Any]) -> dict[str, Any]:
 NEW_JOB_COLUMNS = ("Contacts to find",)
 
 
+def table_name(data_source_id: str, s: Settings) -> str:
+    """"job_opportunities" for a data source id of the config, else the id (LOG-21 D)."""
+    wanted = data_source_id.replace("-", "")
+    for group in (s.notion_write, s.notion_read):
+        for name, value in group.items():
+            if str(value).replace("-", "") == wanted:
+                return str(name)
+    return data_source_id
+
+
 class NotionJobsRepo:
     def __init__(self, client: NotionClient, data_source_id: str):
         self.client = client
@@ -545,6 +562,13 @@ class NotionJobsRepo:
         self._years_type: str | None = None
         self._columns: set[str] | None = None
         self._lock = threading.Lock()
+
+    def missing_options(self, wanted: dict[str, tuple[str, ...]]) -> list[str]:
+        """/health: the select options the code filters on that this table does not have."""
+        from jobengine import table_options
+
+        schema = self.client.request("GET", f"/data_sources/{self.data_source_id}")
+        return table_options.missing(schema, wanted)
 
     def _props(self, plan: dict[str, Any]) -> dict[str, Any]:
         """Property payloads. "Years required" is text ("2-3 years") unless this database

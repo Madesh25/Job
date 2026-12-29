@@ -8,6 +8,7 @@ from typing import Any
 from jobengine.config_store import ConfigStore
 
 STAMP_KEY = "last_strategy_update"
+BLOCKED = "/fetch is blocked"  # how every message of a closed gate starts
 
 
 def last_update(config: ConfigStore, state: Any = None, s: Any = None) -> date | None:
@@ -23,6 +24,23 @@ def last_update(config: ConfigStore, state: Any = None, s: Any = None) -> date |
     return stamped if updated is None or stamped > updated else updated
 
 
+def _what_to_do(state: Any) -> str:
+    """LOG-21 B (29 Dec): after /update the message still said "Run /update first"; the tips
+    of that review were open."""
+    from jobengine.strategy.runner import RUN_KEY, undecided
+
+    try:
+        left = undecided((state.get(RUN_KEY) if state is not None else None) or {})
+    except Exception:  # Bot State did not answer: the short text
+        left = 0
+    if left:
+        tips = "1 tip of your /update review waits" if left == 1 else (
+            f"{left} tips of your /update review wait")
+        return (f"{tips} for Adopt or Reject; /fetch opens when every tip is decided. /update "
+                "shows them.")
+    return "Run /update first."
+
+
 def strategy_gate(config: ConfigStore, today: date, state: Any = None,
                   s: Any = None) -> str | None:
     """None when the sweep may run, otherwise the message explaining why not.
@@ -33,12 +51,12 @@ def strategy_gate(config: ConfigStore, today: date, state: Any = None,
     refresh_days = config.get_int("strategy_refresh_days")
     if updated is None or refresh_days is None:
         return (
-            "/fetch is blocked: Config last_strategy_update or strategy_refresh_days is "
-            "missing or invalid. Run /update first."
+            f"{BLOCKED}: Config last_strategy_update or strategy_refresh_days is "
+            f"missing or invalid. {_what_to_do(state)}"
         )
     if (today - updated).days > refresh_days:
         return (
-            f"/fetch is blocked: strategy last updated {updated.isoformat()}, "
-            f"older than {refresh_days} days. Run /update first."
+            f"{BLOCKED}: strategy last updated {updated.isoformat()}, "
+            f"older than {refresh_days} days. {_what_to_do(state)}"
         )
     return None
