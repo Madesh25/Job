@@ -392,12 +392,14 @@ def _may_lack_body(row: IndexRow, full: bool = False) -> bool:
 def _lacks(repo: Any, page_id: str, job: Job, full_min: int) -> bool:
     """The row's page needs this posting's description: an empty page, or (for a full
     description) a page whose newest description is not a full one."""
+    from jobengine.screen.runner import says_more
     from jobengine.sweep.crossmatch import _has_full
 
     if job.description_is_snippet or len(job.description or "") < full_min:
         return not repo.has_body(page_id)
     try:
-        return not _has_full(repo.read_body(page_id), full_min)
+        body = repo.read_body(page_id)
+        return not _has_full(body, full_min) and says_more(body, job.description)
     except Exception:  # Notion did not answer: the next sweep tries again
         log.info("page of %s not read: its description is added next time", page_id)
         return False

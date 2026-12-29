@@ -1197,6 +1197,8 @@ waits for `/jd` is in the Notion table "JD research: why the description was not
 - Text a person wrote in a row is never changed. A row Notion refuses is tried again next time, and
   the Error Log says it. `/health` names a column the table lacks (`Jobs affected`, `Last seen`,
   `Environment`); until it has them they are left out of the write.
+- A text without one requirement (SCREEN-20) is only an introduction: screening leaves the job
+  Unscreened, it waits for a longer text, and the 7-day rate does not count it.
 - The `/fetch` report counts all new jobs and gives every reason (before: the first 80 and 30).
 
 ### Workable's limit, and jobs that are open again (FETCH-40, 28 Dec)

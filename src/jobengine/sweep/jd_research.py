@@ -52,6 +52,7 @@ UNCLEAR = "Not clear yet"
 NOT_REACHED = ("not looked up on the company's site yet: the time, the searches or the browser "
                "pages of this run ran out before this job")
 NO_REASON = "no full description on its page, and no look-up of the company's site is recorded"
+ONLY_INTRO = "only an introduction: the text on its page names no requirement"
 _HTTP = re.compile(r"HTTP \d{3}|no answer", re.I)
 
 
@@ -142,8 +143,12 @@ def problem_of(row: JobRow, reason: str) -> problem_rows.Problem:
 
 def note_on_page(blocks: Iterable[str]) -> str:
     """The newest "Company site check (date): ..." of a job's page, "" when it has none."""
+    from jobengine.screen.runner import only_introduction
     from jobengine.sweep.job_links import NOTE
 
+    blocks = list(blocks)
+    if only_introduction(blocks):  # SCREEN-20
+        return ONLY_INTRO
     notes = [text for text in blocks if text.startswith(NOTE)]
     return notes[-1] if notes else ""
 

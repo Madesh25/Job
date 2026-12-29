@@ -70,6 +70,7 @@ from jobengine.screen.runner import (
     description,
     find_row,
     job_row,
+    only_introduction,
     pending_rows,
     scope_text,
     screen_one,
@@ -78,7 +79,7 @@ from jobengine.screen.runner import (
     waiting_for_jd,
     work_counts,
 )
-from jobengine.screen.tiering import days_old, fresh, rank_key
+from jobengine.screen.tiering import FEW_REQUIREMENTS_NOTE, days_old, fresh, rank_key
 from jobengine.screen.visa import agency_by_name
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.strategy import runner as strategy_runner
@@ -1025,6 +1026,8 @@ class Desk:
         """The match lines of a card. With no full description nothing was matched, so the
         card says so instead of showing an empty match as "Gaps: none"."""
         _jd, kind = description(body)
+        if only_introduction(body) and not row.gaps:  # SCREEN-20
+            return [f"Match: {FEW_REQUIREMENTS_NOTE}"]
         if kind != "full" and not any(counts.values()) and not row.gaps:
             return [NO_FULL_JD]
         if not any(counts.values()) and not row.gaps:
@@ -1118,7 +1121,9 @@ class Desk:
         _jd, kind = description(body)
         counts = match_counts(body)
         adzuna = adzuna_only(row, kind)
-        if kind != "full" and not any(counts.values()) and not row.gaps:
+        if only_introduction(body) and not row.gaps:  # SCREEN-20: not "Gaps: none"
+            match = [f"Why: {FEW_REQUIREMENTS_NOTE}"]
+        elif kind != "full" and not any(counts.values()) and not row.gaps:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:

@@ -2597,6 +2597,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         """FETCH-18 step 2 (your decision, 23 Dec): the company's site gave nothing, so a copy
         on an allowed public job board is read, for reading and screening only. The row's URL
         stays: auto-apply never opens the copy (copy_boards.py)."""
+        from jobengine.screen.runner import says_more
         from jobengine.sweep import copy_boards
 
         if not copy_boards.allowed(deps.s):
@@ -2604,8 +2605,8 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         found = copy_boards.find(deps.s, deps.page, company, role, city, country,
                                  _full_min(deps), fulltext.blocked_hosts(deps.s), seen,
                                  posting_ids)
-        if found is None:
-            return None
+        if found is None or not says_more(deps.repo.read_body(page_id), found.text):
+            return None  # SCREEN-20: nor the introduction that is on the page already
         with lock:
             result.waiting.pop(page_id, None)  # it has a description now
             deps.repo.append_body(page_id, copy_boards.blocks(found))
