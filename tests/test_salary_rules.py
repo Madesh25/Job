@@ -38,8 +38,8 @@ def test_no_range_takes_the_config_figure_and_never_below_the_visa_minimum():
                                                "your Notion Config figure for Poland")
     low = salary.expected(S, CONFIG, {"Country": "Netherlands",
                                       "Salary": "40000 - 50000 EUR (Adzuna)"})
-    # EUR 4,357 a month x 12 x 1.1 = 57,512: rounded up
-    assert low.money.text() == "EUR 58,000 a year" and low.how.endswith("plus 10%")
+    # EUR 4,523 a month (2027) x 12 x 1.1 = 59,704: rounded up
+    assert low.money.text() == "EUR 60,000 a year" and low.how.endswith("plus 10%")
     assert salary.expected(S, CONFIG, {"Country": "Ireland"}) is None
     assert salary.missing_figure(CONFIG, "Ireland") and not salary.missing_figure(CONFIG,
                                                                                   "Poland")

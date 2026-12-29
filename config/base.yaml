@@ -176,10 +176,11 @@ apply_pack:
     Netherlands:
       permit: "I qualify as a Highly Skilled Migrant; a recognised IND sponsor can hire me
         without a labour market test."
-      salary_floor: "EUR 4,357 a month gross, about EUR 52,300 a year before holiday pay
-        (Highly Skilled Migrant minimum under 30, 2026)"
+      salary_floor: "EUR 4,523 a month gross, about EUR 54,300 a year before holiday pay
+        (Highly Skilled Migrant minimum under 30, from 1 January 2027)"
       # FEAT-04 (8 Dec): the expected salary is never below this plus 10% (apply/salary.py).
-      visa_min: {amount: 4357, currency: EUR, period: month}
+      # 2027 (29 Dec): 4,523 a month under 30, 6,168 from 30 (4,357 in 2026). Every January.
+      visa_min: {amount: 4523, currency: EUR, period: month}
     Ireland:
       permit: "I need an Irish employment permit. DevOps is on the Critical Skills Occupations
         List: a Critical Skills Employment Permit (from EUR 40,904 with a relevant degree,
