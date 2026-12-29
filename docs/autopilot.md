@@ -270,3 +270,20 @@ Your decision: "If the bot can do it by itself, let it do it by itself. If it ca
 - `/pending autopilot`, `/pending assisted` and `/pending byhand` show one group.
 - The weekly audit counts the groups and how many autopilot forms were filled completely (goal: 8 to
   9 of 10).
+
+## The AI looks at the page (APPLY-26, 29 Dec, `apply/form_look.py`)
+
+A backup, off until Notion Config `apply.look` = true. The usual code fills the form first. Only when a
+question that has an answer is still open, or a question could not be read, one Claude call gets a
+picture of the page, these questions and the numbered controls around them. It answers with steps from a
+fixed set: open a list, choose, tick, type the answer again, read a question's words, decline a cookie
+window, scroll. The bot checks each step, does it, and reads the fields back. At most 2 rounds and 75
+seconds for a form.
+
+- Only an option that the code matches to your answer is taken. An option in other words is shown to you
+  as a suggestion. A question without an answer of yours is not sent; it comes to you.
+- Submit, Next, Accept, a login, an upload and a link are never pressed, whatever the AI says.
+- The boxes that hold your answers are painted over in the picture.
+- Every gap goes to Auto-apply issues, also when it was filled, with what the look did.
+- `apply.look_cap`: the most it may cost in a month, in dollars (1 when not set). `model.look`: the
+  Claude model (Haiku when not set). The dry run's report says what the look of that form cost.

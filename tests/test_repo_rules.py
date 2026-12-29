@@ -475,6 +475,27 @@ def test_the_form_bot_never_presses_a_button_or_submits():
 
 
 FORM_SUBMIT = "src/jobengine/apply/form_submit.py"
+FORM_LOOK = "src/jobengine/apply/form_look.py"
+
+
+def test_the_ai_look_presses_one_checked_control_and_never_submit():
+    """APPLY-26 (your request, 29 Dec: choose, tick, open a list, decline cookies): one function
+    presses, after CHECK_JS let the control through; no key, no submit, no Sending."""
+    text = (ROOT / FORM_LOOK).read_text(encoding="utf-8")
+    start = text.index("def _press(")
+    press = text[start:text.index("\ndef ", start + 5)]
+    rest = text.replace(press, "")
+    assert FORM_BOT_FORBIDDEN.findall(rest) == []
+    assert re.findall(r"\.click\(", press) == [".click(", ".click("]  # the one or the other
+    assert press.index("evaluate(CHECK_JS") < press.index("return False") < press.index(
+        ".click(")
+    assert "requestSubmit" not in text and "Sending" not in text and "sending" not in text
+    assert "playwright" not in text
+    check = text[text.index('CHECK_JS = r"""'):text.index("# Whether the form holds")]
+    for word in ("submit", "apply", "send", "next", "sign", "account", "accept", "upload"):
+        assert word in check.split("const NEVER", 1)[1].split(";", 1)[0]
+    assert "if (el.closest('a[href]')) { return 'a link'; }" in check
+    assert "el.type === 'submit' && el.form" in check
 
 
 def test_only_form_submit_presses_one_button_after_its_checks():
@@ -483,7 +504,8 @@ def test_only_form_submit_presses_one_button_after_its_checks():
     for path in src_files():
         rel = path.relative_to(ROOT).as_posix()
         # autofill.py: the bookmark's JavaScript, which you run in your own browser.
-        if rel in (FORM_BOT, FORM_SUBMIT, "src/jobengine/apply/autofill.py"):
+        # form_look.py: its own test below (APPLY-26).
+        if rel in (FORM_BOT, FORM_SUBMIT, FORM_LOOK, "src/jobengine/apply/autofill.py"):
             continue
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\.click\(|requestSubmit|Sending\(\)", text), rel
