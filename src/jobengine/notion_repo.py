@@ -13,13 +13,13 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from jobengine import http
-from jobengine.safety import SafetyError, notion_write_target
+from jobengine.safety import SafetyError, jd_research_write_target, notion_write_target
 from jobengine.settings import Settings
 from jobengine.sweep.dedupe import IndexRow, parse_posting_ids
 from jobengine.sweep.models import TargetCompany
@@ -1328,6 +1328,74 @@ class NotionTable:
                 self.client.request("PATCH", f"/pages/{page['id']}", body)
                 return str(page["id"])
         return self.create({**match, **props, **(new or {})})
+
+
+class ProblemTable(NotionTable):
+    """A table with one row for each problem and its jobs on the row's page
+    (track/problem_rows.py). A column the table does not have yet is left out of a write."""
+
+    def __init__(self, client: NotionClient, data_source_id: str, types: dict[str, str]):
+        super().__init__(client, data_source_id, types)
+        self._have: set[str] | None = None
+
+    def _columns(self) -> set[str]:
+        if self._have is None:
+            schema = self.client.request("GET", f"/data_sources/{self.data_source_id}")
+            self._have = set(schema.get("properties") or {})
+        return self._have
+
+    def missing_columns(self) -> list[str]:
+        """/health: the columns the bot fills that the table does not have."""
+        return [name for name in self.types if name not in self._columns()]
+
+    def _known(self, props: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in props.items() if name in self._columns()}
+
+    def page_rows(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(str(page["id"]), page_values(page))
+                for page in self.client.query(self.data_source_id)]
+
+    def create(self, props: Mapping[str, Any], lines: list[str] | None = None) -> str:
+        return super().create(self._known(props), lines)
+
+    def update(self, page_id: str, props: Mapping[str, Any]) -> None:
+        body = {"properties": {name: notion_value(self.types[name], value)
+                               for name, value in self._known(props).items()
+                               if value is not None}}
+        if body["properties"]:
+            self.client.request("PATCH", f"/pages/{page_id}", body)
+
+    def lines(self, page_id: str) -> list[tuple[str, str]]:
+        return NotionJobsRepo(self.client, self.data_source_id).body_blocks(page_id)
+
+    def add_lines(self, page_id: str, lines: list[str]) -> None:
+        for start in range(0, len(lines), BLOCKS_PER_REQUEST):
+            self.client.request("PATCH", f"/blocks/{page_id}/children", {
+                "children": paragraph_blocks(lines[start:start + BLOCKS_PER_REQUEST])})
+
+    def set_line(self, block_id: str, text: str) -> None:
+        self.client.request("PATCH", f"/blocks/{block_id}",
+                            {"paragraph": {"rich_text": rich_text(text)}})
+
+    def delete_line(self, block_id: str) -> None:
+        self.client.request("DELETE", f"/blocks/{block_id}")
+
+
+# FETCH-43 (29 Dec): the work list of the jobs without a description.
+JD_RESEARCH_TYPES = {
+    "Job": "title", "Company": "rich_text", "Role": "rich_text", "Place": "rich_text",
+    "Board": "rich_text", "Saved link": "url", "Job row": "url", "Found by /fetch": "date",
+    "What the bot wrote": "rich_text", "Root cause": "select", "Research": "select",
+    "Researcher": "select", "What I found": "rich_text", "Jobs affected": "number",
+    "Last seen": "date", "Environment": "multi_select",
+}
+
+
+def jd_research_table(s: Settings, client: NotionClient) -> ProblemTable | None:
+    """The table "JD research: why the description was not found", or None when this bot does
+    not write it (your PC)."""
+    target = jd_research_write_target(s)
+    return ProblemTable(client, target, JD_RESEARCH_TYPES) if target else None
 
 
 def _same_value(have: Any, want: Any) -> bool:

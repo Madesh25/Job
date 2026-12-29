@@ -344,6 +344,7 @@ class SweepSummary:
     new_full: int = 0  # ... with a full description
     new_without: list[str] = field(default_factory=list)  # "Company, Role (place): why"
     new_without_ids: list[str] = field(default_factory=list)  # their page ids (FETCH-26)
+    research_line: str = ""  # FETCH-43: what went into the table "JD research"
     # FETCH-26 A: new jobs of the last 7 days with a description, and all of them.
     rate_full: int = 0
     rate_total: int = 0
@@ -526,7 +527,9 @@ class SweepSummary:
             lines.append(f"\U0001F4C4 {self.rate_line()}")
             if self.new_without:
                 lines.append("Without one (they wait for /jd, with the reason):")
-                lines.extend(f"- {job}" for job in self.new_without[:30])
+                lines.extend(f"- {job}" for job in self.new_without)
+            if self.research_line:
+                lines.append(self.research_line)
         if self.direct_links_tried:
             done = max(0, self.direct_links_tried - self.direct_links_again)
             lines.append(f"\U0001F3AF Own job link found on the company's site (screening reads "

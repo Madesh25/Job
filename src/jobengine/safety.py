@@ -172,6 +172,13 @@ def connections_write_target(s: Settings) -> str | None:
     return s.notion_read.get("linkedin_connections")
 
 
+def jd_research_write_target(s: Settings) -> str | None:
+    """"JD research: why the description was not found" (FETCH-43), your request of 29 Dec: one
+    work list for DEV and prod, like the other shared tables. It holds job names and reasons
+    only. The PC bot does not write it. DRY_RUN does not matter, as for the Run Log."""
+    return s.notion_read.get("jd_research") if s.app_env in ("dev", PROD) else None
+
+
 def llm_allowed(s: Settings) -> bool:
     """LLM calls need ANTHROPIC_API_KEY. DRY_RUN does not block them: they cost cents and
     nothing can be tested without them. DRY_RUN blocks Gmail writes, Drive writes and paid
