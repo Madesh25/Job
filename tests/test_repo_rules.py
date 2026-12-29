@@ -446,6 +446,19 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     assert "!b.closest('a[href]')" in popup and "if (known) { return ''; }" in popup
     assert "const APPLY = /^(apply|" in popup
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", popup)
+    # APPLY-20 part C (your yes, 29 Dec): the seventh, one real mouse click on JustJoin IT's switch
+    # "Attach a message for the employer", which SWITCH_JS marked. SWITCH_JS itself presses nothing.
+    start = rest.index("def _press_switch(")
+    end = rest.index("\ndef ", start)
+    switch, rest = rest[start:end], rest[:start] + rest[end:]
+    assert FORM_BOT_FORBIDDEN.findall(switch) == [".click("]
+    assert 'page.locator("[data-je-switch]").first.click(' in switch
+    assert switch.index("if not page.evaluate(SWITCH_JS)") < switch.index(".click(")
+    start = rest.index('SWITCH_JS = r"""')
+    mark = rest[start:rest.index('"""', start + len('SWITCH_JS = r"""'))]
+    assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in mark
+    assert mark.count("/^attach a message( for the employer)?$/i") == 2
+    assert "target.type === 'submit' || target.closest('a[href]')" in mark
     start = rest.index('OPEN_JS = r"""')
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]
