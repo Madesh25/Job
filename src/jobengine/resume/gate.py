@@ -126,6 +126,26 @@ def _label_ok(label: str, original: SkillRow, reference: Reference) -> bool:
     return bool(term and term.backs and canon(term.truthful_equivalent) == canon(original.label))
 
 
+# RESUME-14 (your rule of 29 Dec): tools similar to a skill of yours, in a row of their own.
+FAMILIAR = "Familiar with"
+MAX_FAMILIAR = 4
+
+
+def familiar_row(plan: Plan) -> PlanRow | None:
+    return next((r for r in plan.skills_also if r.label == FAMILIAR), None)
+
+
+def familiar_errors(plan: Plan, reference: Reference) -> list[str]:
+    row = familiar_row(plan)
+    if row is None:
+        return []
+    errors = [f"skills: {i!r} is not similar to a skill of yours" for i in row.items
+              if reference.similar_tool(i) is None]
+    if len(row.items) > MAX_FAMILIAR:
+        errors.append(f"skills: more than {MAX_FAMILIAR} tools under {FAMILIAR!r}")
+    return errors
+
+
 def skill_errors(master: MasterResume, plan: Plan, reference: Reference) -> list[str]:
     errors: list[str] = []
     if len(plan.skills_main) < MIN_MAIN_ROWS:
@@ -147,9 +167,12 @@ def skill_errors(master: MasterResume, plan: Plan, reference: Reference) -> list
             item = next(i for r in plan.skills_main + plan.skills_also for i in r.items
                         if item_key(i) == key)
             errors.append(f"skills: {item!r} appears twice")
+    errors += familiar_errors(plan, reference)
     for row in plan.skills_main + plan.skills_also:
         if not row.items:
             errors.append(f"skills: row {row.label!r} has no items")
+        if row is familiar_row(plan):
+            continue
         if row.label.casefold() not in original_labels:
             original = identify_row(row, originals)
             if original is None:
@@ -161,6 +184,10 @@ def skill_errors(master: MasterResume, plan: Plan, reference: Reference) -> list
         for item in row.items:
             key = item_key(item)
             if key in master_items or key in forced:
+                continue
+            if reference.similar_tool(item) is not None:
+                errors.append(f"skills: {item!r} is only similar to a skill of yours: it goes "
+                              f"under {FAMILIAR!r} only")
                 continue
             if reference.is_known_gap(item):
                 errors.append(f"skills: {item!r} is a known gap in Term Map ((none))")
@@ -253,6 +280,7 @@ class Changes:
     bullets: int = 0
     skills: list[str] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
+    familiar: list[str] = field(default_factory=list)  # RESUME-14
     # One line per edited bullet for people: 'XERAGO bullet 2: "cloud" -> "AWS cloud"'.
     bullet_notes: list[str] = field(default_factory=list)
 
@@ -265,7 +293,9 @@ def summarise(master: MasterResume, plan: Plan) -> Changes:
     """What changed against the master, for Resume Log and the Telegram caption."""
     out = Changes()
     originals = master.skills_main + master.skills_also
-    plan_rows = plan.skills_main + plan.skills_also
+    own = familiar_row(plan)
+    out.familiar = list(own.items) if own is not None else []
+    plan_rows = [r for r in plan.skills_main + plan.skills_also if r is not own]
     plan_items = {item_key(i): i for r in plan_rows for i in r.items}
     master_items = {item_key(i): i for i in master.all_items()}
     for key, item in master_items.items():
@@ -284,6 +314,8 @@ def summarise(master: MasterResume, plan: Plan) -> Changes:
     moved_rows: set[str] = set()
     for table, rows in (("main table", plan.skills_main), ("Also worked with", plan.skills_also)):
         for row in rows:
+            if row is own:
+                continue
             original = identify_row(row, originals)
             was_main = original in master.skills_main if original else None
             if original and was_main != (table == "main table"):
@@ -296,6 +328,8 @@ def summarise(master: MasterResume, plan: Plan) -> Changes:
             where = "main table" if key in main_plan else "Also worked with"
             out.skills.append(f"{item} to {where}")
     out.lines = [f"skills: {change}" for change in out.skills]
+    if out.familiar:
+        out.lines.insert(0, familiar_line(out.familiar))
     for edit in plan.bullet_edits:
         bullet = master.bullet(edit.id)
         if bullet is None:
@@ -310,6 +344,10 @@ def summarise(master: MasterResume, plan: Plan) -> Changes:
             out.bullet_notes.append(
                 f"{bullet.company} bullet {number}: {word_changes(bullet.text, edit.text)}")
     return out
+
+
+def familiar_line(tools: list[str]) -> str:
+    return f"{FAMILIAR} (similar to your skills): {', '.join(tools)}"
 
 
 def word_changes(original: str, new: str) -> str:

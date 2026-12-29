@@ -72,6 +72,7 @@ class Context:
     company: str = ""
     role: str = ""
     jd: str = ""
+    similar: Sequence[str] = ()  # RESUME-14: tools you know only through a similar skill
 
 
 def open_questions(answers: Sequence[Answer]) -> list[Answer]:
@@ -116,6 +117,9 @@ def check(answer: str, field: Field, ctx: Context, gaps: Sequence[str]) -> tuple
     for term in facts_mod.gap_terms(list(gaps), ctx.resume):
         if facts_mod.names(term, text) and not _known(term, ctx):
             return text, f"it claims {term}, which is not in your resume or Skills Inventory"
+    for term in ctx.similar:
+        if facts_mod.names(term, text) and not _known(term, ctx):
+            return text, f"it claims {term}, which you know only through a similar skill"
     if field.kind in ("select", "radio") and choice(field.options, text) is None:
         return text, f"\"{text}\" is not one of the options"
     return text, None
@@ -125,6 +129,11 @@ def fill(llm: Any, answers: list[Answer], ctx: Context, gaps: Sequence[str] = ()
          key: str | None = None) -> int:
     """Ask the AI for the open questions and put the checked answers in. Returns how many
     were filled. An AI failure leaves them open (logged)."""
+    for a in open_questions(answers):  # RESUME-14: never answered with the years of another
+        tool = next((t for t in ctx.similar if facts_mod.names(t, a.field.label)), None)
+        if tool is not None:
+            a.note = (f"no answer yet (it asks about {tool}, which you know only through a "
+                      "similar skill)")
     questions = open_questions(answers)
     if not questions or llm is None:
         return 0

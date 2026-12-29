@@ -310,6 +310,20 @@ resume:
   # does not name them; only these may be added there. Counted as in the preview, for example
   # "XERAGO 1: Docker; PDSVISION 4: Python". Notion Config resume.bullet_tools wins when set.
   bullet_tools: ""
+  # RESUME-14 (your rule of 29 Dec): when you have one of `skills`, each of `tools` counts as
+  # similar: "Transferable" in screening, no gap, and in the resume only in the row "Familiar
+  # with" (at most 4, only when the job names them), never in a main row or a bullet. Term Map
+  # rows ticked "Similar tool: familiar" replace this list.
+  similar_tools:
+    - {skills: [Kubernetes], tools: [OpenShift, Rancher]}
+    - {skills: [Linux, Bash], tools: [PowerShell]}
+    - skills: [Prometheus, Grafana, CloudWatch]
+      tools: [Elasticsearch, ELK, Kibana, Loki, Datadog, New Relic, Splunk, OpenTelemetry]
+    - {skills: [Jenkins, GitLab CI, GitHub Actions], tools: [CircleCI, TeamCity, Bamboo]}
+    - {skills: [Terraform], tools: [CloudFormation, Pulumi, Terragrunt, OpenTofu]}
+    - {skills: [Ansible], tools: [Chef, Puppet, SaltStack]}
+    - {skills: [Argo CD, Helm], tools: [Flux, Spinnaker]}
+    - {skills: [MySQL, PostgreSQL, MariaDB], tools: [DB2, Sybase]}
   out_dir: out
   # Per job (resume/header.py): the headline's first part becomes the job's title when it is
   # one of these (your approved titles), and the relocation line names the job's place.

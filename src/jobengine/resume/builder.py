@@ -43,7 +43,7 @@ from jobengine.resume.master import (
     profile_from_config,
     render_html,
 )
-from jobengine.resume.models import MasterResume, Plan
+from jobengine.resume.models import MasterResume, Plan, PlanRow
 from jobengine.resume.plan import JobContext, PlanError, make_plan, parse_plan
 from jobengine.resume.render import (
     FitError,
@@ -300,7 +300,7 @@ def added_skills(previous: Plan, ctx: Any) -> list[str]:
     master_items = {gate.item_key(i) for i in ctx.master.all_items()}
     forced = {gate.item_key(f) for f in previous.forced_skills}
     return [i for r in previous.skills_main + previous.skills_also for i in r.items
-            if gate.item_key(i) not in master_items
+            if gate.item_key(i) not in master_items and r.label != gate.FAMILIAR
             and (ctx.reference.lookup(i) or gate.item_key(i) in forced)]
 
 
@@ -371,6 +371,8 @@ def caption(
         f"One page, {fill:.1f}% full (the target is {fill_min:g} to {fill_max:g}%)",
     ]
     skills = _skill_lines(changes.skills)
+    if changes.familiar:  # RESUME-14
+        skills.insert(0, f"- {gate.familiar_line(changes.familiar)}")
     if since:  # F27-04: what your correction moved since the last version
         skills.append(f"- Since version {revision - 1}: {'; '.join(since)}")
     skills = skills or ["- no changes"]
@@ -762,6 +764,7 @@ def build_resume(
             return BuildOutcome(status="correction_refused", job_id=job_id, company=company,
                                 role=role, message=f"Correction not applied: "
                                                    f"{plan.correction_refused}\n{REFUSED_HINT}")
+        set_familiar(plan, ctx.master, ctx.reference, job, correction)
         errors = _gate(deps, ctx, plan, allowed)
         if not errors:
             break
@@ -782,6 +785,7 @@ def build_resume(
                 plain_names(p, ctx.master)
             if forced:  # the master's skills tables are back: list the forced skills again
                 force_skills(p, ctx.master, ctx.reference, correction or "", forced)
+            set_familiar(p, ctx.master, ctx.reference, job, correction)
             return _gate(deps, ctx, p, allowed)
 
         plan, errors, left_out = salvage(plan, errors, ctx.master, keep_forced)
@@ -939,6 +943,38 @@ def wants_full_words(tips: list[str]) -> bool:
 def short_labels(plan: Plan) -> None:
     for row in plan.skills_main + plan.skills_also:
         row.label = _LONG_LABEL.sub("", row.label) or row.label
+
+
+NOT_FAMILIAR = re.compile(r"\b(?:remove|drop|delete|without|no|leave out|take out)\b[^.;]*"
+                          r"\bfamiliar\b", re.I)
+
+
+def set_familiar(plan: Plan, master: MasterResume, reference: Reference, job: Any,
+                 correction: str | None = None) -> None:
+    """RESUME-14 (your rule of 29 Dec): the job's tools that are similar to a skill the resume
+    shows, in one row "Familiar with" under "Also worked with", at most 4. The words stay
+    "Familiar with": no job in your resume used them, so they leave every other row (not one
+    from your Golden Master, nor one you added yourself)."""
+    from jobengine.apply.cover import _names
+
+    keep = {gate.item_key(i) for i in (*master.all_items(), *plan.forced_skills)}
+    for rows in (plan.skills_main, plan.skills_also):
+        for row in rows:
+            row.items[:] = [i for i in row.items if gate.item_key(i) in keep
+                            or reference.similar_tool(i) is None]
+        rows[:] = [r for r in rows if r.items and r.label != gate.FAMILIAR]
+    shown = "\n".join([*(f"{r.label}: {', '.join(r.items)}"
+                         for r in plan.skills_main + plan.skills_also),
+                       *(b.text for b in master.bullets)])
+    listed = {gate.item_key(i) for r in plan.skills_main + plan.skills_also for i in r.items}
+    tools = []
+    for name in reference.similar_in(job.jd, job.role):
+        found = reference.similar_tool(name)
+        if found is not None and gate.item_key(name) not in listed and _names(
+                _LEVEL.sub("", found[1].name), shown):
+            tools.append(name)
+    if tools and not NOT_FAMILIAR.search(correction or ""):
+        plan.skills_also.append(PlanRow(label=gate.FAMILIAR, items=tools[:gate.MAX_FAMILIAR]))
 
 
 def keep_tools(plan: Plan, master: MasterResume, reference: Reference) -> None:

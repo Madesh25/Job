@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from jobengine.resume.gate import identify_row, item_key
+from jobengine.resume.gate import FAMILIAR, identify_row, item_key
 from jobengine.resume.master import LONG_DASHES, render_html
 from jobengine.resume.models import MasterResume, Measure, Plan, PlanRow, Profile
 from jobengine.resume.sections import SectionPlan
@@ -228,6 +228,10 @@ def fit(
                 steps.append(f"overflow: removed {item}")
                 html, m = run()
         take_out([label for label in last_first if label in needed])
+        if _overflow(m, fill_max) and any(r.label == FAMILIAR for r in plan.skills_also):
+            plan.skills_also = [r for r in plan.skills_also if r.label != FAMILIAR]
+            steps.append(f"overflow: took {FAMILIAR} out")  # RESUME-14: the last resort
+            html, m = run()
         if _overflow(m, fill_max):
             raise FitError(f"the resume does not fit on one page (fill {m.fill}%, "
                            f"{m.pages} pages) even after reverting edits", m.fill)
