@@ -539,7 +539,8 @@ class _Run:
             checks = visa.visa_checks(row, ext, self.ref, self.config, register)
             flags = checks.flags
             tiering = tier(row, ext, self.ref, matrix, flags, prepared.kind)
-            result.verdict = tiering.verdict
+            result.verdict = "Needs review" if listed else tiering.verdict  # SCREEN-21
+            result.notes += [listed] if listed else []
             result.bottom = tiering.bottom
             result.employer = tiering.employer
             result.visa_flags = flags + [f for f in tiering.flags if f not in flags]
@@ -549,9 +550,6 @@ class _Run:
             result.gaps.extend(missing)  # required tools you do not have: gaps, not a skip
             result.notes.extend(checks.notes)
             result.notes.extend(tiering.notes)
-            if listed:  # SCREEN-21
-                result.verdict = "Needs review"
-                result.notes.append(listed)
         if self.deps.write:
             found = contacts_to_find(self.config, self.s, result.verdict, row,
                                      self.deps.connections_at)
