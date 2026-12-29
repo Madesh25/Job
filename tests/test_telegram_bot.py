@@ -903,7 +903,7 @@ def test_stats_followups_health_sources_digest(desk):
     assert "- Ola Example (Vistula Cloud): due 2026-10-17" in follow
     health = talk(desk, "/health").sent[0][1]
     # S10: the problems and a count here; every line in the Run Log page.
-    assert health.startswith("[LOCAL] 🩺 Health: 2 problem(s), 4 check(s) OK\n"
+    assert health.startswith("[LOCAL] 🩺 Health: 2 problem(s), 5 check(s) OK\n"
                              "❌ Anthropic key: missing\n❌ Irish permits list: NOT read")
     assert "Environment: local, DRY_RUN on" in health and "Notion: OK" not in health
     page = desk.run_log_table.bodies[-1]
