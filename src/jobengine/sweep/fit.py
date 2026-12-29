@@ -163,6 +163,57 @@ def title_language(title: str | None) -> str | None:
     return None
 
 
+# SCREEN-21 (29 Dec, TeamQuest): the advert has a list "Języki" with the lines "Polski" and
+# "Angielski", no other word. Each line of such a list is a language the job asks for.
+_LIST_HEAD = re.compile(
+    r"^\W*(?:(?:wymagane|znajomo[sś][cć])\s+)?(?:j[eę]zyki(?:\s+obce)?|languages?(?:\s+"
+    r"(?:skills|requirements?|required))?|required\s+languages?|talen(?:kennis)?)"
+    r"\s*(?:[:\-]\s*(?P<rest>.*))?$", re.IGNORECASE)
+_LIST_NAMES = {
+    "polski": "Polish", "angielski": "English", "niemiecki": "German", "francuski": "French",
+    "holenderski": "Dutch", "niderlandzki": "Dutch", "hiszpanski": "Spanish",
+    "nederlands": "Dutch", "engels": "English", "duits": "German", "frans": "French",
+    "english": "English", **{lang.lower(): lang for lang in ("Polish", "Dutch",
+                                                             *OTHER_LANGUAGES)}}
+_LIST_STRONG = re.compile(
+    r"\b(?:b2|c1|c2|native|mother tongue|fluent|proficient|advanced|bieg[lł]\w*|ojczyst\w*|"
+    r"zaawansowan\w*|vloeiend|moedertaal)\b", re.IGNORECASE)
+MAX_LIST_LINE = 40  # a longer line is a sentence, not an item of the list
+
+
+def listed_languages(description: str | None) -> dict[str, tuple[str, str]]:
+    """The languages of a list under "Języki" or "Languages": {language: (level, its line)}.
+    The level: "strong" (B2 or more, fluent, native), "optional" (nice to have) or ""."""
+    found: dict[str, tuple[str, str]] = {}
+
+    def read(item: str) -> bool:
+        words = canon(item).split()
+        lang = _LIST_NAMES.get(words[0]) if words and len(item) <= MAX_LIST_LINE else None
+        if lang is None or _OFFERED.search(item.lower()):
+            return False
+        level = ("optional" if _OPTIONAL.search(item.lower()) or "mile widzian" in item.lower()
+                 else
+                 "strong" if _LIST_STRONG.search(item) else "")
+        found.setdefault(lang, (level, " ".join(item.split())))
+        return True
+
+    inside = False
+    for line in re.sub(r"<br\s*/?>", "\n", description or "").splitlines():
+        text = line.strip(" \t\u2022*-\u00b7")
+        if not text:
+            continue
+        head = _LIST_HEAD.match(text)
+        if head:
+            items = [i for i in re.split(r"[,;/]|\bi\b|\band\b|\ben\b", head["rest"] or "")
+                     if i.strip()]
+            inside = not items  # "Języki: Polski, Angielski" on one line
+            for item in items:
+                read(item.strip())
+        elif inside:
+            inside = read(text)
+    return found
+
+
 def language_block(description: str | None, title: str | None = None) -> str | None:
     """The language the job needs that is not English ("Polish", "German"), else None."""
     lang = title_language(title) or title_written_in(title)
@@ -171,6 +222,9 @@ def language_block(description: str | None, title: str | None = None) -> str | N
     segments = _required_segments(description)
     for lang, patterns in _REQUIRES.items():
         if any(p.search(seg) for seg in segments for p in patterns):
+            return lang
+    for lang, (level, _line) in listed_languages(description).items():
+        if lang != "English" and level == "strong":  # SCREEN-21
             return lang
     return written_in(description)
 
@@ -201,6 +255,10 @@ _NO_SPONSORSHIP = re.compile(
     r"|\b(?:visa\s+)?sponsorship\s+(?:is\s+)?(?:not|un)\s*(?:available|provided|offered|possible)"
     r"|\b(?:unable|not able|cannot|can\s*not|can't|do not|don't|will not|won't|does not|"
     r"doesn't)\s+(?:to\s+)?(?:offer\s+|provide\s+|support\s+)?(?:visa\s+)?sponsor"
+    # SCREEN-19 (29 Dec, EY Dublin: "Available for Work Visa Sponsorship: NO"): a label with
+    # the answer no. Never "Not stated", "No problem" or a yes after another no.
+    r"|\bsponsorship(?:\s+(?!no\b|not\b)[a-z]+){0,2}[\s*_]*(?::|=|\s[-\u2013]\s)[\s*_]*"
+    r"(?:(?:no|none)[\s*_]*(?=[.,;|)\]/\n]|$)|not\s+(?:available|provided|offered|possible)\b)"
     r"|\bwithout\s+(?:the\s+need\s+for\s+|requiring\s+)?(?:visa\s+|employer\s+)?sponsorship"
     rf"|\bmust\s+(?:already\s+)?(?:have|hold|possess|be)\s+(?:\w+\s+){{0,4}}{_WORK_RIGHT}"
     rf"|\b(?:eu|eea|eu/eea|eu\s+eea|european)\s+{_WORK_RIGHT}\s+(?:is\s+)?(?:required|mandatory|"

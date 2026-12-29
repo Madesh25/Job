@@ -89,6 +89,8 @@ class AuditInput:
     boards: Mapping[str, Any] | None = None  # sweep/board_watch.py, the last board check
     # F26-13: Error Log rows of the week by Level (None: no Error Log here)
     error_rows: Mapping[str, int] | None = None
+    ways: Mapping[str, int] = field(default_factory=dict)  # APPLY-25: "Autopilot" -> jobs
+    ways_before: Mapping[str, int] = field(default_factory=dict)  # the week before (FETCH-44)
 
 
 @dataclass
@@ -229,6 +231,27 @@ def settled(jobs: Iterable[dict[str, Any]], today: date) -> Funnel:
     return funnel
 
 
+def way_lines(ways: Mapping[str, int], week: Mapping[str, float],
+              before: Mapping[str, int] | None = None) -> list[str]:
+    """APPLY-25: who fills the forms of this week's jobs, and how the bot's forms went."""
+    from jobengine.apply.form_finder import AUTOPILOT, WAYS
+
+    out = []
+    total = sum(ways.values())
+    old = sum((before or {}).values())
+    was = (f" (the week before: {pct((before or {}).get(AUTOPILOT, 0) / old)})" if old else "")
+    if total:
+        out.append("- Who fills the form (this week's jobs to review): "
+                   + ", ".join(f"{w} {ways.get(w, 0)}" for w in WAYS)
+                   + f"; the autopilot share is {pct(ways.get(AUTOPILOT, 0) / total)}{was}")
+    done, partly, blocked = (int(week.get(f"autopilot.{k}", 0))
+                             for k in ("complete", "partly", "blocked"))
+    if done + partly + blocked:
+        out.append(f"- Autopilot forms filled completely: {done} of {done + partly + blocked} "
+                   f"({partly} partly, {blocked} blocked). The goal is 8 to 9 of 10.")
+    return out
+
+
 def scorecard(data: AuditInput, monday: date, sunday: date) -> tuple[list[str], dict[str, Any]]:
     week = _ledger_sum(data.ledger, monday, sunday)
     applied = sum(1 for v in data.jobs if _between(v.get("Applied date"), monday, sunday))
@@ -253,6 +276,7 @@ def scorecard(data: AuditInput, monday: date, sunday: date) -> tuple[list[str], 
         f"{_n(week.get('mails_sent', 0))} mails sent, {_n(week.get('replies', 0))} replies, "
         f"AI about ${week.get('cost', 0):.2f}",
     ]
+    lines += way_lines(data.ways, week, data.ways_before)
     props = {"Applied": applied, "Replies": int(week.get("replies", 0)),
              "Interviews": interviews, "Reply rate": round(group.rate, 4),
              "Mails sent": int(week.get("mails_sent", 0)), "AI cost": round(week.get("cost", 0), 2)}
@@ -428,12 +452,16 @@ def quality(data: AuditInput, monday: date, sunday: date) -> list[Finding]:
         out.append(Finding("high", f"You marked {len(notes)} resume(s) wrong in the spot "
                                    "check: " + "; ".join(f"{n.get('job')}: {n.get('note')}"
                                                          for n in notes[:5])))
-    forms = [i for i in data.form_issues if _between(i.get("Date"), monday, sunday)]
+    # APPLY-22: a row is one problem, seen again when `Last seen` is in this week.
+    forms = [i for i in data.form_issues if _between(i.get("Last seen"), monday, sunday)
+             or _between(i.get("Date"), monday, sunday)]
     if forms:
         kinds = Counter(str(i.get("Issue type") or "Other") for i in forms)
-        out.append(Finding("medium", f"{len(forms)} wrong answers in application forms (dry "
-                                     "runs): " + ", ".join(f"{k} {n}" for k, n in
-                                                          kinds.most_common())))
+        fixed = sum(1 for i in forms if i.get("Status") == "Fixed")
+        out.append(Finding("medium", f"{len(forms)} problem(s) on application forms (dry runs "
+                                     "and the queue), " + (f"{fixed} fixed: " if fixed else
+                                                           "none fixed yet: ")
+                           + ", ".join(f"{k} {n}" for k, n in kinds.most_common())))
     return out
 
 

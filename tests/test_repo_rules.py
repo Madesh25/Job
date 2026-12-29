@@ -423,6 +423,42 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     assert "if (hits.length !== 1) { return ''; }" in accept
     assert "/^(i accept|accept|i agree|agree|accept and continue)$/i" in accept
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", accept)
+    # APPLY-23 A (29 Dec): the fifth, COOKIE_JS, presses the Decline or Reject button of a window
+    # that speaks of cookies and holds no box to type in. No Accept button is ever pressed.
+    start = rest.index('COOKIE_JS = r"""')
+    end = rest.index('"""', start + len('COOKIE_JS = r"""')) + 3
+    cookie, rest = rest[start:end], rest[:start] + rest[end:]
+    assert re.findall(r"\.click\(", cookie) == [".click("]
+    assert "const hits = near.filter(b => DECLINE.test(words(b)));" in cookie
+    assert "if (hits.length) { hits[0].click(); return 'declined'; }" in cookie
+    pressed = cookie.split("const DECLINE", 1)[1].split(";", 1)[0]
+    assert not re.search(r"accept|allow|agree|ok\b|akcept|settings|save", pressed)
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", cookie)
+    # APPLY-21 (your yes, 29 Dec): the sixth, POPUP_JS, presses the one button with exactly an
+    # Apply phrase that opens a hidden application form of the same page: outside every form and
+    # dialog, no link, once.
+    start = rest.index('POPUP_JS = r"""')
+    end = rest.index('"""', start + len('POPUP_JS = r"""')) + 3
+    popup, rest = rest[start:end], rest[:start] + rest[end:]
+    assert re.findall(r"\.click\(", popup) == [".click("]
+    assert "if (forms.length !== 1) { return ''; }" in popup
+    assert "!b.form && !b.closest('form, [role=dialog], dialog')" in popup
+    assert "!b.closest('a[href]')" in popup and "if (known) { return ''; }" in popup
+    assert "const APPLY = /^(apply|" in popup
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", popup)
+    # APPLY-20 part C (your yes, 29 Dec): the seventh, one real mouse click on JustJoin IT's switch
+    # "Attach a message for the employer", which SWITCH_JS marked. SWITCH_JS itself presses nothing.
+    start = rest.index("def _press_switch(")
+    end = rest.index("\ndef ", start)
+    switch, rest = rest[start:end], rest[:start] + rest[end:]
+    assert FORM_BOT_FORBIDDEN.findall(switch) == [".click("]
+    assert 'page.locator("[data-je-switch]").first.click(' in switch
+    assert switch.index("if not page.evaluate(SWITCH_JS)") < switch.index(".click(")
+    start = rest.index('SWITCH_JS = r"""')
+    mark = rest[start:rest.index('"""', start + len('SWITCH_JS = r"""'))]
+    assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in mark
+    assert mark.count("/^attach a message( for the employer)?$/i") == 2
+    assert "target.type === 'submit' || target.closest('a[href]')" in mark
     start = rest.index('OPEN_JS = r"""')
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]
@@ -464,6 +500,27 @@ def test_the_form_bot_never_presses_a_button_or_submits():
 
 
 FORM_SUBMIT = "src/jobengine/apply/form_submit.py"
+FORM_LOOK = "src/jobengine/apply/form_look.py"
+
+
+def test_the_ai_look_presses_one_checked_control_and_never_submit():
+    """APPLY-26 (your request, 29 Dec: choose, tick, open a list, decline cookies): one function
+    presses, after CHECK_JS let the control through; no key, no submit, no Sending."""
+    text = (ROOT / FORM_LOOK).read_text(encoding="utf-8")
+    start = text.index("def _press(")
+    press = text[start:text.index("\ndef ", start + 5)]
+    rest = text.replace(press, "")
+    assert FORM_BOT_FORBIDDEN.findall(rest) == []
+    assert re.findall(r"\.click\(", press) == [".click(", ".click("]  # the one or the other
+    assert press.index("evaluate(CHECK_JS") < press.index("return False") < press.index(
+        ".click(")
+    assert "requestSubmit" not in text and "Sending" not in text and "sending" not in text
+    assert "playwright" not in text
+    check = text[text.index('CHECK_JS = r"""'):text.index("# Whether the form holds")]
+    for word in ("submit", "apply", "send", "next", "sign", "account", "accept", "upload"):
+        assert word in check.split("const NEVER", 1)[1].split(";", 1)[0]
+    assert "if (el.closest('a[href]')) { return 'a link'; }" in check
+    assert "el.type === 'submit' && el.form" in check
 
 
 def test_only_form_submit_presses_one_button_after_its_checks():
@@ -472,7 +529,8 @@ def test_only_form_submit_presses_one_button_after_its_checks():
     for path in src_files():
         rel = path.relative_to(ROOT).as_posix()
         # autofill.py: the bookmark's JavaScript, which you run in your own browser.
-        if rel in (FORM_BOT, FORM_SUBMIT, "src/jobengine/apply/autofill.py"):
+        # form_look.py: its own test below (APPLY-26).
+        if rel in (FORM_BOT, FORM_SUBMIT, FORM_LOOK, "src/jobengine/apply/autofill.py"):
             continue
         text = path.read_text(encoding="utf-8")
         assert not re.search(r"\.click\(|requestSubmit|Sending\(\)", text), rel

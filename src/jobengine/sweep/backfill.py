@@ -64,6 +64,8 @@ def fill_waiting(
     ("Company, Role") of the rows filled. With `state` and `today`, rows whose page gave
     nothing are noted for /jd and left alone for a while; a noted row stops waiting only
     when its page now holds a full description (`full_min` characters, not a snippet)."""
+    from jobengine.screen.runner import says_more
+
     filled: list[str] = []
     if max_pages <= 0:
         return filled
@@ -110,7 +112,8 @@ def fill_waiting(
         except Exception as exc:  # one page never stops the sweep
             log.info("saved job page not read for %s: %s", label, exc)
             full = None
-        if full is None or not full.description or full.description_is_snippet:
+        if full is None or not full.description or full.description_is_snippet \
+                or not says_more(repo.read_body(page_id), full.description):
             failed.append(page_id)
             continue
         repo.append_body(page_id, description_blocks(full))

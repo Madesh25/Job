@@ -205,6 +205,14 @@ def set_sites_blocked(n: int) -> None:
         run.blocked_fixed = True
 
 
+def failed(why: str) -> None:
+    """The step of the run on this thread could not do its work, although no error stopped it
+    (LOG-21: a blocked /fetch and a refused /screen had Result OK)."""
+    run = getattr(_local, "run", None)
+    if run is not None:
+        run.fail(why)
+
+
 def note(replies: Sequence[Any] | None) -> None:
     """What the run on this thread reported (a Cloud Run task sends it to Telegram)."""
     run = getattr(_local, "run", None)

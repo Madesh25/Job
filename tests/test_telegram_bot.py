@@ -450,7 +450,8 @@ def test_pending_shows_one_card_in_rank_order(desk):
     # S11: the short card; More shows the full one.
     assert ("Apply high\nTulip Data B.V., Cloud Engineer\n📍 Utrecht, Netherlands\n"
             "Gaps: Java services\nWhy: strong on AWS, Terraform and Kubernetes; "
-            "sponsorship stated\nhttps://jobs.example.com/nl-sponsor-yes") in text
+            "sponsorship stated\n✋ By hand: company site, form not tested yet\n"
+            "https://jobs.example.com/nl-sponsor-yes") in text
     assert "Match: " not in text
     assert ("2 jobs need the JD, all days (1 LinkedIn, 1 Company site); 1 of the last 3 days: "
             "/jd") in text  # LOG-03: the scope is named
@@ -903,7 +904,7 @@ def test_stats_followups_health_sources_digest(desk):
     assert "- Ola Example (Vistula Cloud): due 2026-10-17" in follow
     health = talk(desk, "/health").sent[0][1]
     # S10: the problems and a count here; every line in the Run Log page.
-    assert health.startswith("[LOCAL] 🩺 Health: 2 problem(s), 4 check(s) OK\n"
+    assert health.startswith("[LOCAL] 🩺 Health: 2 problem(s), 5 check(s) OK\n"
                              "❌ Anthropic key: missing\n❌ Irish permits list: NOT read")
     assert "Environment: local, DRY_RUN on" in health and "Notion: OK" not in health
     page = desk.run_log_table.bodies[-1]

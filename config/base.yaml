@@ -17,6 +17,12 @@ notion:
     # Form rules (21 Dec, FORM-RULES): one table for every env, written only by you; the dry
     # run reads it for each form (apply/form_rules.py).
     form_rules: "43d6edc2-b0d4-81f1-bd58-000b5597fb54"
+    # JD research (FETCH-43, 29 Dec): the work list of the jobs without a description, one table
+    # for DEV and prod. The bots write it (safety.jd_research_write_target), not the PC bot.
+    jd_research: "43f6edc2-b0d4-8139-8300-000b8ca7d752"
+    # Bills and expiry dates (REMIND-01, 29 Dec): one table for every env. The DEV and prod bots
+    # write the balance, the status and, after your tap, the next date (safety.bills_write_target).
+    bills: "4456edc2-b0d4-814d-9bdd-000b3c7f53a5"
   pages:
     resume_build_spec: "3e46edc2-b0d4-812b-82ea-d1766061390d"
     cold_mail_templates: "3e46edc2-b0d4-8130-bdee-c62ac751d774"
@@ -140,6 +146,10 @@ screening:
   # /jd writes the pasted text in blocks of this size, at most this many blocks.
   block_chars: 2000
   max_blocks: 90
+bills:
+  # REMIND-01: the daily check of the table "Bills and expiry dates" and its mail to you. On in prod
+  # only (config/prod.yaml), so that DEV and prod do not both mail you; /bills check runs it by hand.
+  daily: false
 apply_pack:
   # LinkedIn notes per contact (contacts/linkedin_notes.py, flow feature 12): your name at
   # the end, and optional wording per contact type with {first} {role} {company} {link} {me}
@@ -176,10 +186,11 @@ apply_pack:
     Netherlands:
       permit: "I qualify as a Highly Skilled Migrant; a recognised IND sponsor can hire me
         without a labour market test."
-      salary_floor: "EUR 4,357 a month gross, about EUR 52,300 a year before holiday pay
-        (Highly Skilled Migrant minimum under 30, 2026)"
+      salary_floor: "EUR 4,523 a month gross, about EUR 54,300 a year before holiday pay
+        (Highly Skilled Migrant minimum under 30, from 1 January 2027)"
       # FEAT-04 (8 Dec): the expected salary is never below this plus 10% (apply/salary.py).
-      visa_min: {amount: 4357, currency: EUR, period: month}
+      # 2027 (29 Dec): 4,523 a month under 30, 6,168 from 30 (4,357 in 2026). Every January.
+      visa_min: {amount: 4523, currency: EUR, period: month}
     Ireland:
       permit: "I need an Irish employment permit. DevOps is on the Critical Skills Occupations
         List: a Critical Skills Employment Permit (from EUR 40,904 with a relevant degree,
@@ -306,6 +317,20 @@ resume:
   # does not name them; only these may be added there. Counted as in the preview, for example
   # "XERAGO 1: Docker; PDSVISION 4: Python". Notion Config resume.bullet_tools wins when set.
   bullet_tools: ""
+  # RESUME-14 (your rule of 29 Dec): when you have one of `skills`, each of `tools` counts as
+  # similar: "Transferable" in screening, no gap, and in the resume only in the row "Familiar
+  # with" (at most 4, only when the job names them), never in a main row or a bullet. Term Map
+  # rows ticked "Similar tool: familiar" replace this list.
+  similar_tools:
+    - {skills: [Kubernetes], tools: [OpenShift, Rancher]}
+    - {skills: [Linux, Bash], tools: [PowerShell]}
+    - skills: [Prometheus, Grafana, CloudWatch]
+      tools: [Elasticsearch, ELK, Kibana, Loki, Datadog, New Relic, Splunk, OpenTelemetry]
+    - {skills: [Jenkins, GitLab CI, GitHub Actions], tools: [CircleCI, TeamCity, Bamboo]}
+    - {skills: [Terraform], tools: [CloudFormation, Pulumi, Terragrunt, OpenTofu]}
+    - {skills: [Ansible], tools: [Chef, Puppet, SaltStack]}
+    - {skills: [Argo CD, Helm], tools: [Flux, Spinnaker]}
+    - {skills: [MySQL, PostgreSQL, MariaDB], tools: [DB2, Sybase]}
   out_dir: out
   # Per job (resume/header.py): the headline's first part becomes the job's title when it is
   # one of these (your approved titles), and the relocation line names the job's place.
@@ -573,7 +598,11 @@ sweep:
   # FETCH-26 C (24 Dec): job boards that alerts name as the company. A new job of theirs is
   # not saved ("a job board, not the employer" in /fetchreport); saved rows stay.
   job_sites: [Consultancy, Arbeitnow, Global Roles, ROM Utrecht Region, DOU Polska, DOU,
-              OverheidZZP]
+              OverheidZZP,
+              # FETCH-42 A (29 Dec, checked in prod): Bulldogjob's row was a job of DXC Luxoft;
+              # JSON Resume and MexicoDev both copied LINKIT's advert. A country at the end of
+              # the name (Arbeitnow NL) does not matter.
+              Bulldogjob, JSON Resume, MexicoDev]
   # A title that is another trade at one company only: Arup is a building firm.
   title_exclude_at:
     Arup: [site infrastructure]

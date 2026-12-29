@@ -13,13 +13,18 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
 from jobengine import http
-from jobengine.safety import SafetyError, notion_write_target
+from jobengine.safety import (
+    SafetyError,
+    bills_write_target,
+    jd_research_write_target,
+    notion_write_target,
+)
 from jobengine.settings import Settings
 from jobengine.sweep.dedupe import IndexRow, parse_posting_ids
 from jobengine.sweep.models import TargetCompany
@@ -70,6 +75,8 @@ JOB_PROPERTY_TYPES = {
     # Written by screening, used by the contact finder (LOG-18, 27 Nov): how many contacts
     # the job gets. Written only where the database has the column (NEW_JOB_COLUMNS).
     "Contacts to find": "number",
+    # APPLY-25 (29 Dec): Autopilot, Assisted or By hand, written after screening.
+    "Apply by": "select",
     # Written by the contact finder (Module 05).
     "Contacts": "relation",
     "Contact source": "select",
@@ -518,11 +525,18 @@ class NotionClient:
             try:
                 data = self.request("POST", path, payload, params)
             except http.HttpError as exc:
-                if not params or exc.status != 400:
+                if exc.status != 400:
                     raise
-                log.warning("filter_properties rejected, reading all properties instead")
+                name = table_name(data_source_id, self._s)
+                if not params:
+                    raise http.HttpError(f"Notion table {name}: {exc}", 400) from None
                 params = None
-                data = self.request("POST", path, payload, params)
+                try:
+                    data = self.request("POST", path, payload, params)
+                except http.HttpError as again:  # not the columns: the filter is refused
+                    raise http.HttpError(f"Notion table {name}: {again}", again.status) from None
+                log.warning("Notion refused the column list for table %s, all columns are read "
+                            "instead: %s", name, exc)
             yield from data.get("results") or []
             if not data.get("has_more"):
                 return
@@ -535,7 +549,17 @@ def page_values(page: dict[str, Any]) -> dict[str, Any]:
 
 # Columns added after the databases were made: left out of a write until the database has
 # them (prod gets them at go-live), so a missing column never fails screening.
-NEW_JOB_COLUMNS = ("Contacts to find",)
+NEW_JOB_COLUMNS = ("Contacts to find", "Apply by")
+
+
+def table_name(data_source_id: str, s: Settings) -> str:
+    """"job_opportunities" for a data source id of the config, else the id (LOG-21 D)."""
+    wanted = data_source_id.replace("-", "")
+    for group in (s.notion_write, s.notion_read):
+        for name, value in group.items():
+            if str(value).replace("-", "") == wanted:
+                return str(name)
+    return data_source_id
 
 
 class NotionJobsRepo:
@@ -545,6 +569,13 @@ class NotionJobsRepo:
         self._years_type: str | None = None
         self._columns: set[str] | None = None
         self._lock = threading.Lock()
+
+    def missing_options(self, wanted: dict[str, tuple[str, ...]]) -> list[str]:
+        """/health: the select options the code filters on that this table does not have."""
+        from jobengine import table_options
+
+        schema = self.client.request("GET", f"/data_sources/{self.data_source_id}")
+        return table_options.missing(schema, wanted)
 
     def _props(self, plan: dict[str, Any]) -> dict[str, Any]:
         """Property payloads. "Years required" is text ("2-3 years") unless this database
@@ -1284,6 +1315,9 @@ ISSUE_TYPES = {
     "Issue": "title", "Job": "rich_text", "Form URL": "url", "Form type": "select",
     "Question": "rich_text", "Bot answer": "rich_text", "Correct answer": "rich_text",
     "Issue type": "select", "Status": "select", "Date": "date",
+    # APPLY-22 (29 Dec): the bot's own rows, one for each problem
+    "What the bot saw": "rich_text", "Job row": "url", "Jobs affected": "number",
+    "Last seen": "date", "Environment": "multi_select",
 }
 
 
@@ -1328,6 +1362,84 @@ class NotionTable:
                 self.client.request("PATCH", f"/pages/{page['id']}", body)
                 return str(page["id"])
         return self.create({**match, **props, **(new or {})})
+
+
+class ProblemTable(NotionTable):
+    """A table with one row for each problem and its jobs on the row's page
+    (track/problem_rows.py). A column the table does not have yet is left out of a write."""
+
+    def __init__(self, client: NotionClient, data_source_id: str, types: dict[str, str]):
+        super().__init__(client, data_source_id, types)
+        self._have: set[str] | None = None
+
+    def _columns(self) -> set[str]:
+        if self._have is None:
+            schema = self.client.request("GET", f"/data_sources/{self.data_source_id}")
+            self._have = set(schema.get("properties") or {})
+        return self._have
+
+    def missing_columns(self) -> list[str]:
+        """/health: the columns the bot fills that the table does not have."""
+        return [name for name in self.types if name not in self._columns()]
+
+    def _known(self, props: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: value for name, value in props.items() if name in self._columns()}
+
+    def page_rows(self) -> list[tuple[str, dict[str, Any]]]:
+        return [(str(page["id"]), page_values(page))
+                for page in self.client.query(self.data_source_id)]
+
+    def create(self, props: Mapping[str, Any], lines: list[str] | None = None) -> str:
+        return super().create(self._known(props), lines)
+
+    def update(self, page_id: str, props: Mapping[str, Any]) -> None:
+        body = {"properties": {name: notion_value(self.types[name], value)
+                               for name, value in self._known(props).items()
+                               if value is not None}}
+        if body["properties"]:
+            self.client.request("PATCH", f"/pages/{page_id}", body)
+
+    def lines(self, page_id: str) -> list[tuple[str, str]]:
+        return NotionJobsRepo(self.client, self.data_source_id).body_blocks(page_id)
+
+    def add_lines(self, page_id: str, lines: list[str]) -> None:
+        for start in range(0, len(lines), BLOCKS_PER_REQUEST):
+            self.client.request("PATCH", f"/blocks/{page_id}/children", {
+                "children": paragraph_blocks(lines[start:start + BLOCKS_PER_REQUEST])})
+
+    def set_line(self, block_id: str, text: str) -> None:
+        self.client.request("PATCH", f"/blocks/{block_id}",
+                            {"paragraph": {"rich_text": rich_text(text)}})
+
+    def delete_line(self, block_id: str) -> None:
+        self.client.request("DELETE", f"/blocks/{block_id}")
+
+
+# FETCH-43 (29 Dec): the work list of the jobs without a description.
+JD_RESEARCH_TYPES = {
+    "Job": "title", "Company": "rich_text", "Role": "rich_text", "Place": "rich_text",
+    "Board": "rich_text", "Saved link": "url", "Job row": "url", "Found by /fetch": "date",
+    "What the bot wrote": "rich_text", "Root cause": "select", "Research": "select",
+    "Researcher": "select", "What I found": "rich_text", "Jobs affected": "number",
+    "Last seen": "date", "Environment": "multi_select",
+}
+
+
+def jd_research_table(s: Settings, client: NotionClient) -> ProblemTable | None:
+    """The table "JD research: why the description was not found", or None when this bot does
+    not write it (your PC)."""
+    target = jd_research_write_target(s)
+    return ProblemTable(client, target, JD_RESEARCH_TYPES) if target else None
+
+
+# REMIND-01 (29 Dec): what the bot writes in "Bills and expiry dates".
+BILL_TYPES = {"Balance now": "rich_text", "Last checked": "date", "Status": "select",
+              "Next date": "date"}
+
+
+def bills_table(s: Settings, client: NotionClient) -> ProblemTable | None:
+    target = bills_write_target(s)
+    return ProblemTable(client, target, BILL_TYPES) if target else None
 
 
 def _same_value(have: Any, want: Any) -> bool:
@@ -1508,6 +1620,7 @@ def autoapply_tables(s: Settings, client: NotionClient) -> tuple[Any, Any]:
         target = notion_write_target(name, s)
         if target is None:
             log.warning("DRY RUN: would write to %s", name)
-        out.append(NotionTable(client, target, types) if target else None)
+        table = ProblemTable if name == "autoapply_issues" else NotionTable  # APPLY-22
+        out.append(table(client, target, types) if target else None)
     return out[0], out[1]
 

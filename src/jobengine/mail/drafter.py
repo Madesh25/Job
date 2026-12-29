@@ -25,6 +25,7 @@ from jobengine.contacts.models import HIRING, OTHER, PEER, RECRUITER
 from jobengine.drive_client import Drive, DriveError
 from jobengine.gmail_client import Gmail, GmailError
 from jobengine.llm import LLMClient
+from jobengine.logsetup import mask_emails
 from jobengine.mail.compose import (
     ComposeError,
     Mail,
@@ -326,7 +327,8 @@ def create_drafts(deps: MailDeps, job_id: str, contact_ids: list[str] | None = N
         emails_done.add(line.email.casefold())
         result.mails.append(mail)
         if dry:
-            log.warning("DRY RUN: would create draft to %s (%s)", mail.to, line.email)
+            log.warning("DRY RUN: would create draft to %s (%s)", mask_emails(mail.to),
+                        mask_emails(line.email))
         else:
             assert gmail is not None
             draft = gmail.create_draft(mail.raw())

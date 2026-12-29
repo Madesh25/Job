@@ -101,6 +101,7 @@ alone lists the steps with their times:
 | `/runnow autopilot` | 07:00 and 19:30 | fetch, screen, approve, resumes, contacts, drafts |
 | `/runnow apply` | 08:30 card, queue every 15 minutes | the Apply today card and the auto-apply queue |
 | `/runnow check` | 15:00 | the afternoon check (/fetch and /screen) |
+| `/runnow lookup` | after the check | one more round of the company look-up, no new search |
 | `/runnow daily` | 07:30 and 21:30 | the daily check (replies, Applied, follow-ups) |
 | `/runnow report` | 21:45 | the daily report, Telegram and email |
 | `/runnow nudge` | 22:00 | the apply nudge |
@@ -172,6 +173,13 @@ it (a bot that was off then does not run it in the evening), and never while ano
 `/fetch`, `/screen` or `/autopilot` runs. `/autopilot when` shows it. On Cloud Run the
 scheduler job `je-check-prod` calls `POST /tasks/check` ([deploy.md](deploy.md) B4).
 
+**The company look-up goes on (FETCH-42 B, 29 Dec).** On a day with 113 new jobs the `/fetch` had
+time to look up 8 of them on their company's site; 57 were left. The calls after the check (the
+scheduler calls at 15:30, 16:00 and 16:30 too) now go on with that look-up, one round of
+`job_links.backlog_seconds` (450) each, without a new job search, until every waiting job was
+looked up once. At most 6 rounds a day, only in the 2 hours after the check. A round that found a
+description ends with `/screen`. `/runnow lookup` runs one round now.
+
 ## Apply today, each morning (S4, 23 Nov, your request)
 
 Applying in the first 1 to 2 days after a job is posted gets far more replies, so each morning
@@ -242,3 +250,53 @@ on. While it is on:
 
 It ends by itself on the day you are back (that day's first autopilot summary starts with a
 welcome back), or at once with `/resume`. Bot State `holiday` keeps the day you are back.
+
+## Who fills the form (APPLY-25, 29 Dec, `apply/form_finder.py`)
+
+Your decision: "If the bot can do it by itself, let it do it by itself. If it can't, let me do that."
+
+- After each `/screen` the new jobs for `/pending` are looked at once (15 per run, at most 90 seconds,
+  the rest next time). When the link is no form yet, the bot asks the public job list of the company,
+  and freehire.me's search which form system the posting is on. Its links are never opened. Only the
+  one posting with the same title in the same city is taken; the old link stays on the job's page.
+- Each job has a mark, on the card and in the column "Apply by":
+  - Autopilot: Greenhouse, Lever, Ashby, Workable, Recruitee, Personio, Teamtailor, JustJoin IT, or a
+    company form that a dry run filled completely;
+  - Assisted: the form needs your own account or refuses the bot (Workday, SmartRecruiters ...);
+  - By hand: no form found, or a company form that was never tried. The queue tries such a form once
+    and the mark is right from then on.
+- After Approve resume an Assisted or By hand job comes at once with its link and the PDF; `/copy` has
+  the quick answers. The others go to the queue, as before.
+- `/pending autopilot`, `/pending assisted` and `/pending byhand` show one group.
+- The weekly audit counts the groups and how many autopilot forms were filled completely (goal: 8 to
+  9 of 10).
+
+## The AI looks at the page (APPLY-26, 29 Dec, `apply/form_look.py`)
+
+A backup, off until Notion Config `apply.look` = true. The usual code fills the form first. Only when a
+question that has an answer is still open, or a question could not be read, one Claude call gets a
+picture of the page, these questions and the numbered controls around them. It answers with steps from a
+fixed set: open a list, choose, tick, type the answer again, read a question's words, decline a cookie
+window, scroll. The bot checks each step, does it, and reads the fields back. At most 2 rounds and 75
+seconds for a form.
+
+- Only an option that the code matches to your answer is taken. An option in other words is shown to you
+  as a suggestion. A question without an answer of yours is not sent; it comes to you.
+- Submit, Next, Accept, a login, an upload and a link are never pressed, whatever the AI says.
+- The boxes that hold your answers are painted over in the picture.
+- Every gap goes to Auto-apply issues, also when it was filled, with what the look did.
+- `apply.look_cap`: the most it may cost in a month, in dollars (1 when not set). `model.look`: the
+  Claude model (Haiku when not set). The dry run's report says what the look of that form cost.
+
+## A form in a hidden pop-up (APPLY-21, 29 Dec, `POPUP_JS` in `apply/form_bot.py`)
+
+Some job pages (Picnic) hold the whole form in a pop-up that opens with "Apply Directly". When no
+application form can be seen and the page holds exactly one hidden form with a name box, an email box
+and an upload or more boxes, the bot presses the button that opens it, once. The button's words must be
+exactly an Apply phrase; it must be outside every form and no link. The bot goes on only when that same
+form is visible on the same page. In a dry run nothing can be sent by this press.
+
+JustJoin IT's switch "Attach a message for the employer" (APPLY-20 part C, 29 Dec): when the page
+script's presses do not move it, the bot clicks its visible knob once with the mouse, only while the
+switch is off. The report says "message switch clicked with the mouse". The message is optional: when
+the box still does not open, the rest of the form is filled as before.

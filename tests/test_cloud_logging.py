@@ -3,6 +3,8 @@ from the bot (plain text lines), and every start logged "sender=" with your full
 
 import json
 import logging
+import re
+import sys
 
 from test_telegram_bot import settings
 
@@ -37,3 +39,40 @@ def test_the_start_line_names_the_mailbox_not_the_address():
     assert sender_label(dev) == "m02" and "sender=m02" in banner(dev)
     assert "@" not in banner(dev)
     assert sender_label(s.model_copy(update={"gmail_sender": ""})) == "none"
+
+
+# LOG-20 (29 Dec): 19 lines in a week held a contact's full address.
+
+FULL = re.compile(r"[\w.+-]*\w@[\w-]+\.\w+")
+
+
+def test_no_line_reaches_the_cloud_with_a_full_address():
+    try:
+        raise ValueError("Gmail refused o'neil+jobs@mail.acme.co.uk")
+    except ValueError:
+        record = logging.LogRecord("jobengine.mail", logging.WARNING, "x.py", 1,
+                                   "sending to %s failed: %s",
+                                   ("jane.doe@acme.com", "<bob_smith@acme.com> is full"),
+                                   sys.exc_info())
+    message = json.loads(logsetup.CloudJson().format(record))["message"]
+    assert message.startswith("sending to ***@acme.com failed: <***@acme.com> is full")
+    assert "***@mail.acme.co.uk" in message and not FULL.search(message)
+    assert logsetup.mask_emails(None) == "" and logsetup.mask_emails("12:30 @ Cork") == (
+        "12:30 @ Cork")
+
+
+def test_a_dry_run_names_no_contact_in_the_log(tmp_path, caplog):
+    """The drafts (/outreach), the sending and the follow-ups (/today), as they run."""
+    import test_mail_drafter
+    import test_mail_sender
+    import test_track_runner
+
+    caplog.set_level(logging.DEBUG)
+    test_mail_drafter.test_dry_run_creates_nothing_and_previews(tmp_path)
+    test_mail_sender.test_dry_run_checks_but_sends_nothing()
+    test_track_runner.test_dry_run_drafts_no_followup_and_applies_no_label()
+    said = [r.getMessage() for r in caplog.records]
+    for line in ("would create draft to ***@", "would send the draft to ***@",
+                 "would draft a follow-up for ***@"):
+        assert any(line in m for m in said), line
+    assert [m for m in said if FULL.search(m)] == []

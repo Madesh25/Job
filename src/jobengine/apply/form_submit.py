@@ -36,6 +36,7 @@ from jobengine.apply.form_bot import (
     AI_AIMED_NOTE,
     CONSENT,
     RESUME,
+    UNMARKED_CONSENT,
     Answer,
     Result,
     Sending,
@@ -79,6 +80,8 @@ def privacy_box(a: Answer, allowed: bool) -> bool:
     """A required privacy consent box the bot may tick (with Config apply.tick_privacy), or
     JustJoin IT's Rocket ID box (APPLY-15)."""
     label = norm(a.field.label)
+    if a.source == "consent" and a.field.kind != "checkbox":
+        return allowed  # APPLY-23 C: a mandatory consent in a dropdown
     if a.field.kind != "checkbox":
         return False
     if ROCKET_ID.search(label):
@@ -97,6 +100,9 @@ def blockers(answers: Sequence[Answer], allowed_privacy: bool) -> list[str]:
         f, label = a.field, " ".join(a.field.label.split())[:60] or "a field"
         if a.note == AI_AIMED_NOTE:  # APPLY-10: a trap for AI-filled forms, required or not
             out.append(f"a question aimed at an AI: \"{label}\" (yours to answer)")
+            continue
+        if a.note == UNMARKED_CONSENT:  # APPLY-23 B: open and unexplained
+            out.append(f"a consent box that is not marked as required: \"{label}\"")
             continue
         if a.source == "ai" and a.value is not None:
             out.append(f"a new AI answer for \"{label}\" (approve the dry run first)")

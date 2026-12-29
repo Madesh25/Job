@@ -127,6 +127,15 @@ RULES: tuple[tuple[re.Pattern[str], str, re.Pattern[str] | None], ...] = tuple(
 REQUIRED_MARK = re.compile(r"^\s*required\b|\(required\)|\brequired\s*$|\*\s*$", re.I)
 ROCKET_ID_BOX = re.compile(r"\brocket ?id\b")
 OPTIONAL_CONSENT = "an optional consent: left unticked (your rule: only mandatory ones)"
+# APPLY-23 B (29 Dec, MORO): "I consent to the collection, processing and storage of my personal
+# data for recruitment purposes" without a required mark. It is not marketing, so the form may
+# refuse to go without it: named in the report, and never submitted while it is open.
+UNMARKED_CONSENT = ("a consent box about your data that the form does not mark as required: left "
+                    "unticked, look at it yourself")
+ABOUT_YOUR_DATA = re.compile(r"\b(personal data|personal information|data protection|privacy|"
+                             r"gdpr|processing|rodo|danych osobowych|persoonsgegevens)\b")
+ADVERTISING = re.compile(r"\b(marketing|newsletter|talent (?:pool|community)|job alerts?|future|"
+                         r"offers|sms|text messages?)\b")
 ROCKET_ID_NOTE = ("the Rocket ID box: ticked only when the form is sent (your choice), never in "
                   "a dry run")
 
@@ -137,6 +146,9 @@ def consent_answer(f: Field) -> Answer:
         return Answer(f, note=ROCKET_ID_NOTE)
     if f.required or REQUIRED_MARK.search(f.label or ""):
         return Answer(f, value="ticked (required)", option=0, source="consent")
+    text = norm(f.label)
+    if ABOUT_YOUR_DATA.search(text) and not ADVERTISING.search(text):
+        return Answer(f, note=UNMARKED_CONSENT)
     return Answer(f, note=OPTIONAL_CONSENT)
 
 
@@ -215,6 +227,9 @@ class Result:
     sent_choice: str = ""  # APPLY-06: the one residence choice the page sent ("Poland")
     first_step: list[str] = field(default_factory=list)  # APPLY-06: what that step did
     rules_note: str = ""  # FORM-RULES: "Form rules not read ..." when Notion failed
+    gaps: list[Any] = field(default_factory=list)  # APPLY-26: form_look.Gap
+    look_note: str = ""  # APPLY-26: what the AI look did and cost
+    not_reached: str = ""  # APPLY-22: a later page of the form that did not open
 
 
 @dataclass
@@ -735,6 +750,19 @@ NOTICE_ANSWERS = ("Acknowledge", "I acknowledge", "I have read", "I agree", "Yes
 # option, "Consent", and the note said 'no option matches "Acknowledge"'. Consent is yours to
 # give, as with a consent box; the note says so.
 CONSENT_NOTE = "a consent question: you choose it yourself"
+# APPLY-23 C (29 Dec, BearingPoint on Greenhouse): a mandatory consent in a dropdown was left to
+# you. Your rule APPLY-16 holds for it too: a required one gets its accepting option, when there
+# is exactly one; an optional one stays as it was. Submitting still needs apply.tick_privacy.
+ACCEPTING = re.compile(
+    r"^(yes|(i )?(hereby )?(consent|accept(ed)?|agreed?|confirm(ed)?|acknowledged?)|i have read|"
+    r"zgadzam si|wyra am zgod|akceptuj|akkoord|ik ga akkoord|ik accepteer)\b")  # as norm() reads
+REFUSING = re.compile(r"\b(not|no|don t|decline|refuse|withdraw|nie|niet|geen)\b")
+
+
+def accepting_option(options: Sequence[str]) -> int | None:
+    hits = [i for i, o in enumerate(options)
+            if ACCEPTING.search(norm(o)) and not REFUSING.search(norm(o))]
+    return hits[0] if len(hits) == 1 else None
 
 
 # APPLY-07 retest (16 Dec, BETBY on Workable): "Select your English language proficiency" lists
@@ -1137,6 +1165,10 @@ def _plan(fields: Sequence[Field], values: Mapping[str, str],
                     out.append(Answer(f, value=options[index], option=index,
                                       source=status if status == "status" else source))
                     continue
+            if index is None and source == "notice" and (  # APPLY-23 C
+                    f.required or REQUIRED_MARK.search(f.label or "")):
+                index = accepting_option(options)
+                source = "consent" if index is not None else source
             if index is None and source == "notice":  # APPLY-05: only "Consent" is offered
                 out.append(Answer(f, note=CONSENT_NOTE))
                 continue
@@ -1192,6 +1224,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
     if result.refilled:  # APPLY-01
         lines.append(f"↻ The form changed while it was being filled: it was read again and "
                      f"{result.refilled} field(s) filled once more.")
+    if result.look_note:  # APPLY-26
+        lines.append(result.look_note)
     if done and not short:
         lines.append("")
         lines += [f"✅ {_short(a.field.label)}: {_short(a.value or '', 120)} ({_why(a)})"
@@ -1264,6 +1298,16 @@ READ_JS = r"""
           st.opacity === '0') { return false; }
     }
     return true;
+  };
+  const cookieBox = el => {
+    for (let p = el.parentElement, d = 0; p && p !== document.body && d < 10;
+         p = p.parentElement, d++) {
+      if (p.querySelector('input[type=text], input[type=email], input[type=file], textarea')) {
+        return false;
+      }
+      if (/cookie/i.test(p.textContent || '')) { return true; }
+    }
+    return false;
   };
   // The site's own job search, menus and header are not the application form.
   const siteSearch = el => !!el.closest('[role=search], nav, header, footer') ||
@@ -1353,7 +1397,7 @@ READ_JS = r"""
   // classes, its visible text and the text of the box just before it. Only words the page
   // shows: a typed value is never in it (innerText holds no field values).
   const BUTTON_ONLY = new RegExp('^((choose|select|browse|upload|attach|add|drop)' +
-    '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here)?$', 'i');
+    '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here| on your device)?$', 'i');
   const seenText = n => n && !n.matches('style, script, noscript, template') && shown(n) ?
     (n.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '';
   const around = el => {
@@ -1394,6 +1438,20 @@ READ_JS = r"""
     }
     return out.slice(0, 16).join(' > ');
   };
+  // APPLY-21 (Picnic): the name of an upload is the legend beside it, in a fieldset hidden from
+  // screen readers; only a legend in a box with no other field.
+  const legendBeside = (el, skip) => {
+    const fillable = 'input:not([type=hidden]):not([type=submit]):not([type=button]), ' +
+      'textarea, select';
+    for (let p = el.parentElement, d = 0; p && p !== document.body && d < 6;
+         p = p.parentElement, d++) {
+      if ([...p.querySelectorAll(fillable)].some(o => o !== el)) { return ''; }
+      const names = [...p.querySelectorAll('legend')].map(text)
+        .filter(t => /[a-z].*[a-z]/i.test(t) && t.length <= 80 && !skip.test(t));
+      if (names.length) { return names[0]; }
+    }
+    return '';
+  };
   const labelOf = el => {
     const parts = [];
     if (el.labels) { for (const l of el.labels) { parts.push(text(l)); } }
@@ -1406,10 +1464,11 @@ READ_JS = r"""
     // APPLY-19 (21 Dec 22:31 IST, Egnyte on Jobvite): two uploads named only "File"; their
     // names ("Resume", "Cover Letter") are the headings just before them.
     const GENERIC_FILE = new RegExp('^((choose|select|browse|upload|attach|add|drop)' +
-      '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here)?$', 'i');
+      '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here| on your device)?$', 'i');
     if (el.type === 'file' && (!label || GENERIC_FILE.test(label))) {
       const boxed = boxQuestion(el);
       label = parts.filter(Boolean).find(p => !GENERIC_FILE.test(p)) ||
+        legendBeside(el, GENERIC_FILE) ||
         (GENERIC_FILE.test(boxed) || UPLOAD_FROM.test(boxed) ? '' : boxed) ||
         headingBefore(el, GENERIC_FILE) || label;
     }
@@ -1492,8 +1551,11 @@ READ_JS = r"""
       continue;
     }
     // 17 Nov: a radio button drawn by its label (the input itself invisible) is a choice.
-    if (type !== 'file' && !shown(el) &&
-      !(type === 'radio' && el.labels && [...el.labels].some(shown))) { continue; }
+    // APPLY-23 B (29 Dec, MORO on Workable): a checkbox drawn by its label the same way
+    // (opacity 0) in the form; never the switches of a cookie window.
+    const drawn = el.labels && [...el.labels].some(shown);
+    if (type !== 'file' && !shown(el) && !(drawn && (type === 'radio' ||
+        (type === 'checkbox' && !cookieBox(el))))) { continue; }
     if (siteSearch(el)) { continue; }
     const label = labelOf(el);
     const hint = [el.name, el.id, el.getAttribute('autocomplete')].filter(Boolean).join(' ');
@@ -1553,7 +1615,7 @@ READ_JS = r"""
 # role="option" of this dropdown's own list; never a button, never a key, never Submit.
 # Greenhouse opens its list on key-up only, so a key-up event is sent to the text box.
 CHOOSE_JS = r"""
-async ({ref, value, permit, alts}) => {
+async ({ref, value, permit, alts, list}) => {
   const el = document.querySelector('[data-je-field="' + ref + '"]');
   if (!el) { return null; }
   const norm = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
@@ -1680,6 +1742,7 @@ async ({ref, value, permit, alts}) => {
       const opts = options();
       if (!opts.length && n === 3) { open(); }
       if (!opts.length) { if (n >= 11 && !loading()) { break; } continue; }
+      if (list) { return opts.map(o => o.innerText.trim()); }  /* APPLY-23 C: only read */
       const i = pick(opts.map(o => norm(o.innerText)));
       if (i < 0) { break; }
       const chosen = opts[i].innerText.trim();
@@ -1773,6 +1836,75 @@ OPEN_JS = r"""
 """
 
 
+# APPLY-23 A (29 Dec, MORO on Workable): a cookie window with a dark layer lay over the form,
+# every click landed on the layer, and two required choice questions stayed empty ("the form did
+# not take the answer"). The fifth exception to "no click" (tests/test_repo_rules.py): the one
+# Decline or Reject button of a window that speaks of cookies. Never Accept, never "settings";
+# with no decline button nothing is pressed and the report says so.
+COOKIE_JS = r"""
+() => {
+  const words = n => (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const found = [], roots = [document];
+  while (roots.length) {
+    const root = roots.pop();
+    found.push(...root.querySelectorAll('button, [role=button]'));
+    root.querySelectorAll('*').forEach(n => { if (n.shadowRoot) { roots.push(n.shadowRoot); } });
+  }
+  /* the window of a button: the nearest box around it that speaks of cookies and holds no box
+     to type in (that would be the form) */
+  const cookies = b => {
+    for (let p = b.parentElement, d = 0; p && p !== document.body && d < 8;
+         p = p.parentElement, d++) {
+      if (p.querySelector('input[type=text], input[type=email], input[type=tel], ' +
+          'input[type=file], input:not([type]), textarea, select')) { return false; }
+      if (/cookie|ciasteczk/i.test(p.textContent || '')) { return true; }
+    }
+    return false;
+  };
+  const near = found.filter(b => shown(b) && cookies(b));
+  const DECLINE = new RegExp('^((decline|reject|deny|refuse)( all)?( cookies)?|' +
+    'odrzu[cć]( wszystkie)?|(alles |alle )?(weigeren|afwijzen))$', 'i');
+  const hits = near.filter(b => DECLINE.test(words(b)));
+  if (hits.length) { hits[0].click(); return 'declined'; }
+  const ACCEPT = /^(accept|allow|agree|zaakceptuj|akceptuj|accepteer|accepteren)\b/i;
+  return near.some(b => ACCEPT.test(words(b))) ? 'accept only' : '';
+}
+"""
+COOKIE_WAITS = 6  # looks after the press, STEP_MS apart, until the window is gone
+ACCEPT_ONLY = ("a cookie window with no Decline button lies over the form: nothing was pressed on "
+               "it, so choice questions may stay empty")
+
+
+def _decline_cookies(page: Any) -> str:
+    """"declined", "accept only" or "" (no cookie window)."""
+    try:
+        done = str(page.evaluate(COOKIE_JS) or "")
+        for _ in range(COOKIE_WAITS if done == "declined" else 0):
+            page.wait_for_timeout(COOKIE_WAIT_MS)
+            if not page.evaluate(LAYER_JS):
+                break
+        return done
+    except Exception as exc:  # the page went away: read as it is
+        log.info("dry run: cookie window not looked for: %s", exc)
+        return ""
+
+
+COOKIE_WAIT_MS = 300
+# A window that speaks of cookies still lies over the middle of the page (reads only).
+LAYER_JS = r"""
+() => {
+  for (let n = document.elementFromPoint(innerWidth / 2, innerHeight / 2), d = 0; n && d < 8;
+       n = n.parentElement, d++) {
+    if (n === document.body || n === document.documentElement) { return false; }
+    const st = getComputedStyle(n);
+    if (st.position === 'fixed') { return true; }
+  }
+  return false;
+}
+"""
+
+
 # APPLY-06 (your rule APPLY-16, 21 Dec 21:10 IST: accept a consent only when it is mandatory):
 # after the residence choice, Egnyte shows its data-processing notice with one "I Accept"
 # button and loads the form only once it is accepted. The fourth exception to "no click"
@@ -1795,6 +1927,72 @@ ACCEPT_JS = r"""
   return label;
 }
 """
+
+
+# APPLY-21 (your yes, 29 Dec, Picnic): the whole form is in the page, inside a pop-up that stays
+# hidden until "Apply Directly" is pressed. Only when no application form can be seen, and only
+# when the page holds exactly one hidden form with a name box, an email box and an upload or two
+# more boxes (never a newsletter, a search or a login), its opener is pressed once: a button outside
+# every form and dialog, no link, whose words are exactly an Apply phrase.
+POPUP_JS = r"""
+(press) => {
+  const words = n => (n.innerText || n.value || n.getAttribute('aria-label') || '')
+    .replace(/\s+/g, ' ').trim();
+  const shown = el => {
+    if (!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)) { return false; }
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const st = getComputedStyle(n);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') {
+        return false;
+      }
+    }
+    return true;
+  };
+  const known = document.querySelector('[data-je-popup]');
+  if (!press) {
+    return known && [...known.querySelectorAll('input')].some(i =>
+      /^(text|email|tel)$/.test(i.type) && shown(i)) ? 'open' : 'closed';
+  }
+  if (known) { return ''; }  /* pressed once already */
+  const about = i => [i.name, i.id, i.placeholder, i.getAttribute('autocomplete'),
+    i.getAttribute('aria-label'), ...[...(i.labels || [])].map(l => l.textContent)].join(' ');
+  const boxes = f => [...f.querySelectorAll('input, textarea, select')].filter(i =>
+    !/^(hidden|submit|button|reset|image|search)$/.test(i.type));
+  const forms = [...document.querySelectorAll('form')].filter(f => {
+    const all = boxes(f), typed = all.filter(i => /^(text|email|tel)$/.test(i.type));
+    const email = typed.some(i => i.type === 'email' || /e-?mail/i.test(about(i)));
+    const name = typed.some(i => /(first|last|full|your|sur)[ _-]?name|\bname\b/i.test(about(i)) &&
+      !/user[ _-]?name|company/i.test(about(i)));
+    return email && name && !typed.some(shown) && !all.some(i => i.type === 'password') &&
+      (all.some(i => i.type === 'file') || all.length >= 4) &&
+      !f.matches('[role=search]') && !/newsletter|subscribe|job ?alert/i.test(
+        [f.id, f.className, f.getAttribute('action'), f.getAttribute('aria-label')].join(' '));
+  });
+  if (forms.length !== 1) { return ''; }
+  const APPLY = /^(apply|apply now|apply directly|apply here|apply for this (job|role|position))$/i;
+  const opener = [...document.querySelectorAll('button, [role=button]')].filter(shown).find(b =>
+    APPLY.test(words(b)) && !b.disabled && !b.form && !b.closest('form, [role=dialog], dialog') &&
+    !b.closest('a[href]'));
+  if (!opener) { return ''; }
+  forms[0].setAttribute('data-je-popup', '1');
+  opener.click();
+  return words(opener);
+}
+"""
+POPUP_WAITS = 6  # looks after the press, SETTLE_MS apart, until the form shows
+
+
+def _open_popup(page: Any) -> tuple[str, bool]:
+    """(the words of the button pressed, whether that same form is visible now)."""
+    here = page.url
+    pressed = str(page.evaluate(POPUP_JS, True) or "")
+    for _ in range(POPUP_WAITS if pressed else 0):
+        page.wait_for_timeout(SETTLE_MS)
+        if page.url.split("#")[0] != here.split("#")[0]:
+            return pressed, False
+        if page.evaluate(POPUP_JS, False) == "open":
+            return pressed, True
+    return pressed, False
 
 
 STEP_JS = r"""
@@ -2027,9 +2225,53 @@ def _wait_for_form(page: Any, before: Sequence[Field],
     return found
 
 
-MAX_OPEN_PASSES = 6
+MAX_OPEN_PASSES = 7
 OPEN_ENDS = ("message box shown", "message switch did not open", "message switch on, no "
              "message box", "open", "no apply button", "not justjoin")
+
+
+# APPLY-20 part C (your yes, 29 Dec, PSI): the presses made by the page script did not move the
+# switch "Attach a message for the employer". This finds what a person would click: the visible
+# knob in the switch's own row, else its words. It only marks it (no press), and only while the
+# message box is closed and the switch is off, in JustJoin IT's application dialog.
+SWITCH_JS = r"""
+() => {
+  if (!/(^|\.)justjoin\.it$/.test(location.hostname)) { return ''; }
+  const words = n => (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const dialog = [...document.querySelectorAll('[role=dialog], dialog')].find(d => shown(d) &&
+    d.querySelector('input[type=email], input[type=file]'));
+  if (!dialog || [...dialog.querySelectorAll('textarea')].some(shown)) { return ''; }
+  const named = [...dialog.querySelectorAll('label, button, [role=button], [role=switch], span, p')]
+    .filter(shown).find(b => /^attach a message( for the employer)?$/i.test(words(b)));
+  if (!named || named.closest('a[href]')) { return ''; }
+  const KNOB = '[role=switch], input[type=checkbox], [class*=switch i], [class*=toggle i]';
+  let knob = null;
+  for (let p = named, d = 0; p && p !== dialog && d < 4 && !knob; p = p.parentElement, d++) {
+    if (!/^attach a message( for the employer)?$/i.test(words(p))) { break; }
+    const found = [p, ...p.querySelectorAll(KNOB)].filter(k => k.matches(KNOB) && shown(k));
+    if (found.some(k => k.checked || k.getAttribute('aria-checked') === 'true')) { return ''; }
+    knob = found.find(k => k.getBoundingClientRect().width > 4 &&
+      getComputedStyle(k).opacity !== '0') || null;
+  }
+  const target = knob || named;
+  if (target.type === 'submit' || target.closest('a[href]')) { return ''; }
+  target.setAttribute('data-je-switch', '1');
+  return knob ? 'knob' : 'words';
+}
+"""
+
+
+def _press_switch(page: Any) -> bool:
+    """One real mouse click on the marked message switch; False when there is none."""
+    if not page.evaluate(SWITCH_JS):
+        return False
+    try:
+        page.locator("[data-je-switch]").first.click(timeout=2_000)
+        return True
+    except Exception as exc:  # covered or gone: the message stays yours, it is optional
+        log.info("dry run: message switch not clicked: %s", type(exc).__name__)
+        return False
 
 
 def _open_justjoin(page: Any) -> str:
@@ -2037,6 +2279,7 @@ def _open_justjoin(page: Any) -> str:
     passes (the dialog can take a moment). One line for the report: what was done, once."""
     done: list[str] = []
     switched = 0
+    mouse = False
     for _ in range(MAX_OPEN_PASSES):
         parts = str(page.evaluate(OPEN_JS, {"pressed": "opened" in done,
                                             "switched": switched})).split(", ")
@@ -2046,6 +2289,13 @@ def _open_justjoin(page: Any) -> str:
             switched += 1
         elif parts[-1] == "waiting for the message box":
             switched += 1 if switched else 0
+        elif parts[-1] == "message switch did not open" and not mouse:  # APPLY-20 part C
+            mouse = True
+            if not _press_switch(page):
+                break
+            done.remove("message switch did not open")
+            done.append("message switch clicked with the mouse")
+            page.wait_for_timeout(SETTLE_MS)
         elif parts[-1] in OPEN_ENDS:
             break
     for quiet in ("open", "waiting for the form", "waiting for the message box"):
@@ -2204,6 +2454,18 @@ def show_form(page: Any, answers: Sequence[Answer]) -> None:
             log.info("dry run: %s not scrolled into view: %s", f.label, exc)
 
 
+def _accept_in_list(frame: Any, f: Field) -> str | None:
+    """APPLY-23 C: the one accepting option of a mandatory consent's list, chosen by its own
+    words; None when the list shows none, or more than one."""
+    shown = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": "", "permit": False, "alts": [],
+                                       "list": True}) or []
+    index = accepting_option(shown)
+    if index is None:
+        return None
+    return frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": shown[index], "permit": False,
+                                      "alts": []})
+
+
 def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> None:
     """Type, choose and attach; never a button, never Enter, never submit."""
     for a in filled(answers):
@@ -2238,6 +2500,10 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                                                         "permit": False, "alts": []})
                     if chosen:  # APPLY-02: "Bachelor's Degree", "Other", "Acknowledge"
                         break
+                if not chosen and a.source == "notice" and (  # APPLY-23 C
+                        f.required or REQUIRED_MARK.search(f.label or "")):
+                    chosen = _accept_in_list(frame, f)
+                    a.source = "consent" if chosen else a.source
                 if chosen:
                     a.value = str(chosen)
                 elif a.source == "notice":
@@ -2366,10 +2632,20 @@ def _next_page(page: Any, fields: Sequence[Field], step: Callable[[str], None]
     return found, blockers, title, _labels(found) != _labels(fields)
 
 
+def _look(look: Any, page: Any, result: Result, answers: list[Answer],
+          values: Mapping[str, str], saved: Sequence[Mapping[str, str]], rules: Any) -> None:
+    """APPLY-26: the AI looks at what is still open on this page (off: `look` is None)."""
+    if look is None:
+        return
+    site = _site_of(page.url)
+    look(page, answers, lambda f: plan([f], values, saved, None, rules, site)[0])
+    result.gaps, result.look_note = look.gaps, look.line()
+
+
 def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
                  saved: Sequence[Mapping[str, str]], resume_path: Path | None,
                  ai: Callable[[list[Answer]], int] | None, step: Callable[[str], None],
-                 result: Result, rules: Any = None) -> list[Answer]:
+                 result: Result, rules: Any = None, look: Any = None) -> list[Answer]:
     """APPLY-06: the next pages of a form on several pages, each filled as the first one,
     until a page shows a Submit button (or no Next button): the dry run stops there."""
     out: list[Answer] = []
@@ -2383,6 +2659,8 @@ def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
                               f"{' and a '.join(blockers)}: the dry run stops there.")
             break
         if not moved or not found:
+            result.not_reached = (f"Page {number} of the form did not open after Next: a "
+                                  "required question may still be empty.")
             break
         answers = plan(found, values, saved,
                        None if attached else (resume_path.name if resume_path else None),
@@ -2393,6 +2671,7 @@ def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
         page.wait_for_timeout(READBACK_MS)
         _read_back(page, answers)
         _refill_cleared(page, answers)
+        _look(look, page, result, answers, values, saved, rules)
         attached = attached or any(a.source == "resume" for a in answers)
         out += answers
         fields = found
@@ -2408,11 +2687,13 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
             resume: tuple[str, bytes] | None = None,
             finish: Callable[[Any, Result, Sending], None] | None = None,
             now: Callable[[], datetime] = datetime.now,
-            stop: Callable[[], None] | None = None, rules: Any = None) -> Result:
+            stop: Callable[[], None] | None = None, rules: Any = None,
+            look: Any = None) -> Result:
     """Open the form, fill it, take a screenshot. `ai` answers the questions left open
     (apply/form_ai.py, step 2). `prepare` gets the browser context before the page opens and
     `check` the filled page (tests serve and read their own form). `stop` is called between
-    the steps and raises to stop the run (/end, LOG-01); each step is logged with its time."""
+    the steps and raises to stop the run (/end, LOG-01); each step is logged with its time.
+    `look` (apply/form_look.py, APPLY-26) is the backup for what the code could not finish."""
     result = Result(url=url)
     result.rules_note = str(getattr(rules, "error", "") or "")  # FORM-RULES: not read
     try:
@@ -2435,7 +2716,8 @@ def dry_run(s: Settings, url: str, values: Mapping[str, str],
     try:
         done = _run(s, url, values, saved, result, folder=folder, prepare=prepare, check=check,
                     ai=ai, resume_path=resume_path, name=name, now=now,
-                    sync_playwright=sync_playwright, finish=finish, stop=stop, rules=rules)
+                    sync_playwright=sync_playwright, finish=finish, stop=stop, rules=rules,
+                    look=look)
         if not done.stopped:  # a form filled (dry run or auto-apply): the daily scorecard
             from jobengine.track import day_ledger
 
@@ -2453,7 +2735,8 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
          resume_path: Path | None, name: str, now: Callable[[], datetime],
          sync_playwright: Any,
          finish: Callable[[Any, Result, Sending], None] | None = None,
-         stop: Callable[[], None] | None = None, rules: Any = None) -> Result:
+         stop: Callable[[], None] | None = None, rules: Any = None,
+         look: Any = None) -> Result:
     sending = Sending()
     choice = ChoicePass(personal=personal_words(values))
     began = time.monotonic()
@@ -2514,6 +2797,27 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     fields, blockers, result.title = _read_settled(page)
                 except Exception as exc:  # the page went away: read as it is
                     log.info("dry run: JustJoin IT form not opened: %s", exc)
+            if (not blockers and not application_form(fields)
+                    and not _host_in(page.url, JUSTJOIN)):  # APPLY-21: a form in a hidden pop-up
+                try:
+                    pressed, opened = _open_popup(page)
+                    if pressed:
+                        step(f"pressed \"{pressed}\" to open the form of this page")
+                        result.first_step.append(
+                            f"pressed \"{pressed}\" once, " + (
+                                "the hidden form opened" if opened else "the form did not open"))
+                    if opened:
+                        fields, blockers, result.title = _read_settled(page)
+                except Exception as exc:  # the page went away: read as it is
+                    log.info("dry run: hidden form not opened: %s", exc)
+            if fields and not blockers:  # APPLY-23 A
+                cookie = _decline_cookies(page)
+                if cookie == "declined":
+                    step("cookies declined")
+                    result.first_step.append("cookies declined")
+                    fields, blockers, result.title = _read_settled(page)
+                elif cookie:
+                    result.first_step.append(ACCEPT_ONLY)
             first: list[Answer] = []  # APPLY-06: a step before the form (Jobvite)
             for _ in range(MAX_PAGES):
                 if blockers or not fields or application_form(fields):
@@ -2599,10 +2903,11 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                 page.wait_for_timeout(READBACK_MS)  # let the form's own scripts run first
                 _read_back(page, result.answers)
                 _refill_cleared(page, result.answers)  # P31: a field a later one reset
+                _look(look, page, result, result.answers, values, saved, rules)
                 step("form filled")
                 one_page = len(result.answers)
                 result.answers = first + result.answers + _later_pages(
-                    page, fields, values, saved, resume_path, ai, step, result, rules)
+                    page, fields, values, saved, resume_path, ai, step, result, rules, look)
                 if len(result.answers) != one_page and finish is not None:
                     # APPLY-06: auto-submit finds the boxes and the Submit button by the
                     # fields' marks, and those of an earlier page are gone: never submitted.

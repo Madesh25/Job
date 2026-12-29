@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from jobengine import gmail_renew, next_steps
+from jobengine.apply import quick
 from jobengine.jobctl import CONTROL, Stopped, end_text, home_time
 from jobengine.main import banner
 from jobengine.resume import builder as resume_builder
@@ -40,6 +41,7 @@ from jobengine.screen import autopilot
 from jobengine.screen.desk import Desk, Reply, fake_desk, real_desk
 from jobengine.settings import ROOT_DIR, Settings, get_settings, use_local_time
 from jobengine.sweep import fakes
+from jobengine.sweep.gate import BLOCKED
 from jobengine.sweep.runner import fake_deps, real_deps, run_sweep
 from jobengine.track import reports
 
@@ -73,9 +75,10 @@ HELP_TEXT = (
     "/autofill - the bookmark that fills forms from the Apply pack\n"
     "/answer <question> = <answer> - save a form answer for every form\n"
     "/answers - saved answers (/answer delete N); /answers start: the common ones\n"
+    "/copy - form answers to copy, or send one word: address, salary\n"
     "/dryrun <url or id> - fill the job's form in a browser, never submit\n"
-    "/autoapply - fill forms of jobs with a resume; submit when it is on (50 a day)\n"
-    "/gaps - skills jobs ask for that you lack, and which certificate covers most\n"
+    "/autoapply - fill forms of jobs with a resume; submit when it is on\n"
+    "/gaps - skills jobs ask for that you lack, and certificates\n"
     "/keywords - the tools your best jobs name most, to add to LinkedIn\n"
     "\n🟠 Contacts and mails\n"
     "/fetchcontacts - contacts and Gmail drafts for today's applied jobs\n"
@@ -110,12 +113,13 @@ HELP_TEXT = (
     "/resume - end holiday mode now\n"
     "/gmailtoken - your Gmail tokens; /gmailtoken m02 or mm renews one\n"
     "/health - Notion, Gmail tokens, Anthropic key, last runs\n"
+    "/bills - what is due, and when\n"
     "/bug <what> - report a problem\n"
-    "/status - environment, safety settings, job and contact counts\n"
+    "/status - environment, safety, job and contact counts\n"
     "/sources - sweep sources, their secrets and the last counts\n"
     "/start - check that the bot is alive\n"
-    "/end - stop the running /fetch, /screen or /autopilot at its next step\n"
-    "/restart - restart the bot (reloads its code and Notion settings)\n"
+    "/end - stop the running command at its next step\n"
+    "/restart - restart the bot\n"
     "/help - show this list"
 )
 
@@ -167,6 +171,7 @@ SHORTCUTS: dict[str, tuple[str, str]] = {
     "answers_start": ("answers start", "the common form questions to answer"),
     "autoapply_status": ("autoapply status", "the form queue and each site's dry runs"),
     "autopilot_when": ("autopilot when", "its schedule and the next run"),
+    "bills_check": ("bills check", "ask each service now, and warn"),
     "stats_works": ("stats works", "what works: found to answered by source, country, verdict"),
     "spotcheck_notes": ("spotcheck notes", "your notes on the spot-checked resumes"),
     "update_new": ("update new", "monthly strategy research again"),
@@ -213,7 +218,8 @@ def bot_commands() -> list[dict[str, str]]:
 
 
 # Shown at once on a button tap (Telegram's small popup) while the work runs.
-TAP_TOASTS = {"ap": "Checking the job link, then building your resume...",
+TAP_TOASTS = {"qa": "Here is the answer", "bp": "Moving the date...",
+              "ap": "Checking the job link, then building your resume...",
               "sk": "Skipping...", "ab": "Approving, building your resume...",
               "xe": "Marking it expired...", "dm": "Using that domain...",
               "ln": "Writing the LinkedIn notes...",
@@ -318,11 +324,19 @@ def _download(token: str, file_path: str, timeout: float) -> dict[str, Any]:
         ) from None
 
 
-def keyboard(buttons: list[tuple[str, str]], column: bool = False) -> dict[str, Any]:
+def keyboard(buttons: list[tuple[str, str]], column: bool = False,
+             copy: list[tuple[str, str]] | None = None, grid: int = 0) -> dict[str, Any]:
     """Inline buttons: one row, or one button per row (a list to pick from). No buttons: no
     row, which removes the buttons of an edited message (F26-12)."""
     keys = [{"text": label, "callback_data": data} for label, data in buttons]
-    return {"inline_keyboard": [[k] for k in keys] if column else ([keys] if keys else [])}
+    # APPLY-24: a copy button puts its text on your clipboard; nothing reaches the bot
+    copies = [{"text": label, "copy_text": {"text": text}} for label, text in copy or []]
+    rows = [copies[i:i + 2] for i in range(0, len(copies), 2)]
+    if grid:
+        rows += [keys[i:i + grid] for i in range(0, len(keys), grid)]
+    else:
+        rows += [[k] for k in keys] if column else ([keys] if keys else [])
+    return {"inline_keyboard": rows}
 
 
 def register_menu(client: TelegramClient, s: Settings) -> None:
@@ -400,7 +414,8 @@ def console_transport(
             else:
                 print(f"bot> {text}", file=stdout, flush=True)
             rows = (payload.get("reply_markup") or {}).get("inline_keyboard") or []
-            keys = [f"[{b['text']}: tap {b['callback_data']}]" for row in rows for b in row]
+            keys = [f"[{b['text']}: tap {b['callback_data']}]" if "callback_data" in b
+                    else f"[{b['text']}: copies]" for row in rows for b in row]
             if keys:
                 print("     " + " ".join(keys), file=stdout, flush=True)
             return {"ok": True, "result": {"message_id": message_id}}
@@ -490,6 +505,7 @@ class TelegramClient:
     def send_message(
         self, chat_id: str, text: str, buttons: list[tuple[str, str]] | None = None,
         column: bool = False, silent: bool = False,
+        copy: list[tuple[str, str]] | None = None, grid: int = 0, code: bool = False,
     ) -> int | None:
         """Send a message and return its message_id (None if Telegram did not say).
         `buttons` are (label, callback data) pairs shown in one row under the message. A text
@@ -506,8 +522,11 @@ class TelegramClient:
             payload: dict[str, Any] = {"chat_id": chat_id, "text": part}
             if silent:  # FEAT-05: the pinned To do now list arrives without a sound
                 payload["disable_notification"] = True
-            if buttons and i == len(parts) - 1:
-                payload["reply_markup"] = keyboard(buttons, column)
+            if code:  # APPLY-24: a code block is copied with one tap (offsets in UTF-16)
+                payload["entities"] = [{"type": "pre", "offset": 0,
+                                        "length": len(part.encode("utf-16-le")) // 2}]
+            if (buttons or copy) and i == len(parts) - 1:
+                payload["reply_markup"] = keyboard(buttons or [], column, copy, grid)
             result = self._call("sendMessage", payload)
         return (result or {}).get("message_id") if isinstance(result, dict) else None
 
@@ -634,6 +653,9 @@ class ProgressMessage:
         else:
             self._edit(f"\u274C {self.name} stopped after {self.elapsed()}: {self.status}")
 
+    def not_started(self) -> None:
+        self._edit(f"\u26d4 {self.name} not started. The reason is below.")
+
     def stopped(self) -> None:
         """Stopped by /end on purpose: no ❌, the message below says the rest."""
         self._edit(f"\u23f9 {self.name} stopped by /end.")
@@ -682,7 +704,8 @@ def reply_for(text: str, s: Settings, fetch: Fetcher | None = None) -> str:
 
 
 PLAIN_TEXT = ("I only understand commands for now. Send /help to see them, or /next for what "
-              "to do now.")
+              "to do now. A form answer? /copy shows the ones you have, and /answer <question> "
+              "= <your answer> saves a new one.")  # APPLY-24: never guessed
 
 
 def unknown_text(command: str) -> str:
@@ -1092,8 +1115,12 @@ def send_replies(client: TelegramClient, s: Settings, chat_id: str, replies: lis
             client.send_document(chat_id, name, data, telegram_text(reply.text, s),
                                  reply.buttons or None)
         else:
-            client.send_message(chat_id, telegram_text(reply.text, s), reply.buttons or None,
-                                column=reply.column)
+            extra: dict[str, Any] = {}
+            if reply.copy or reply.grid or reply.raw:  # APPLY-24
+                extra = {"copy": reply.copy, "grid": reply.grid,
+                         "code": reply.raw and not reply.copy}
+            client.send_message(chat_id, reply.text if reply.raw else telegram_text(reply.text, s),
+                                reply.buttons or None, column=reply.column, **extra)
 
 
 def _bind_notify(client: TelegramClient, s: Settings, desk: Desk | None) -> None:
@@ -1172,6 +1199,13 @@ def _scheduled(name: str, action: Callable[[], list[Reply]], desk: Desk) -> list
         return replies
 
 
+def _quick_value(message: dict[str, Any]) -> bool:
+    """The message is a quick answer (APPLY-24): it has a copy button or is a code block."""
+    rows = (message.get("reply_markup") or {}).get("inline_keyboard") or []
+    return any("copy_text" in b for row in rows for b in row) or any(
+        e.get("type") == "pre" for e in message.get("entities") or [])
+
+
 def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list[Reply] | None:
     """Replies for /pending, /jd, /done, /screen and pasted text, or None when the message
     is not for the desk (other commands, other chats, or plain text without a /jd paste)."""
@@ -1188,6 +1222,8 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
         _guarded("Used", lambda: desk.note_command(command) or [])
     replied = message.get("reply_to_message") or {}
     said = reports.words(text)
+    if said is not None and _quick_value(replied):  # APPLY-24: a value never goes to a log
+        replied = {"text": "(a quick answer; its text is not saved)"}
     if said is not None:  # S2: "wrong: ..." or /bug, saved in the Error Log with the message
         return _guarded("Report", lambda: [Reply(desk.report_problem(said, replied or None))])
     if command is None and replied:
@@ -1207,6 +1243,13 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
         replies = _guarded("Dry run", lambda: desk.dryrun_note(ref_text, text) or [])
         if replies:
             return replies
+    if command == "copy":
+        return _guarded("/copy", desk.copy_command)
+    if command == "bills":
+        return _guarded("/bills", lambda: desk.bills_command(args))
+    word = quick.asked(text)  # APPLY-24: "address", "salary poland", with or without a slash
+    if word is not None and (command is not None or not desk.quick_waits()):
+        return _guarded("The quick answer", lambda: desk.quick_answer(*word))
     if command == "next":
         return _guarded("/next", desk.next_command)
     if command == "pending":
@@ -1301,7 +1344,8 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
     if command == "screen":
         return _guarded("/screen", lambda: desk.screen_replies(args))
     if command is None:
-        return _guarded("Saving the pasted text", lambda: desk.text(text) or []) or None
+        return _guarded("Saving the pasted text", lambda: desk.text(text) or []) or _guarded(
+            "The quick answer", lambda: desk.quick_words(text) or []) or None
     return None
 
 
@@ -1405,9 +1449,15 @@ def _run_fetch(client: TelegramClient, s: Settings, chat_id: str, fetch: Fetcher
             progress.finish(ok=False)
             client.send_message(chat_id, telegram_text(f"/fetch failed: {exc}", s))
             return
+        blocked = summary.startswith(BLOCKED)
+        if blocked:  # LOG-21 A: it said "done ... Summary below", and the Run Log said OK
+            run.fail(summary.splitlines()[0])
         summary = with_report_line(summary, run, desk)
         run.note([summary.split(NEXT_STEP)[0]])
-    progress.finish(ok=True)
+    if blocked:
+        progress.not_started()
+    else:
+        progress.finish(ok=True)
     client.send_message(chat_id, telegram_text(summary, s))
 
 
@@ -1492,7 +1542,7 @@ def run_screen(
             client.send_message(chat_id, telegram_text(f"/screen failed: {exc}", s))
             return
         run.note(replies)
-    progress.finish(ok=True)
+    progress.finish(ok=not run.failure)
     send_replies(client, s, chat_id, with_next_step("/screen", replies))
 
 
@@ -1614,6 +1664,7 @@ def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,
     # The morning check first: it is meant to come before the morning run (Autopilot C).
     replies = _scheduled("Morning check", desk.health_report_tick, desk)
     replies += _scheduled("AI cap", desk.ai_cap_tick, desk)
+    replies += _scheduled("Bills", desk.bills_tick, desk)
     replies += _scheduled("Monthly update", desk.auto_update_tick, desk)
     replies += _scheduled("Autopilot",
                          lambda: desk.autopilot_scheduled(autopilot_fetch(fetch)) or [], desk)
@@ -1850,7 +1901,8 @@ class Working:
             return
         first, *rest = replies
         text = telegram_text(first.text, self.s)
-        if first.document is None and len(text) <= EDIT_MAX:
+        plain = not (first.raw or first.copy or first.grid)  # APPLY-24: sent as a new message
+        if first.document is None and plain and len(text) <= EDIT_MAX:
             try:
                 self.client.edit_message(self.chat_id, note, text, first.buttons or None,
                                          column=first.column)

@@ -275,6 +275,10 @@ class Skill:
 USE_JOB_WORDS = "Use the job's word"  # the Term Map checkbox (ATS-02)
 
 
+SIMILAR_TICK = "Similar tool: familiar"  # the Term Map checkbox (RESUME-14)
+SIMILAR = "similar"  # Backing.kind: a tool beside a skill of yours
+
+
 @dataclass(frozen=True)
 class TermRow:
     row_id: str
@@ -288,6 +292,7 @@ class TermRow:
     # this row ("high availability, disaster recovery") are yours in the ATS check and the
     # resume. Unticked rows (a tool you lack, like Go or Flux) stay out.
     use_job_words: bool = False
+    similar: bool = False  # RESUME-14: your tick "Similar tool: familiar"
 
     @property
     def is_gap(self) -> bool:
@@ -318,9 +323,22 @@ class Company:
         return int(match.group(1)) if match else None
 
 
+CERTIFICATE = re.compile(r"\b[A-Z]{2,3}-\d{2,3}\b|certif", re.I)
+
+
+def similar_groups(s: Settings) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """config resume.similar_tools as (skills, tools) pairs; a broken entry is left out."""
+    out = []
+    for item in s.resume.get("similar_tools") or []:
+        if isinstance(item, dict):
+            out.append((tuple(str(x) for x in item.get("skills") or []),
+                        tuple(str(x) for x in item.get("tools") or [])))
+    return out
+
+
 @dataclass(frozen=True)
 class Backing:
-    kind: str  # "skill" or "term_map"
+    kind: str  # "skill", "term_map" or "similar" (RESUME-14)
     level: str | None  # "Production" or "Hands-on" for skills, None for Term Map rows
     row_id: str
     name: str
@@ -331,6 +349,8 @@ class Reference:
     skills: list[Skill] = field(default_factory=list)
     term_map: list[TermRow] = field(default_factory=list)
     companies: list[Company] = field(default_factory=list)
+    # RESUME-14: (skills, the tools similar to them), config resume.similar_tools
+    similar: list[tuple[tuple[str, ...], tuple[str, ...]]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self._skills = {canon_term(s.name): s for s in self.skills}
@@ -354,6 +374,56 @@ class Reference:
                 if key and (key not in self._terms or row.backs):
                     self._terms[key] = row
         self._companies = {company_key(c.name): c for c in self.companies}
+        self._similar = self._similar_tools()
+
+    def _similar_tools(self) -> dict[str, tuple[str, Skill]]:
+        """RESUME-14 (your rule of 29 Dec): {canonical tool: (its name, your skill beside it)}.
+        Never a tool you have yourself, a programming language or a certificate."""
+        from jobengine.screen.tiering import LANGUAGES
+
+        ticked = [((row.truthful_equivalent,), row.jd_terms) for row in self.term_map
+                  if row.similar]
+        out: dict[str, tuple[str, Skill]] = {}
+        for skills, tools in ticked or self.similar:
+            mine = next((s for s in (self._skills.get(k) for name in skills
+                                     for k in term_keys(name))
+                         if s is not None and s.level in OWNED_LEVELS), None)
+            for tool in tools if mine is not None else ():
+                key = canon_term(tool)
+                known = self._skills.get(key)
+                if key and key not in LANGUAGES and not CERTIFICATE.search(tool) and not (
+                        known is not None and known.level in OWNED_LEVELS):
+                    out.setdefault(key, (tool.strip(), mine))
+        return out
+
+    def similar_tool(self, term: str) -> tuple[str, Skill] | None:
+        """(the tool's name, your skill beside it), None when `term` is no similar tool."""
+        for key in term_keys(term):
+            skill = self._skills.get(key)
+            if skill is not None and skill.level in OWNED_LEVELS:
+                return None
+            if key in self._similar:
+                return self._similar[key]
+        return None
+
+    def similar_names(self) -> list[str]:
+        return [name for name, _skill in self._similar.values()]
+
+    def similar_in(self, text: str, title: str = "") -> list[str]:
+        """The similar tools a job names, the most important first: in the title, then named
+        most often, then named first."""
+        from jobengine.apply.cover import _named
+
+        flat = canon(text)
+        found = []
+        for name, _skill in self._similar.values():
+            if not _named(name, text) and not _named(name, title):
+                continue
+            word = canon(name)
+            at = f" {flat} ".find(f" {word} ")
+            found.append((not _named(name, title), -f" {flat} ".count(f" {word} "),
+                          at if at >= 0 else len(flat), name))
+        return [name for *_rank, name in sorted(found)]
 
     # ------------------------------------------------------------ builders
 
@@ -379,10 +449,11 @@ class Reference:
                     status=v.get("Status"), category=v.get("Category"),
                     notes=v.get("Notes") or "",
                     evidence=tuple(v.get("Backed by evidence") or ()),
-                    use_job_words=bool(v.get(USE_JOB_WORDS)))
+                    use_job_words=bool(v.get(USE_JOB_WORDS)),
+                    similar=bool(v.get(SIMILAR_TICK)))
             for pid, v in rows("term_map", ("JD term", "Truthful equivalent", "Status",
                                             "Category", "Notes", "Backed by evidence",
-                                            USE_JOB_WORDS))
+                                            USE_JOB_WORDS, SIMILAR_TICK))
             if v.get("JD term")
         ]
         companies = [
@@ -396,7 +467,7 @@ class Reference:
                                                     "Domain", "Notes", "ATS platform"))
             if v.get("Company")
         ]
-        return cls(skills, term_map, companies)
+        return cls(skills, term_map, companies, similar_groups(s))
 
     @classmethod
     def fake(cls, base: Path = FIXTURES) -> Reference:
@@ -451,6 +522,9 @@ class Reference:
             if skill and skill.level in OWNED_LEVELS:
                 return Backing(kind="skill", level=skill.level, row_id=skill.row_id,
                                name=skill.name)
+            if key in self._similar:  # RESUME-14: before a Term Map row for the same tool
+                beside = self._similar[key][1]
+                return Backing(kind=SIMILAR, level=None, row_id=beside.row_id, name=beside.name)
             row = self._terms.get(key)
             if row and row.backs:
                 return Backing(kind="term_map", level=None, row_id=row.row_id,
@@ -466,8 +540,8 @@ class Reference:
             return True
         if self.category_backing(term) is not None:
             return True  # ATS-03: "Container orchestration", a kind your Kubernetes is
-        if backing is None:
-            return False
+        if backing is None or backing.kind == SIMILAR:
+            return False  # RESUME-14: only in the row "Familiar with"
         row = next((r for r in self.term_map if r.row_id == backing.row_id), None)
         return bool(row and row.use_job_words)
 
@@ -481,6 +555,8 @@ class Reference:
                 continue
             for term in row.jd_terms:
                 key = canon(term)
+                if canon_term(term) in self._similar:
+                    continue  # RESUME-14
                 if key and f" {key} " in flat and term.strip() not in out:
                     out.append(term.strip())
         return out

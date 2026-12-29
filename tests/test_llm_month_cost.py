@@ -61,7 +61,7 @@ def test_new_month_starts_from_zero_and_keeps_last_month():
     costs.record(state, date(2026, 10, 1), "tailor", 0.4)
     value = state.get(costs.KEY)
     assert (value["month"], value["total"], value["calls"]) == ("2026-10", 0.4, 1)
-    assert value["last"] == {"month": "2026-09", "total": 2.5}
+    assert value["last"] == {"month": "2026-09", "total": 2.5, "providers": {"claude": 2.5}}
 
 
 def test_month_line():

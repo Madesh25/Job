@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
-from jobengine.resume.gate import identify_row, item_key
+from jobengine.resume.gate import FAMILIAR, identify_row, item_key
 from jobengine.resume.master import LONG_DASHES, render_html
 from jobengine.resume.models import MasterResume, Measure, Plan, PlanRow, Profile
 from jobengine.resume.sections import SectionPlan
@@ -187,6 +187,7 @@ def fit(
     *,
     restored: dict[str, list[str]] | None = None,
     needed: Iterable[str] = (),
+    full_labels: bool = False,
 ) -> FitResult:
     """Render and adjust until the page fits. Raises FitError when it cannot.
 
@@ -227,6 +228,10 @@ def fit(
                 steps.append(f"overflow: removed {item}")
                 html, m = run()
         take_out([label for label in last_first if label in needed])
+        if _overflow(m, fill_max) and any(r.label == FAMILIAR for r in plan.skills_also):
+            plan.skills_also = [r for r in plan.skills_also if r.label != FAMILIAR]
+            steps.append(f"overflow: took {FAMILIAR} out")  # RESUME-14: the last resort
+            html, m = run()
         if _overflow(m, fill_max):
             raise FitError(f"the resume does not fit on one page (fill {m.fill}%, "
                            f"{m.pages} pages) even after reverting edits", m.fill)
@@ -256,9 +261,33 @@ def fit(
         if m.fill < fill_min:
             raise FitError(f"the resume fills only {m.fill}% of the page (minimum "
                            f"{fill_min:g}%)", m.fill)
+    if full_labels:  # RESUME-13: last, so a long label never costs a row or a skill
+        for row in plan.skills_main + plan.skills_also:
+            short = row.label
+            for tail in _full_words(short):
+                row.label = f"{short} ({tail})"
+                html, m = run()
+                if not _overflow(m, fill_max):
+                    steps.append(f"full words: {row.label}")
+                    break
+                row.label = short
+                html, m = run()
     for step in steps:
         log.info("fit: %s", step)
     return FitResult(plan=plan, measure=m, html=html, steps=steps)
+
+
+def _full_words(label: str) -> tuple[str, ...]:
+    """The full words for a skills row, the best first, () when it needs none."""
+    text = label.casefold()
+    if "(" in text:
+        return ()
+    if "infrastructure as code" in text:
+        return ("IaC",)
+    if "ci/cd" in text:
+        return ("Continuous Integration / Continuous Delivery",
+                "Continuous Integration & Delivery")
+    return ()
 
 
 # ---------------------------------------------------------------- filename

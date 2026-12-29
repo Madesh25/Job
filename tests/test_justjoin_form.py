@@ -181,3 +181,65 @@ def test_the_report_says_what_the_switch_really_did(tmp_path, monkeypatch, input
         assert result.first_step[0].endswith(("message switch did not open",
                                               "message switch on, no message box"))
         assert "message box shown" not in result.first_step[0]
+
+
+# APPLY-20 part C (your yes, 29 Dec, PSI): the switch ignores presses made by a page script; only a
+# real mouse click (isTrusted) moves it.
+def trusted_only(knob):
+    act = ("if (event.isTrusted) { document.getElementById('msgbox').style.display = 'block'; "
+           "window.clicks = (window.clicks || 0) + 1; }")
+    row = (f'<div class="row"><span class="MuiSwitch-root" style="display:inline-block;width:40px;'
+           f'height:20px" onclick="{act}"></span><p>Attach a message for the employer</p></div>'
+           if knob else
+           f'<div role="switch" onclick="{act}">Attach a message for the employer</div>')
+    return PAGE.replace(
+        '<button type="button" id="addmsg" onclick="document.getElementById(\'msgbox\').style.'
+        'display =\n\'block\'; this.remove()">Attach a message for the employer</button>', row)
+
+
+@browser
+def test_a_switch_that_wants_a_real_mouse_click(tmp_path, monkeypatch):
+    monkeypatch.setattr(form_bot, "SETTLE_MS", 200)
+    page, seen = trusted_only(False), {}
+    assert page != PAGE
+
+    def serve_it(context):
+        context.route(URL, lambda route: route.fulfill(status=200, body=page,
+                                                       content_type="text/html"))
+
+    values = {**VALUES, "full_name": "Madeshwaran Example", "cover_letter": "Dear team, ..."}
+    result = form_bot.dry_run(
+        settings(), URL, values, [], folder=tmp_path, prepare=serve_it,
+        check=lambda p: seen.update(p.evaluate(
+            "() => ({clicks: window.clicks, sent: window.sent, marketing: window.marketing, "
+            "rid: rid.checked})")),
+        resume=("Madeshwaran_DevOps.pdf", b"%PDF-1.4 x"))
+    got = {a.field.label: a for a in result.answers}
+    assert got["Message for the employer"].value == "Dear team, ..."
+    assert result.first_step == ["JustJoin IT: cookies declined, opened, message switch pressed, "
+                                 "message switch clicked with the mouse, message box shown"]
+    assert seen == {"clicks": 1, "sent": False, "marketing": False, "rid": False}
+
+
+@browser
+@pytest.mark.parametrize("html, found", [
+    (trusted_only(True), "knob"), (trusted_only(False), "knob"),
+    (trusted_only(False).replace('role="switch"', 'role="switch" aria-checked="true"'), ""),  # on
+    (PAGE, "words"),  # a plain button with the words
+    (PAGE.replace("Attach a message for the employer", "Send a message"), ""),
+    (PAGE.replace('id="msgbox" style="display:none"', 'id="msgbox"'), "")])  # open already
+def test_only_the_message_switch_is_marked(html, found):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        b = form_bot._launch(p)
+        page = b.new_page()
+        page.route("**/*", lambda route: route.fulfill(status=200, body=html,
+                                                       content_type="text/html"))
+        page.goto(URL)
+        assert page.evaluate(form_bot.SWITCH_JS) == ""  # the dialog is closed
+        page.evaluate("() => { document.getElementById('dlg').style.display = 'block'; }")
+        assert page.evaluate(form_bot.SWITCH_JS) == found
+        assert page.locator("[data-je-switch]").count() == bool(found)
+        assert page.evaluate("() => !window.clicks && !window.sent")  # marked, not pressed
+        b.close()

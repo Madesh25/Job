@@ -177,6 +177,24 @@ def health_text(deps: TrackDeps) -> str:
     return "\n".join(line for line, _ok in health_checks(deps))
 
 
+def _options_line(deps: TrackDeps) -> list[tuple[str, bool | None]]:
+    """LOG-21 F: the select options the bot filters Job Opportunities on are all in Notion."""
+    from jobengine import table_options
+    from jobengine.sweep import crossmatch
+
+    check = getattr(deps.jobs, "missing_options", None)
+    if check is None:
+        return []
+    try:
+        lacks = check(table_options.needed(crossmatch.option_boards(deps.s)))
+    except Exception as exc:  # report, never raise
+        return [(f"Notion options: not checked ({type(exc).__name__})", False)]
+    if lacks:
+        return [("Notion options: Job Opportunities lacks " + "; ".join(lacks)
+                 + " (add them as options of the column)", False)]
+    return [("Notion options: OK", True)]
+
+
 def health_checks(deps: TrackDeps) -> list[tuple[str, bool | None]]:
     """/health line by line: True a check that passed, False a problem, None information
     (S10: the short /health names the problems and counts the rest)."""
@@ -186,7 +204,7 @@ def health_checks(deps: TrackDeps) -> list[tuple[str, bool | None]]:
         notion: tuple[str, bool | None] = ("Notion: OK", True)
     except Exception as exc:  # report, never raise
         notion = (f"Notion: FAILED ({exc})", False)
-    lines = [notion]
+    lines = [notion, *_options_line(deps)]
     for name in ("alerts", "sender"):
         reason = deps.token_check(name)
         lines.append((f"Gmail {name} token: {'OK' if reason is None else f'FAILED ({reason})'}",

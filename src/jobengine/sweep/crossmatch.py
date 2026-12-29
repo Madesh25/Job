@@ -31,6 +31,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 from jobengine.notion_repo import JobsRepo, select_filter
 from jobengine.sweep import fulltext
@@ -136,6 +137,18 @@ def waiting_boards(sender_boards: dict[str, str], blocked: tuple[str, ...]) -> t
     return tuple(names)
 
 
+def option_boards(s: Any) -> tuple[str, ...]:
+    """The Board options the bot's filters name (/health, LOG-21 F)."""
+    from jobengine.sweep import tidy_links
+    from jobengine.sweep.fulltext import blocked_hosts
+    from jobengine.sweep.sources import freehire
+
+    names = waiting_boards((s.sweep.get("gmail") or {}).get("sender_boards") or {},
+                           tuple(blocked_hosts(s)))
+    return tuple(dict.fromkeys([*names, *SNIPPET_BOARDS, *tidy_links.SEARCH_PAGES,
+                                freehire.BOARD]))
+
+
 class Pool:
     """This sweep's postings from other boards that carry a description, by match key."""
 
@@ -209,6 +222,8 @@ def fill_linkedin(
 ) -> Filled:
     """Write a matching posting's description to each waiting row (LinkedIn and the boards
     the bot never reads) that has none."""
+    from jobengine.screen.runner import says_more
+
     filled = Filled()
     pool = Pool(jobs, skip=boards)
     if not pool:
@@ -221,12 +236,13 @@ def fill_linkedin(
     for page_id, values in rows:
         matches = pool.find(values.get("Company"), values.get("Role"), values.get("Country"),
                             values.get("City"))
-        if not matches or _has_full(repo.read_body(page_id), cfg.full_min):
+        body = repo.read_body(page_id) if matches else []
+        if not matches or _has_full(body, cfg.full_min):
             continue
         if progress is not None:
             progress(f"Descriptions from other sites: checking {values.get('Company')}")
         full = next((f for f in (_full(m, cfg, page, budget) for m in matches) if f), None)
-        if full is None:
+        if full is None or not says_more(body, full.description):
             filled.snippets_only += 1
             continue
         origin = (f"same job on {full.board}, found for this {values.get('Board') or LINKEDIN} "

@@ -18,6 +18,7 @@ only.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -35,7 +36,7 @@ from jobengine.settings import ROOT_DIR, Settings
 log = logging.getLogger("jobengine.llm")
 
 STAGES = ("fetch", "score", "tailor", "email", "strategy", "resume", "cover", "prep", "reply",
-          "people", "apply", "check")
+          "people", "apply", "check", "look")
 # A stage without its own Config row uses its parent's model: before 20 Oct resumes, cover
 # letters and interview prep all used model.tailor.
 STAGE_PARENT = {"resume": "tailor", "cover": "tailor", "prep": "tailor",
@@ -54,7 +55,8 @@ SEARCH_STAGES = ("strategy", "people", "fetch")
 # only screening, 20 Oct).
 # Claude only (3 Nov): the check of a filled form before Submit (apply/form_check.py) is
 # never done by the model that filled it.
-CLAUDE_ONLY_STAGES = ("check",)
+# APPLY-26 (29 Dec): and the look at a form's picture (apply/form_look.py).
+CLAUDE_ONLY_STAGES = ("check", "look")
 DEEPSEEK_STAGES = tuple(stage for stage in STAGES
                         if stage not in SEARCH_STAGES and stage not in CLAUDE_ONLY_STAGES)
 # Who answers Gemini's non-search work once Config ai.gemini_cap is reached (3 Nov).
@@ -518,12 +520,19 @@ class AnthropicLLM:
 
     def complete_json(
         self, stage: str, system: str, user: str, *, max_tokens: int = 2000,
-        key: str | None = None, model: str | None = None,
+        key: str | None = None, model: str | None = None, image: bytes | None = None,
     ) -> dict[str, Any]:
-        """`model` overrides Config (the Haiku fallback and the comparison use it)."""
+        """`model` overrides Config (the Haiku fallback and the comparison use it). `image`: a
+        JPEG shown before the user text (APPLY-26)."""
         _check_stage(stage)
         model = model or model_for(stage, self.config, self.s)
-        messages: list[dict[str, Any]] = [{"role": "user", "content": user}]
+        content: Any = user
+        if image is not None:
+            content = [{"type": "image", "source": {
+                "type": "base64", "media_type": "image/jpeg",
+                "data": base64.standard_b64encode(image).decode("ascii")}},
+                {"type": "text", "text": user}]
+        messages: list[dict[str, Any]] = [{"role": "user", "content": content}]
         kwargs: dict[str, Any] = {
             "model": model,
             "max_tokens": max_tokens,
@@ -1266,6 +1275,14 @@ class ModelRouter:
         check_cost(stage, self.config, CLAUDE)  # Config ai.claude_cap: the safety net's limit
         return self.claude.complete_json(stage, system, user, max_tokens=max_tokens,
                                          key=key, model=model)
+
+    def complete_json_with_image(self, stage: str, system: str, user: str, image: bytes, *,
+                                 max_tokens: int = 1000) -> dict[str, Any]:
+        """One question about a JPEG picture (APPLY-26). Claude only, no fallback."""
+        check_cost(stage, self.config)
+        check_cost(stage, self.config, CLAUDE)
+        return self.claude.complete_json(stage, system, user, max_tokens=max_tokens,
+                                         model=self.model(stage), image=image)
 
     def complete_json_with_search(
         self, stage: str, system: str, user: str, *, max_tokens: int = 4000,

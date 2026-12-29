@@ -69,6 +69,11 @@ Not applying -> "Why?" [the job is closed or expired] [not a fit after all] [ano
   revision with all of them (the same forced skills as below). The picked skills are also
   added to Skills Inventory as Hands-on (your choice of 23 Oct; Notes "Added from a resume
   preview on <date>"), so screening and the next resumes count them. `Cancel` adds nothing.
+- "Familiar with" (RESUME-14, your rule of 29 Dec): the job's tools that are similar to a skill the
+  resume shows (OpenShift beside Kubernetes) stand in one row under "Also worked with", at most 4,
+  never in a main row or a bullet. The list is `resume.similar_tools` in config/base.yaml; Term Map
+  rows ticked "Similar tool: familiar" replace it. Screening counts them as Transferable, and a form
+  question about one is left to you.
 - "Add N keywords" (#13, 28 Oct): the caption's "Resume match" line names the job's keywords
   you have (in Skills Inventory) that the resume leaves out. The `Add N keywords` button (at
   most 8) builds one new revision that shows them. A keyword no longer in your Skills

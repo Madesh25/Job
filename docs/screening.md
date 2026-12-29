@@ -278,6 +278,10 @@ asks for more),
 `Visa flags`
 (merged, never removed), `Tech stack`, `Gaps`, and a body section:
 
+A list under "Języki" or "Languages" (SCREEN-21) counts too: a language without a level is asked for
+(`Language required` = Polish) and makes the job Needs review, with a line on the card; with B2 or
+more the job is skipped.
+
 ```
 Screening (V16, 2026-10-01)
 Strong | Kubernetes in production | Kubernetes
@@ -441,6 +445,19 @@ beside Qualco Group), or a close title at the same company ("SecOps/DevOps Eng" 
 "Cybersecurity DevOps/SecOps Engineer"), always in the same city. The city is the page's, else
 the described job's. The tapped job gets the text from the same link; nothing is filled without
 a tap, and the described job is not touched.
+
+## When Notion refuses a request (LOG-21, 29 Dec)
+
+The first `/screen` in prod answered "No job found for ." with 113 new jobs in the table: the new
+column Skip reason had no option "Fully remote", and Notion refuses (HTTP 400) a filter on an
+option it does not know.
+
+- `/screen` now says "Screening could not run" with the table and Notion's reason, and its Run Log
+  row is Failed. "No job found" is only said for a job link you sent.
+- The two one-time clean-ups before a screening (`remote_rescreen`, `clean_skip_reasons`) are left
+  out when they are refused, and tried again at the next `/screen`.
+- `/health` compares the select options the bot filters Job Opportunities on with the ones in
+  Notion ("Notion options: OK", else what is missing; `table_options.py`).
 
 ## /add <job link> (23 Oct, your request)
 

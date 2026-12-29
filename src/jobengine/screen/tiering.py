@@ -82,7 +82,7 @@ def _strength(backings: list[Backing]) -> tuple[str, Backing | None]:
         if backing.kind == "term_map" or backing.level == "Production":
             return "Strong", backing
     for backing in backings:
-        if backing.level == "Hands-on":
+        if backing.level == "Hands-on" or backing.kind == "similar":  # RESUME-14
             return "Transferable", backing
     return "Gap", None
 

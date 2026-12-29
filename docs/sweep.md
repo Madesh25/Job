@@ -1009,7 +1009,8 @@ in the /fetch summary.
 - FETCH-26 parts C and D (24 Dec): titles with "Marketing" or "No Experience Required" are left
   out; `sweep.title_exclude_at` leaves out a title at one company only (Arup, a building firm:
   "site infrastructure"); `sweep.job_sites` names job boards that alerts give as the company
-  (Arbeitnow, DOU Polska ...): a new job of theirs is not saved, saved rows stay. A plural title
+  (Arbeitnow, DOU Polska, Bulldogjob ...), with or without a country at the end ("Arbeitnow NL",
+  FETCH-42 A): a new job of theirs is not saved, saved rows stay. A plural title
   counts like the singular ("AKS Engineers").
 - A posting of the freehire.me source shorter than `screening.full_min_chars` is a teaser, not
   a job (FETCH-33 B, 28 Dec: of 283 postings for one search term 101 were WhatJobs teasers).
@@ -1178,6 +1179,39 @@ the country filter leaves them out. The one request a job gets now also asks for
 names the row's city in any spelling, or its country when the row has no city. A place named for
 a visa, a language or another office proves nothing. A posting with any place field is judged by
 its fields, as before.
+
+### The work list of the jobs without a description (FETCH-43, 29 Dec)
+
+At the end of each `/fetch` (and after a `/screen` that met a job without its text) every job that
+waits for `/jd` is in the Notion table "JD research: why the description was not found"
+(`sweep/jd_research.py`), written by the DEV and the prod bot, not by the PC bot.
+
+- One row for each problem: the root cause at the place where it is fixed (the company, or the job
+  site when its link opens a search page). The jobs are listed on the row's page, "Open [prod]
+  Company, Role (place): link"; `Jobs affected` counts them, one job of DEV and prod once.
+- "Root cause" is one of the column's options, taken from the look-up's own words; when that is not
+  sure "Not clear yet". "What the bot wrote" holds the reason, the pages read with their answers,
+  and the closest titles.
+- A job that got its text is marked "Solved 30 Dec". When all are, Research is Done and "What I
+  found" says which source gave the text. When the problem comes back the same row is To do again.
+  An expired job does not solve its problem.
+- Text a person wrote in a row is never changed. A row Notion refuses is tried again next time, and
+  the Error Log says it. `/health` names a column the table lacks (`Jobs affected`, `Last seen`,
+  `Environment`); until it has them they are left out of the write.
+- A text without one requirement (SCREEN-20) is only an introduction: screening leaves the job
+  Unscreened, it waits for a longer text, and the 7-day rate does not count it.
+- The `/fetch` report counts all new jobs and gives every reason (before: the first 80 and 30).
+
+### Employers whose form the autopilot can fill (FETCH-44, 29 Dec)
+
+After a `/fetch` the companies behind job board copies (the open `/newcompanies` suggestions) are looked
+for on Greenhouse, Lever, Ashby, Recruitee, Teamtailor, Workable and Personio
+(`sweep/form_employers.py`). A list counts only when it has one of the jobs seen for the company, with
+the same title in the same country. `/newcompanies` names the form system and the open jobs that fit,
+and shows these companies first after the visa sponsors; adding stays your tap. At most 12 companies
+or 60 seconds a `/fetch`; a company without a list is asked again after 14 days. `/pending` shows an
+Autopilot job first inside the same verdict, and the weekly audit has the autopilot share of this week
+and of the week before.
 
 ### Workable's limit, and jobs that are open again (FETCH-40, 28 Dec)
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -14,6 +14,7 @@ from jobengine.notion_repo import (
     JobsRepo,
     NotionClient,
     NotionReader,
+    jd_research_table,
     jobs_repo_for,
     select_filter,
 )
@@ -32,9 +33,11 @@ from jobengine.sweep import (
     fakes,
     filter_watch,
     fit,
+    form_employers,
     freehire,
     fulltext,
     inbox_tidy,
+    jd_research,
     job_links,
     reopen,
     tidy_bodies,
@@ -91,6 +94,7 @@ SOURCE_LABELS = {"gmail": "Email alerts", "adzuna": "Adzuna", "jooble": "Jooble"
                  "nofluffjobs": "NoFluffJobs", "iamexpat": "IamExpat", "freehire": "freehire.me",
                  "ats": "Company career sites"}
 PROGRESS_EVERY = 25
+OPTIONAL_SOURCES = ("jooble",)  # works only with a key you may choose not to have
 # bot_state key read by /sources and /health (Module 07).
 LAST_SUMMARY = "sweep.last_summary"
 LAST_REPORT = "sweep.last_report"  # the loss report of the last sweep, for /fetchreport
@@ -137,6 +141,11 @@ class SweepDeps:
     closed_page: fulltext.PageGetter | None = None
     # P19: SmartRecruiters jobs are checked through its postings API (its pages answer 400)
     closed_json: Callable[[str], Any] | None = None
+    # FETCH-43: the table "JD research" (the work list). None: not written here.
+    research: Callable[[], Any] | None = None
+    # FETCH-44: (bot_state, keep, today) -> labels: the job lists of suggested companies on a
+    # form system the autopilot can fill. None: not looked for.
+    employers: Callable[..., list[str]] | None = None
 
 
 def fake_deps(s: Settings, repo: JobsRepo | None = None) -> SweepDeps:
@@ -187,6 +196,13 @@ def real_deps(s: Settings) -> SweepDeps:
         details=lambda *args: _fill_details(s, client, *args),
         closed_page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
         closed_json=lambda url: http.get_json(url, s=s),
+        research=lambda: jd_research_table(s, client),
+        employers=lambda state, keep, today: form_employers.look(job_links.Deps(
+            s=s, repo=None, page=fulltext.page_getter(s),  # type: ignore[arg-type]
+            get=lambda url, params: http.get_json(url, params=params or None, s=s),
+            feed=lambda url: http.get_page(url, s=s, accept_feed=True,
+                                           blocked=fulltext.blocked_hosts(s)),
+            state=state, today=today), keep),
     )
 
 
@@ -220,6 +236,56 @@ def _fill_details(s: Settings, client: NotionClient, config: ConfigStore, state:
     companies = Reference.load(client, s).companies
     return company_details.fill(deps, companies, adder.fill, register,
                                 company_details.max_per_run(s), progress)
+
+
+def _link_boards(s: Settings) -> tuple[str, ...]:
+    """The boards whose rows are looked up on the company's own site."""
+    boards = crossmatch.waiting_boards(
+        (s.sweep.get("gmail") or {}).get("sender_boards") or {},
+        fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
+    if freehire.enabled(s):  # FETCH-29: its rows link to freehire, never applied there
+        boards += (freehire_source.BOARD,)
+    return boards
+
+
+@dataclass
+class LookUp:
+    """One more round of the company look-up (FETCH-42 B)."""
+
+    looked_up: int = 0
+    found: list[str] = field(default_factory=list)
+    left: int = 0  # jobs of this round its time, searches or browser pages did not reach
+    more: bool = False  # another round has something to do
+
+
+def look_up_waiting(s: Settings, deps: SweepDeps, state: Any, today: date,
+                    progress: Progress | None = None) -> LookUp:
+    """FETCH-42 B (29 Dec): the jobs that wait for their company's page are looked up without
+    a new job search. On a day with 113 new jobs the /fetch reached 8 of 65. Each job once:
+    job_links remembers the ones it looked up. The jobs that got their description are listed
+    for the next /screen, and the 7-day rate counts them."""
+    out = LookUp()
+    say = progress or (lambda text: None)
+    if deps.repo is None or deps.links is None or not job_links.enabled(s):
+        return out
+    config = deps.config()
+    with_body: set[str] = set()
+    found = deps.links(deps.repo, config, state, today, _link_boards(s), with_body, say,
+                       deps.companies(), None)
+    out.found, out.left = list(found.labels), int(getattr(found, "again", 0))
+    out.looked_up = max(0, found.tried - out.left)
+    full_rows = found.tried >= int(job_links.settings(s).get(
+        "max_rows", job_links.DEFAULT_MAX_ROWS))
+    # A round that reached nothing would end the same way again.
+    out.more = out.looked_up > 0 and (out.left > 0 or full_rows)
+    if state is not None:
+        full_min = fulltext.Config.from_settings(s).full_min
+        try:
+            _find_described(deps.repo, state, with_body, today, full_min)
+            _description_rate(SweepSummary(), deps.repo, state, today, full_min)
+        except Exception:  # never lose the look-up over the counters
+            log.exception("the jobs of the look-up not counted")
+    return out
 
 
 def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, today: date,
@@ -257,7 +323,9 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
             browser.close()
 
 
-NEW_READS = 80  # new jobs whose page is read at the end of /fetch (FETCH-18 step 3)
+# New jobs whose page is read at the end of /fetch (FETCH-18 step 3). FETCH-43 (29 Dec): 80 left
+# 33 of 113 new jobs out of the rate; this is only a guard against a table gone wrong.
+NEW_READS = 400
 
 
 def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str],
@@ -385,12 +453,14 @@ def _may_lack_body(row: IndexRow, full: bool = False) -> bool:
 def _lacks(repo: Any, page_id: str, job: Job, full_min: int) -> bool:
     """The row's page needs this posting's description: an empty page, or (for a full
     description) a page whose newest description is not a full one."""
+    from jobengine.screen.runner import says_more
     from jobengine.sweep.crossmatch import _has_full
 
     if job.description_is_snippet or len(job.description or "") < full_min:
         return not repo.has_body(page_id)
     try:
-        return not _has_full(repo.read_body(page_id), full_min)
+        body = repo.read_body(page_id)
+        return not _has_full(body, full_min) and says_more(body, job.description)
     except Exception:  # Notion did not answer: the next sweep tries again
         log.info("page of %s not read: its description is added next time", page_id)
         return False
@@ -860,7 +930,11 @@ def run_sweep(
         # were shown as 43 companies on 6 Oct).
         summary.own_site_count += len({ats.canon_name(n) for n in result.own_site})
         if result.skipped_reason:
-            log.warning("%s", result.skipped_reason)
+            # LOG-21 G: a source you never set up or switched off is no problem to look at
+            quiet = (name in OPTIONAL_SOURCES and "missing" in result.skipped_reason
+                     or "disabled in" in result.skipped_reason
+                     or "switched off" in result.skipped_reason)
+            log.log(logging.INFO if quiet else logging.WARNING, "%s", result.skipped_reason)
             summary.notes.append(result.skipped_reason)
             problem = ("not set up yet" if "missing" in result.skipped_reason
                        else "too slow this time" if "took longer" in result.skipped_reason
@@ -1117,6 +1191,12 @@ def run_sweep(
             summary.site_missed = found.missed[:discover.MAX_MISSED]
             job_links.note_incomplete(state, found.missed_companies, today)
             summary.new_companies = discover.record(state, found, today)
+            if deps.employers is not None:  # FETCH-44
+                say("Looking for companies with a form the autopilot can fill")
+                # keep() also counts what it drops, for the weekly audit: not wanted here
+                summary.form_employers = deps.employers(
+                    state, lambda title, location: not title_scope(title, rules)
+                    and place_allowed(*place(location, rules), active, rules), today)
         except Exception:  # never fail a sweep over the suggestions
             log.exception("company discovery failed")
     if auto_boards.enabled(s):
@@ -1161,14 +1241,12 @@ def run_sweep(
 
     # Pass 3b: alert rows get their own link on the company's site (28 Oct), so screening has
     # the description and the autopilot can open the form.
+    waiting_facts: dict[str, str] = {}  # FETCH-43: the pages read for it
+    unreached: list[str] = []
     waiting_why: dict[str, str] = {}  # FETCH-18 step 3: page id -> why it has no description
     if repo and deps.links is not None and job_links.enabled(s):
         try:
-            boards = crossmatch.waiting_boards(
-                (s.sweep.get("gmail") or {}).get("sender_boards") or {},
-                fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
-            if freehire.enabled(s):  # FETCH-29: its rows link to freehire, never applied there
-                boards += (freehire_source.BOARD,)
+            boards = _link_boards(s)
             found = deps.links(repo, config, state, today, boards, with_body, say,
                                companies or deps.companies(), set(new_rows))
             summary.direct_links = found.labels
@@ -1183,6 +1261,8 @@ def run_sweep(
             summary.not_on_site_yet = getattr(found, "not_yet", 0)
             summary.site_unchecked = getattr(found, "unchecked", 0)
             waiting_why = dict(getattr(found, "waiting", {}) or {})
+            waiting_facts = dict(getattr(found, "facts", {}) or {})
+            unreached = list(getattr(found, "unreached", []) or [])
         except Exception:  # never fail a sweep over the link search
             log.exception("direct job links failed")
 
@@ -1258,6 +1338,13 @@ def run_sweep(
                             fulltext.Config.from_settings(s).full_min)
         except Exception:  # never fail a sweep over this list
             log.exception("jobs with a full description not listed")
+    if repo and deps.research is not None:  # FETCH-43: every waiting job on the work list
+        say("Writing the jobs without a description to the work list")
+        summary.research_line = jd_research.note_run(lambda: jd_research.sync(
+            deps.research(), repo, state, s.app_env, today,
+            fulltext.Config.from_settings(s).full_min,
+            {pid: f"{why}. {waiting_facts.get(pid, '')}".strip()
+             for pid, why in waiting_why.items()}, unreached))
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high

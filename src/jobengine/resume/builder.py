@@ -43,7 +43,7 @@ from jobengine.resume.master import (
     profile_from_config,
     render_html,
 )
-from jobengine.resume.models import MasterResume, Plan
+from jobengine.resume.models import MasterResume, Plan, PlanRow
 from jobengine.resume.plan import JobContext, PlanError, make_plan, parse_plan
 from jobengine.resume.render import (
     FitError,
@@ -300,7 +300,7 @@ def added_skills(previous: Plan, ctx: Any) -> list[str]:
     master_items = {gate.item_key(i) for i in ctx.master.all_items()}
     forced = {gate.item_key(f) for f in previous.forced_skills}
     return [i for r in previous.skills_main + previous.skills_also for i in r.items
-            if gate.item_key(i) not in master_items
+            if gate.item_key(i) not in master_items and r.label != gate.FAMILIAR
             and (ctx.reference.lookup(i) or gate.item_key(i) in forced)]
 
 
@@ -371,6 +371,8 @@ def caption(
         f"One page, {fill:.1f}% full (the target is {fill_min:g} to {fill_max:g}%)",
     ]
     skills = _skill_lines(changes.skills)
+    if changes.familiar:  # RESUME-14
+        skills.insert(0, f"- {gate.familiar_line(changes.familiar)}")
     if since:  # F27-04: what your correction moved since the last version
         skills.append(f"- Since version {revision - 1}: {'; '.join(since)}")
     skills = skills or ["- no changes"]
@@ -733,12 +735,16 @@ def build_resume(
         except (LLMError, PlanError) as exc:
             return failed(str(exc))
         plain_names(plan, ctx.master)
+        short_labels(plan)
+        if not correction or force_terms is not None:  # your own words may take a tool out
+            keep_tools(plan, ctx.master, ctx.reference)
         # An "Add skills" tap writes its own correction; only your words can leave a row out.
         restored = restore_rows(plan, ctx.master, correction if force_terms is None else None)
         if not correction:  # a version you change keeps its order
             lead_cloud(plan, job.jd)
         if keywords:
             place_keywords(plan, ctx.reference, keywords)
+            plain_names(plan, ctx.master)  # RESUME-13: a keyword added with its long name
         if force_terms is not None:
             plan.correction_refused = None
             force_skills(plan, ctx.master, ctx.reference, correction or "", force_terms)
@@ -758,6 +764,7 @@ def build_resume(
             return BuildOutcome(status="correction_refused", job_id=job_id, company=company,
                                 role=role, message=f"Correction not applied: "
                                                    f"{plan.correction_refused}\n{REFUSED_HINT}")
+        set_familiar(plan, ctx.master, ctx.reference, job, correction)
         errors = _gate(deps, ctx, plan, allowed)
         if not errors:
             break
@@ -775,8 +782,10 @@ def build_resume(
                 keep_main(p, ctx.master, keywords or [])
             if keywords:  # ATS-01: the job's keywords you have, again
                 place_keywords(p, ctx.reference, keywords)
+                plain_names(p, ctx.master)
             if forced:  # the master's skills tables are back: list the forced skills again
                 force_skills(p, ctx.master, ctx.reference, correction or "", forced)
+            set_familiar(p, ctx.master, ctx.reference, job, correction)
             return _gate(deps, ctx, p, allowed)
 
         plan, errors, left_out = salvage(plan, errors, ctx.master, keep_forced)
@@ -788,7 +797,8 @@ def build_resume(
     try:
         fitted = fit(ctx.master, plan, ctx.sections, deps.measure, ctx.fill_min, ctx.fill_max,
                      restored=merged_rows(restored, singles),
-                     needed=rows_naming(plan, keywords or []) - set(singles))
+                     needed=rows_naming(plan, keywords or []) - set(singles),
+                     full_labels=wants_full_words(resume_tips))
         plan = fitted.plan
         plan.bullet_words = bullet_words.used(
             ctx.master, ((e.id, e.text) for e in plan.bullet_edits), allowed)
@@ -914,6 +924,86 @@ def place_keywords(plan: Plan, reference: Reference, keywords: list[str]) -> lis
 # VPC, ...", "On-call / incident response (Production)"); your own short names came back next to
 # them, so the AWS row said everything twice, and your level stood in the resume.
 _LEVEL = re.compile(r"\s*\((?:production|hands-on|learning)\)\s*$", re.I)
+
+
+# RESUME-13 (29 Dec, Kaizo): the adopted tip "write CI/CD and IaC in full once" was followed in 2
+# of 3 resumes, and there the long labels pushed a row off the page. The code does it now: the
+# labels are short while the page is fitted, and render.fit writes the full words where they
+# fit without taking anything out.
+FULL_WORDS_TIP = re.compile(r"continuous (?:integration|delivery)|\(iac\)|full (?:words?|forms?|"
+                            r"names?|terms?)|spell\w* out|abbreviation|acronym", re.I)
+_LONG_LABEL = re.compile(r"\s*\((?:continuous integration[^)]*|iac)\)\s*$", re.I)
+
+
+def wants_full_words(tips: list[str]) -> bool:
+    """You adopted the tip about writing CI/CD and Infrastructure as Code in full."""
+    return any(FULL_WORDS_TIP.search(t) for t in tips)
+
+
+def short_labels(plan: Plan) -> None:
+    for row in plan.skills_main + plan.skills_also:
+        row.label = _LONG_LABEL.sub("", row.label) or row.label
+
+
+NOT_FAMILIAR = re.compile(r"\b(?:remove|drop|delete|without|no|leave out|take out)\b[^.;]*"
+                          r"\bfamiliar\b", re.I)
+
+
+def set_familiar(plan: Plan, master: MasterResume, reference: Reference, job: Any,
+                 correction: str | None = None) -> None:
+    """RESUME-14 (your rule of 29 Dec): the job's tools that are similar to a skill the resume
+    shows, in one row "Familiar with" under "Also worked with", at most 4. The words stay
+    "Familiar with": no job in your resume used them, so they leave every other row (not one
+    from your Golden Master, nor one you added yourself)."""
+    from jobengine.apply.cover import _names
+
+    keep = {gate.item_key(i) for i in (*master.all_items(), *plan.forced_skills)}
+    for rows in (plan.skills_main, plan.skills_also):
+        for row in rows:
+            row.items[:] = [i for i in row.items if gate.item_key(i) in keep
+                            or reference.similar_tool(i) is None]
+        rows[:] = [r for r in rows if r.items and r.label != gate.FAMILIAR]
+    shown = "\n".join([*(f"{r.label}: {', '.join(r.items)}"
+                         for r in plan.skills_main + plan.skills_also),
+                       *(b.text for b in master.bullets)])
+    listed = {gate.item_key(i) for r in plan.skills_main + plan.skills_also for i in r.items}
+    tools = []
+    for name in reference.similar_in(job.jd, job.role):
+        found = reference.similar_tool(name)
+        if found is not None and gate.item_key(name) not in listed and _names(
+                _LEVEL.sub("", found[1].name), shown):
+            tools.append(name)
+    if tools and not NOT_FAMILIAR.search(correction or ""):
+        plan.skills_also.append(PlanRow(label=gate.FAMILIAR, items=tools[:gate.MAX_FAMILIAR]))
+
+
+def keep_tools(plan: Plan, master: MasterResume, reference: Reference) -> None:
+    """RESUME-13 (Kaizo): "provisioned with Terraform" became "provisioned with Infrastructure
+    as Code", and the job asks for both. A tool a bullet of your Golden Master names stays in
+    it: next to the wider word, else the bullet stays as you wrote it."""
+    names = {part.strip() for name in [*master.all_items(), *(s.name for s in reference.skills)]
+             for part in re.split(r" / |[(),]", _LEVEL.sub("", name))}
+    tools = {n for n in names if len(n) > 1 and any(ch.isupper() for ch in n)}
+
+    def named(tool: str, text: str) -> bool:
+        return bool(re.search(rf"(?<![\w-]){re.escape(tool)}(?![\w-])", text, re.I))
+
+    kept = []
+    for edit in plan.bullet_edits:
+        bullet = master.bullet(edit.id)
+        lost = [t for t in tools if bullet is not None and named(t, bullet.text)
+                and not named(t, edit.text)]
+        if {t.casefold() for t in lost} == {"terraform"}:
+            edit.text, n = re.subn(r"\b(infrastructure[ -]as[ -]code|IaC)\b(?!\s*\()",
+                                   r"\1 (Terraform)", edit.text, count=1, flags=re.I)
+            if n:
+                lost = []
+        if lost:
+            log.info("resume: %s keeps its own text, the edit took out %s", edit.id,
+                     ", ".join(sorted(lost)))
+            continue
+        kept.append(edit)
+    plan.bullet_edits = kept
 
 
 def _start_of(part: str, home: Any) -> str | None:
@@ -1186,6 +1276,17 @@ CATEGORY_ROWS = {"Data": {"databases", "database", "data"}, "Databases": {"datab
                  "IaC": {"infrastructure"}, "OS/Virtualisation": {"systems"}}
 
 
+# RESUME-13 (Kaizo): Kafka is a Data skill of yours, and it stood under Databases. A tool that
+# moves or schedules data is no database: it goes to Systems & Scripting.
+NOT_DATABASES = frozenset({"kafka", "airflow", "rabbitmq", "activemq", "flink", "nifi", "kinesis",
+                           "pulsar", "dagster", "prefect", "celery", "pubsub", "sqs"})
+
+
+def _in_databases(row: Any, item: str) -> bool:
+    return bool(_words(item) & NOT_DATABASES) and bool(
+        _words(row.label) & {"database", "databases"})
+
+
 def _any_row(rows: list[Any]) -> Any:
     """The row for a skill with no row of its own: Systems & Scripting, else the last one."""
     return next((r for r in rows if {"systems", "scripting"} <= _words(r.label)), rows[-1])
@@ -1248,6 +1349,8 @@ def _row_for(plan: Plan, term: str, reference: Reference) -> Any | None:
                  None)
     name = (skill.category or "") if skill is not None else ""
     category = _words(name) | CATEGORY_ROWS.get(name, set())
+    if words & NOT_DATABASES:
+        category = {"systems"}
     also = [r for r in plan.skills_also if not _other_provider(r, words)]
     for test, where in (
             (lambda r: any(words & _words(i) for i in r.items if i != term), rows),
@@ -1271,9 +1374,10 @@ def rehome(plan: Plan, master: MasterResume, reference: Reference) -> None:
     for row in plan.skills_main + plan.skills_also:
         for item in list(row.items):
             if gate.item_key(item) in mine or len(row.items) < 2 or not (
-                    row is general or _other_provider(row, _words(item))):
+                    row is general or _other_provider(row, _words(item))
+                    or _in_databases(row, item)):
                 continue
-            target = _row_for(plan, item, reference)
+            target = _row_for(plan, item, reference) if not _in_databases(row, item) else general
             if target is not None and target is not row:
                 row.items.remove(item)
                 target.items.append(item)

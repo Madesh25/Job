@@ -12,7 +12,7 @@ No AI: every answer is yours.
   a recognised IND sponsor; Ireland: General Employment Permit, no labour market test because
   DevOps is on the Critical Skills Occupations List).
 - **Salary:** "Open, any range at or above the visa minimum", the visa minimum for that country
-  (2026: Netherlands EUR 4,357 a month gross under 30; Ireland EUR 36,605 a year; Poland none),
+  (Netherlands EUR 4,523 a month gross under 30 from 1 January 2027; Ireland EUR 36,605 a year; Poland none),
   the salary the posting states, and "Current salary: Prefer not to say".
 - **Notice and start:** 90 days, can be shortened to 30 to 40 days; start about 3 months after
   the offer, including the permit.
@@ -119,6 +119,8 @@ message and is not stopped by /end.
 - **Never opened:** LinkedIn, http, IP addresses and private hosts
   (`safety.assert_page_fetch_allowed`, checked for every request of the page too).
 - **Captcha or login:** the dry run stops and says so; the bot does not go past it.
+- **Cookie window** (APPLY-23): the Decline or Reject button of a cookie window over the form is
+  pressed, never Accept. With no such button nothing is pressed and the report says so.
 - **Screenshots:** `out/dryrun/`, deleted 3 days after you approve the run, 7 days when you
   do not review it, never saved in Notion.
 - **Your review (step 3, `apply/form_review.py`):** under each report, **✅ Answers OK** and
@@ -130,6 +132,20 @@ message and is not stopped by /end.
     (saved as your answer and in the Answer bank, Source "Dry run correction") or one
     sentence ("it missed the visa question", "the form was not read"). Every reply becomes
     a row of the Notion **Auto-apply issues** table (Status "To fix") for the weekend fix.
+  - By itself (APPLY-22, 29 Dec, `apply/form_issues.py`): after each dry run and each queued job
+    the bot writes every problem of the form there: a captcha or login, a form not found or not
+    read, a required question left empty, an option that did not match, an upload that failed, a
+    last page or Submit not reached, an answer the final check found wrong. One row for each
+    problem: the same issue type, on the same form type (for "Other" the same website), at the
+    same question or step. `Jobs affected` counts the jobs, which are listed on the row's page. A
+    later run without the problem marks the job "Solved 30 Dec"; when all are, Status is Fixed.
+    Your own reports stay To fix until you change them.
+  - No personal data goes there: an answer about you (salary, phone, address, birthday, name,
+    documents and more) is only "filled" or "empty".
+  - Left out: a closed job, a job without an approved resume, and what the bot leaves to you on
+    purpose (an optional consent, an optional cover letter upload, a question aimed at an AI).
+  - The report under the dry run names the rows; the weekly audit counts the problems seen that
+    week; `/health` names the columns the table lacks (they are left out of the write).
   - The Answer bank's approved rows are read by every dry run, together with your `/answer`
     list (the `/answer` list wins on the same question). You can edit or add rows in
     Notion.
@@ -258,3 +274,19 @@ counts today's submits.
   for 2 hours in that tab.
 - The code is at most 3,600 characters (one Telegram message): when your saved answers are
   many, the oldest are left out first, then the cover letter (it is in its own message).
+
+## Quick answers (APPLY-24, 29 Dec, `apply/quick.py`)
+
+For a form you fill by hand: send one word and copy the answer with one tap.
+
+- `address`, `salary`, `phone`, `email`, `notice`, `visa`, `linkedin`, `github`, `experience`, `zip`,
+  `city` and more, with or without a slash; `/copy` shows them all as buttons. Only when the word is
+  the whole message; an open `/jd` paste keeps its text. While another question of the bot waits for
+  a plain answer, use the slash (`/city`).
+- The message holds only the value, also without the [DEV] label. Under it a copy button; a text
+  over 256 characters comes as a code block, which a tap copies.
+- `salary` and `visa` ask for the country (`salary poland` answers at once). The job open in the review
+  comes first with its own figure. Salary has buttons per year, per month and digits only.
+- Other words ("driving licence") are looked up in your saved answers.
+- The answers are the form bot's: `form_bot.plan` with your saved answers, profile, Apply pack and
+  Form rules. No AI, nothing is guessed, and no value is written to a log.

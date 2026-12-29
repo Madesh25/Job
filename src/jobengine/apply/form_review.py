@@ -146,6 +146,15 @@ def outcome(stopped: str, answers: Sequence[Answer]) -> str:
     return "partly" if open_ else "complete"
 
 
+def _count_way(site: str, kind: str) -> None:
+    """APPLY-25: how the forms the bot can fill went, per day, for the weekly report."""
+    from jobengine.apply.form_finder import FILLABLE
+    from jobengine.track import day_ledger
+
+    if site in FILLABLE.values():
+        day_ledger.count(f"autopilot.{kind}")
+
+
 def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
           site: str = "") -> str:
     """Count one dry run for its site type (or the `site` name given, AUTO-MON-06: "Apple");
@@ -154,6 +163,7 @@ def tally(state: Any, url: str, stopped: str, answers: Sequence[Answer],
     if state is None:
         return kind
     key = site or site_key(url)
+    _count_way(key, kind)
     with _lock:
         counts = dict(((state.get(TALLY_KEY) or {}).get("counts")) or {})
         one = dict(counts.get(key) or {})
@@ -274,9 +284,10 @@ def wrong_question(state: Any, run_id: str) -> str:
 
 
 def correct(state: Any, replied_to: str, text: str, today: date, bank: Any = None,
-            issues: Any = None) -> str | None:
+            issues: Any = None, env: str = "dev") -> str | None:
     """A reply to the "what is wrong" question: an issue row, and the right answer saved."""
     from jobengine.apply import answers as answers_mod
+    from jobengine.apply import form_issues
 
     match = re.search(rf"{re.escape(REF)}([0-9a-f]{{8}})", replied_to)
     if not match or not text.strip():
@@ -303,11 +314,8 @@ def correct(state: Any, replied_to: str, text: str, today: date, bank: Any = Non
         kind = "Form not read"
     if issues is not None:
         try:
-            issues.create({"Issue": (question or right)[:100], "Job": run.get("job") or "",
-                           "Form URL": run.get("url") or None, "Form type": run.get("form"),
-                           "Question": question, "Bot answer": bot_answer,
-                           "Correct answer": right, "Issue type": kind, "Status": "To fix",
-                           "Date": today})
+            form_issues.reported(issues, state, env, today, run, kind, question, bot_answer,
+                                 right)
         except Exception as exc:  # the answer is still saved in Bot State
             log.warning("could not write the auto-apply issue: %s", exc)
     _update(state, run_id, status="wrong")

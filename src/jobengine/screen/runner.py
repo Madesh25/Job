@@ -48,17 +48,23 @@ from jobengine.screen.gates import (
 from jobengine.screen.models import (
     Extraction,
     JobRow,
+    Language,
     ScreenResult,
     ScreenSummary,
     clean_gaps,
     is_education,
     join_gaps,
 )
-from jobengine.screen.tiering import build_matrix, contract_type, tier
+from jobengine.screen.tiering import (
+    FEW_REQUIREMENTS_NOTE,
+    build_matrix,
+    contract_type,
+    tier,
+)
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.sweep import fit
 from jobengine.sweep.dedupe import parse_posting_ids
-from jobengine.sweep.normalize import experience, years_low, years_required
+from jobengine.sweep.normalize import canon, experience, years_low, years_required
 from jobengine.track import day_ledger
 
 log = logging.getLogger("jobengine.screen")
@@ -211,18 +217,72 @@ def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str,
     body = textblocks.unglue("\n".join(parts).strip())
     if not body:
         return "", "none"
-    if SNIPPET_MARK in blocks[start] or len(body) < full_min:
+    if SNIPPET_MARK in blocks[start] or len(body) < full_min or only_introduction(blocks):
         return body, "snippet"
     return body, "full"
+
+
+_MATCHED = re.compile(r"^(?:Strong|Transferable|Gap) \| ")
+
+
+def only_introduction(blocks: list[str]) -> bool:
+    """SCREEN-20 (29 Dec, Meta): screening found no requirement at all in the newest
+    description: it is only the introduction of the advert, so it counts as a short text and
+    the bot keeps looking for a longer one."""
+    start = max((i for i, b in enumerate(blocks) if b.startswith(DESCRIPTION_HEADER)),
+                default=-1)
+    after = blocks[start + 1:]
+    last = max((i for i, b in enumerate(after) if b.startswith(SECTION_PREFIX)), default=None)
+    if last is None:
+        return False
+    section = after[last + 1:]
+    return (f"Note: {FEW_REQUIREMENTS_NOTE}" in section
+            and not any(_MATCHED.match(b) for b in section))
+
+
+def says_more(blocks: list[str], text: str | None) -> bool:
+    """SCREEN-20: a text found again is written to the page only when it is longer than an
+    introduction that is there already (the longest text wins, FETCH-33 C)."""
+    if not only_introduction(blocks):
+        return True
+    return len(text or "") > MORE_THAN_INTRO * len(description(blocks, 0)[0])
+
+
+MORE_THAN_INTRO = 1.2
 
 
 # ---------------------------------------------------------------- what gets written
 
 
+# SCREEN-21 (29 Dec): a language the advert only lists ("Języki: Polski, Angielski"), without a
+# level: asked for, but no reason to skip the job; you read it yourself.
+LISTED = "listed"
+LISTED_NOTE = "the advert lists {} among its languages, without a level: read it yourself"
+
+
+def add_listed_languages(ext: Extraction, jd: str) -> str:
+    """Put the languages of the advert's own list in `ext`. Returns the note for a language
+    you do not speak ("" when there is none)."""
+    asked = []
+    for name, (level, line) in fit.listed_languages(jd).items():
+        mine = [x for x in ext.languages if x.language.strip().lower() == name.lower()]
+        if level == "":
+            for x in mine:  # the AI's "mandatory" from the bare line says no more than the line
+                if x.level == "mandatory" and canon(x.quote) == canon(line):
+                    x.level = LISTED
+        if not mine:
+            ext.languages.append(Language(language=name, quote=line, level={
+                "optional": "preferred", "strong": "mandatory"}.get(level, LISTED)))
+        if name != "English" and any(
+                x.level == LISTED for x in ext.languages if x.language.lower() == name.lower()):
+            asked.append(name)
+    return LISTED_NOTE.format(" and ".join(asked)) if asked else ""
+
+
 def language_required(ext: Extraction) -> str:
     langs = [(lang.language.strip().lower(), lang.level) for lang in ext.languages]
     for name, label in (("polish", "Polish"), ("dutch", "Dutch")):
-        if (name, "mandatory") in langs:
+        if (name, "mandatory") in langs or (name, LISTED) in langs:
             return label
     for name, label in (("polish", "Polish preferred"), ("dutch", "Dutch preferred")):
         if (name, "preferred") in langs:
@@ -494,6 +554,7 @@ class _Run:
         if dropped:
             log.info("%s: dropped %d unquoted values: %s", row.page_id, len(dropped),
                      ", ".join(dropped))
+        listed = add_listed_languages(ext, prepared.jd)
         matrix = build_matrix(ext, self.ref)
         result = ScreenResult(page_id=row.page_id, verdict="Skip", matrix=matrix,
                               extraction=ext, description_kind=prepared.kind,
@@ -512,7 +573,8 @@ class _Run:
             checks = visa.visa_checks(row, ext, self.ref, self.config, register)
             flags = checks.flags
             tiering = tier(row, ext, self.ref, matrix, flags, prepared.kind)
-            result.verdict = tiering.verdict
+            result.verdict = "Needs review" if listed else tiering.verdict  # SCREEN-21
+            result.notes += [listed] if listed else []
             result.bottom = tiering.bottom
             result.employer = tiering.employer
             result.visa_flags = flags + [f for f in tiering.flags if f not in flags]
@@ -522,6 +584,9 @@ class _Run:
             result.gaps.extend(missing)  # required tools you do not have: gaps, not a skip
             result.notes.extend(checks.notes)
             result.notes.extend(tiering.notes)
+        if (not hit and prepared.kind == "full" and not matrix and snippet_waits(self.config)
+                and not ext.mandatory_requirements and not ext.nice_to_have):
+            return self._introduction(row, result, prepared)
         if self.deps.write:
             found = contacts_to_find(self.config, self.s, result.verdict, row,
                                      self.deps.connections_at)
@@ -530,6 +595,25 @@ class _Run:
                         plan_props(result, row, status_from, self.ref) | prepared.years_fix | extra)
             repo.append_body(row.page_id, body_section(result, self.today))
             day_ledger.count(f"screened.{result.verdict}")
+        return result
+
+    def _introduction(self, row: JobRow, result: ScreenResult,
+                      prepared: Prepared) -> ScreenResult:
+        """SCREEN-20: no requirement in the text, also when the AI was asked again: the job
+        waits for a longer text like a job with a snippet (your choice, P6 / Y-4 a)."""
+        result.verdict, result.description_kind = "Unscreened", "snippet"
+        if FEW_REQUIREMENTS_NOTE not in result.notes:
+            result.notes.append(FEW_REQUIREMENTS_NOTE)
+        if self.deps.write and self.deps.repo is not None:
+            if prepared.years_fix:
+                self.deps.repo.update(row.page_id, dict(prepared.years_fix))
+            self.deps.repo.append_body(row.page_id, body_section(result, self.today))
+            from jobengine.sweep import jd_rate
+
+            waiting.not_described(self.deps.state, row.page_id, self.today)
+            jd_rate.mark_without(self.deps.state, row.page_id, self.today)
+        log.info("%s: no requirements in its description, it waits for a longer one",
+                 row.page_id)
         return result
 
 
@@ -649,6 +733,17 @@ def remote_rescreen(deps: ScreenDeps) -> list[JobRow]:
 SKIP_REASON_CLEAN_KEY = "screen.skip_reason_clean"  # bot_state: {"done": true}
 
 
+def _clean_up(step: Callable[[], Any]) -> Any:
+    """LOG-21 F (29 Dec): a one-time clean-up never stops the screening. In the new prod table
+    Notion refused its filter (no option "Fully remote") and nothing was screened. It is tried
+    again at the next /screen."""
+    try:
+        return step()
+    except http.HttpError as exc:
+        log.warning("a clean-up before the screening was left out: %s", exc)
+        return None
+
+
 def clean_skip_reasons(deps: ScreenDeps) -> int:
     """Once: an old Skip reason on a job whose verdict is no longer Skip is cleared."""
     assert deps.repo is not None
@@ -682,8 +777,8 @@ def screen_pending(
         return summary
     used = daily.used_today(deps.state, today)
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
-    again = remote_rescreen(deps)
-    clean_skip_reasons(deps)
+    again: list[JobRow] = _clean_up(lambda: remote_rescreen(deps)) or []
+    _clean_up(lambda: clean_skip_reasons(deps))
     every = unscreened_rows(deps, today)
     first = {r.page_id for r in again}
     full = described(deps.state)

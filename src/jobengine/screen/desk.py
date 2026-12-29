@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jobengine import alerts, heartbeat, http, textblocks
-from jobengine.apply import answers, autofill, cover, form_rules, interview
+from jobengine.apply import answers, autofill, cover, form_finder, form_rules, interview, quick
 from jobengine.apply import facts as apply_facts
 from jobengine.apply.form_review import ACCOUNT_SITES, account_site  # noqa: F401
 from jobengine.bot_state import BotState, FakeBotState
@@ -33,7 +33,7 @@ from jobengine.mail import sender as mail_sender
 from jobengine.mail import timing as mail_timing
 from jobengine.mail.drafter import MailDeps
 from jobengine.notion_repo import FakeJobsRepo, JobsRepo, select_filter
-from jobengine.reference import GENERAL_WORDS, Reference, tool_name, tool_names
+from jobengine.reference import GENERAL_WORDS, SIMILAR, Reference, tool_name, tool_names
 from jobengine.resume import builder as resume_builder
 from jobengine.resume.builder import BuildOutcome, ResumeDeps
 from jobengine.safety import contact_lookups, paid_api_allowed
@@ -70,7 +70,9 @@ from jobengine.screen.runner import (
     description,
     find_row,
     job_row,
+    only_introduction,
     pending_rows,
+    says_more,
     scope_text,
     screen_one,
     screen_pending,
@@ -78,7 +80,7 @@ from jobengine.screen.runner import (
     waiting_for_jd,
     work_counts,
 )
-from jobengine.screen.tiering import days_old, fresh, rank_key
+from jobengine.screen.tiering import FEW_REQUIREMENTS_NOTE, days_old, fresh, rank_key
 from jobengine.screen.visa import agency_by_name
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.strategy import runner as strategy_runner
@@ -189,6 +191,9 @@ class Reply:
     document: tuple[str, bytes] | None = None  # (filename, PDF bytes); text is the caption
     edit: bool = False  # after a button tap: replace that message instead of sending one
     column: bool = False  # one button per row (a list to pick from)
+    copy: list[tuple[str, str]] = field(default_factory=list)  # APPLY-24: (label, text to copy)
+    raw: bool = False  # APPLY-24: only the value, without the [DEV] label
+    grid: int = 0  # so many buttons in a row
 
 
 # /screen takes the jobs today's /fetch found unless you say week or all (6 Nov).
@@ -332,6 +337,7 @@ def strong_names(requirement: str, skill: str) -> str:
     return ", ".join(kept) if kept else mine
 
 
+MAX_QUICK_WORDS = 3  # APPLY-24: a longer plain message is no question for a saved answer
 CARD_KEY = "pending.card"  # Notion Config (S11): "full" brings back the long /pending card
 TOP_GAPS = 3
 WHY_CHARS = 160
@@ -454,6 +460,16 @@ def gaps_line(row: JobRow, body: list[str] | None = None) -> str:
     return f"Gaps: {'; '.join(gaps[:TOP_GAPS])}{more}"
 
 
+def language_line(body: list[str]) -> list[str]:
+    """SCREEN-21: ["🗣 The advert lists Polish ..."] when the newest screening noted it."""
+    start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
+    for line in body[start + 1:] if start is not None else []:
+        if line.startswith("Note: the advert lists "):
+            text = line.removeprefix("Note: ").removesuffix(": read it yourself")
+            return [f"🗣 {text[0].upper()}{text[1:]}"]
+    return []
+
+
 def match_counts(body: list[str]) -> dict[str, int]:
     """Strong, Transferable and Gap counts from the newest "Screening (" section."""
     start = max((i for i, b in enumerate(body) if b.startswith(SECTION_PREFIX)), default=None)
@@ -487,6 +503,8 @@ PENDING_DEFAULT = "today"
 # button (12 Nov, your rule) keeps its scope "week".
 PENDING_SCOPES = {"today": "today", "week": "days7", "all": "all", "whole": "all"}
 PENDING_WEEK_DAYS = 7
+WAY_WORDS = {"autopilot": form_finder.AUTOPILOT, "assisted": form_finder.ASSISTED,
+             "byhand": form_finder.BY_HAND, "hand": form_finder.BY_HAND}
 SCOPE_BUTTONS = {"today": "Today", "week": "Last 3 days", "all": "Everything"}
 # /pending by the day a /fetch FIRST found the job (12 Nov, your rule; 10 Nov it was the posted
 # day): Today = First seen today, the same list as the Notion "By day" view's Today group,
@@ -690,6 +708,12 @@ class Desk:
         # FORM-RULES (21 Dec): reads the Form rules table rows; None when this bot has none.
         self.form_rules_rows: Callable[[], list[dict[str, Any]]] | None = None
         self.autoapply_issues: Any = None
+        self.open_card: tuple[str, datetime] | None = None  # APPLY-24: the job in the review
+        self.bills_table: Any = None  # REMIND-01
+        # APPLY-25: (rows, company -> platform, progress) -> form_finder.Result; None: not here
+        self.find_forms: Callable[..., form_finder.Result] | None = None
+        self._ways: tuple[datetime, dict[str, dict[str, str]]] | None = None
+        self.research_table: Any = None  # FETCH-43: "JD research", None: not written here
         self.audit_table: Any = None  # Weekly Audit (27 Oct); None: the audit is Telegram only
         self.run_log_table: Any = None  # Run Log (18 Nov): one row per scheduled run
         self.error_log_table: Any = None  # Error Log (18 Nov): one row per problem per day
@@ -720,6 +744,9 @@ class Desk:
         # note says where it came from (for /health).
         self._permits: tuple[date, Any] | None = None
         self.permits_note = ""
+        # FETCH-42 B: one more round of the company look-up (sweep/runner.py look_up_waiting);
+        # None: not available here.
+        self.look_up: Callable[[Callable[[str], None]], Any] | None = None
         self.out_dir = ROOT_DIR / "out"
         # Cloud Run has no out/ folder (it lives on your PC): the copy kept in the repo,
         # config/ie_permits.xlsx, is read when out/ has none (Phase 24, 3 Dec).
@@ -851,8 +878,9 @@ class Desk:
         assert self.repo is not None
         ref, today = self.reference(), self.today()
         rows = pending_rows(self.repo)
+        marks = self._marks()
 
-        def key(row: JobRow) -> tuple[int, int, int, int]:
+        def key(row: JobRow) -> tuple[int, int, int, int, int]:
             tier, top, score = rank_key(row, ref, today)
             newer = 0 if old_job_age(row, today) is not None else 1  # F25-05: old jobs last
             # F26-08 (7 Dec, Full test 1 C-06): "newer" came before the verdict, so a fresh
@@ -860,7 +888,12 @@ class Desk:
             # inside it the fresh jobs come first, and an old job still never comes before a
             # fresh one of the same verdict.
             # A company that got Irish permits last year likely sponsors again (feature 6).
-            return tier, newer, top, score + (2 if self.irish_permits(row) else 0)
+            # FETCH-44 (29 Dec): with the same verdict a job the autopilot can apply to comes
+            # first; a job with a difficult form only comes later, it is never dropped.
+            auto = self.way_of(row.page_id, row.url, row.company, marks).way \
+                == form_finder.AUTOPILOT
+            return (tier, newer, int(auto), top,
+                    score + (2 if self.irish_permits(row) else 0))
 
         return sorted(rows, key=key, reverse=True)
 
@@ -879,8 +912,21 @@ class Desk:
             self._choice = self.state.get(PENDING_COUNTRY) or {}
         return self._choice
 
-    def choose_country(self, country: str | None, scope: str | None = None) -> None:
-        choice = {"country": country, "scope": scope or self.chosen_scope()}
+    def chosen_way(self) -> str:
+        """APPLY-25: "Autopilot", "Assisted" or "By hand" (/pending byhand); "" for all."""
+        return str(self._chosen().get("way") or "")
+
+    def in_way(self, rows: list[JobRow]) -> list[JobRow]:
+        way = self.chosen_way()
+        if not way:
+            return rows
+        saved = self._marks()
+        return [r for r in rows if self.way_of(r.page_id, r.url, r.company, saved).way == way]
+
+    def choose_country(self, country: str | None, scope: str | None = None,
+                       way: str | None = None) -> None:
+        choice = {"country": country, "scope": scope or self.chosen_scope(),
+                  "way": self.chosen_way() if way is None else way}
         self.state.set(PENDING_COUNTRY, choice)
         self._choice = choice
 
@@ -890,7 +936,7 @@ class Desk:
         rows = self.all_ranked() if rows is None else rows
         scope = scope or self.chosen_scope()
         today = self.today()
-        return [r for r in rows if pending_in_scope(r, scope, today)]
+        return self.in_way([r for r in rows if pending_in_scope(r, scope, today)])
 
     def ranked(self) -> list[JobRow]:
         """The jobs to review, best first, only the chosen scope's and country's."""
@@ -978,7 +1024,11 @@ class Desk:
         if self.repo is None:
             return [Reply(NO_TARGET)]
         word = args.strip().lower()
+        self.choose_country(None, scope, way="")
         if word:
+            if word.replace(" ", "") in WAY_WORDS:  # APPLY-25: one group, every day
+                self.choose_country(None, "all", way=WAY_WORDS[word.replace(" ", "")])
+                return self.scope_start("all")
             if word == "all":
                 self.choose_country(None, "all")
             elif word in PENDING_SCOPES:
@@ -987,7 +1037,7 @@ class Desk:
                 self.choose_country(COUNTRY_WORDS[word], "all")
             else:
                 return [Reply("Send /pending, or /pending today, week, all, poland, "
-                              "netherlands, ireland or remote.")]
+                              "netherlands, ireland, remote, autopilot, assisted or byhand.")]
             return self.pending(0)
         return self.scope_start(scope)
 
@@ -1024,6 +1074,8 @@ class Desk:
         """The match lines of a card. With no full description nothing was matched, so the
         card says so instead of showing an empty match as "Gaps: none"."""
         _jd, kind = description(body)
+        if only_introduction(body) and not row.gaps:  # SCREEN-20
+            return [f"Match: {FEW_REQUIREMENTS_NOTE}"]
         if kind != "full" and not any(counts.values()) and not row.gaps:
             return [NO_FULL_JD]
         if not any(counts.values()) and not row.gaps:
@@ -1074,6 +1126,7 @@ class Desk:
             full = not self.short_cards()
         if body is None:
             body = self.repo.read_body(row.page_id)
+        self.open_card = (row.page_id, self.now())
         if not full:
             return self._short_card(row, index, total, body, buttons)
         counts = match_counts(body)
@@ -1093,6 +1146,8 @@ class Desk:
             f"{row.sponsorship or 'Not mentioned'} | Visa: {', '.join(row.visa_flags) or 'none'}",
             *self.match_lines(row, body, counts),
         ]
+        lines += language_line(body)
+        lines.append(self.way_of(row.page_id, row.url, row.company).line())  # APPLY-25
         permits = self.irish_permits(row)
         if permits:
             lines.append(f"Irish permits: {permits[1]} issued to {permits[0]} (DETE list)")
@@ -1117,7 +1172,9 @@ class Desk:
         _jd, kind = description(body)
         counts = match_counts(body)
         adzuna = adzuna_only(row, kind)
-        if kind != "full" and not any(counts.values()) and not row.gaps:
+        if only_introduction(body) and not row.gaps:  # SCREEN-20: not "Gaps: none"
+            match = [f"Why: {FEW_REQUIREMENTS_NOTE}"]
+        elif kind != "full" and not any(counts.values()) and not row.gaps:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:
@@ -1128,6 +1185,8 @@ class Desk:
                  "job): the autopilot leaves it to you."] if ghost_note(body) else []
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
                  f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
+                 *language_line(body),
+                 self.way_of(row.page_id, row.url, row.company).line(),  # APPLY-25
                  *([ADZUNA_ONLY] if adzuna else []), *ghost]
         if row.url:
             lines.append(short_link(row.url) or row.url)
@@ -1251,6 +1310,10 @@ class Desk:
 
     def tap(self, data: str) -> list[Reply]:
         """A button press: ap:<id>, sk:<id> or nx:<index>."""
+        if data.startswith("bp:"):  # REMIND-01: Paid / renewed (needs no jobs table)
+            return self.bill_paid(data)
+        if data.startswith("qa:"):  # APPLY-24: a quick answer (needs no jobs table)
+            return self.quick_tap(data.removeprefix("qa:"))
         if self.repo is None:
             return [Reply(NO_TARGET)]
         action, _, arg = data.partition(":")
@@ -1531,7 +1594,8 @@ class Desk:
         if self.add_skill is not None:
             ref = self.reference()
             for term in terms:
-                if ref.lookup(term) is not None:
+                known = ref.lookup(term)
+                if known is not None and known.kind != SIMILAR:
                     continue
                 try:
                     self.add_skill(term, "Hands-on",
@@ -1719,8 +1783,27 @@ class Desk:
                      "comes.")
             if self.contacts is not None and self.mail is not None:
                 text += f"\n{FETCH_HINT}"
-            return [*self.apply_pack(result.job_id, result.pdf), Reply(text, buttons)]
+            return [*self.apply_pack(result.job_id, result.pdf),
+                    *self._yours_now(result), Reply(text, buttons)]
         return [Reply(result.message)]
+
+    def _yours_now(self, result: Any) -> list[Reply]:
+        """APPLY-25: after Approve resume, who fills the form. An Assisted or By hand job
+        comes at once with its link and the PDF; the words for quick answers are named."""
+        values = (self.repo.get_values(result.job_id) if self.repo is not None else None) or {}
+        way = self.way_of(result.job_id, values.get("URL"), values.get("Company") or "")
+        if way.bot_tries:
+            return []  # the queue fills it; what it cannot fill comes as Apply by hand
+        what = ("log in, let the autofill bookmark fill it, check it and submit"
+                if way.way == form_finder.ASSISTED else "open the link and apply")
+        text = (f"{way.line()}. This one is yours: {what}.\n{values.get('URL') or 'No link'}\n"
+                "Quick answers: /copy, or send a word such as address or salary.")
+        document = None
+        if result.pdf:
+            name = str(result.file or "").splitlines()[0].rsplit("/", 1)[-1] if result.file \
+                else ""
+            document = (name if name.endswith(".pdf") else "resume.pdf", result.pdf)
+        return [Reply(text[:1000], document=document)]
 
     def _keep_telegram_copy(self, log_ref: str, file_value: str | None) -> None:
         """P20 (5 Dec): an approved PDF saved in out/ is gone after a Cloud Run deploy or
@@ -1902,10 +1985,12 @@ class Desk:
                 form_review.tally(self.state, url, "needs your own account", [], site=site)
             except Exception as exc:  # a count never stops the reply
                 log.info("dry run: site tally not counted: %s", exc)
+            noted = self._form_problems(row.page_id if row else "", job, url,
+                                        f"{site} needs your own account")
             return [Reply(f"🧪 Dry run{f' ({job})' if job else ''}: nothing was sent.\n{url}\n"
                           f"Stopped: {site} needs your own account (its form shows only after "
                           "you sign in, and the bot never signs in): apply on this one "
-                          "yourself.")]
+                          "yourself." + noted)]
         if started:  # /dryrun by hand: say at once that it runs (LOG-01)
             self.say(Reply(f"🧪 Dry run started{f': {job}' if job else ''}. The bot opens the "
                            "form in a browser and fills it; it never submits. About 1 to 3 "
@@ -1945,7 +2030,8 @@ class Desk:
             result = form_bot.dry_run(self.s, url, profile, saved, name=job or "form",
                                       ai=self._form_ai(values, body, profile, saved),
                                       resume=resume, finish=finish, stop=stop,
-                                      rules=form_rules.load(self.form_rules_rows))
+                                      rules=form_rules.load(self.form_rules_rows),
+                                      look=self._form_look(config))
         finally:
             self.state.set(DRYRUN_RUNNING_KEY, {})
         if cv_missing:
@@ -1956,6 +2042,8 @@ class Desk:
 
         run_log.job(job_line(job or url, result)  # AUTO-MON-03 C
                     + ("; CV missing: no PDF" if cv_missing else ""))
+        noted = self._form_problems(row.page_id if row else "", job, url, "", result,
+                                    resume is not None)  # APPLY-22
         if result.submitted == form_submit.CONFIRMED_STATE and row is not None:
             return self._submitted(row.page_id, job, result, now)
         if submit and row is not None and result.stopped.startswith(CLOSED_STOP):
@@ -1970,8 +2058,8 @@ class Desk:
             except Exception as exc:
                 log.info("auto-apply: site tally not counted: %s", exc)
             return self._queue_by_hand(
-                job or url, url, "", "the bot found no application form on the job page (it "
-                "may be behind an Apply button or a sign-in)", opened=True)
+                row.page_id, job or url, url, "", "the bot found no application form on the job "
+                "page (it may be behind an Apply button or a sign-in)", opened=True, noted=noted)
         replies = []
         if result.submitted:  # pressed but not confirmed, or not ready: yours to check
             replies.append(Reply(form_submit.report(result, job or url)))
@@ -1986,6 +2074,9 @@ class Desk:
                 result.screenshot = None
         try:  # AUTO-MON-03 E: how each site type does
             form_review.tally(self.state, result.opened or url, result.stopped, result.answers)
+            if row is not None:  # APPLY-25: a company form that was never tried is known now
+                form_finder.learn(self.state, row.page_id, url, self.today())
+                self._ways = None
         except Exception as exc:  # a count never stops the dry run's report
             log.info("dry run: site tally not counted: %s", exc)
         buttons: list[tuple[str, str]] = []
@@ -1998,8 +2089,31 @@ class Desk:
 
         # S10: what is left for you here, every filled field in the Run Log page.
         text = run_log.brief(form_bot.report(result, job), form_bot.report(result, job, True))
-        replies.append(Reply(text[:MAX_TEXT], buttons))
+        replies.append(Reply(text[:MAX_TEXT - len(noted)] + noted, buttons))
         return replies
+
+    def _form_look(self, config: Any) -> Any:
+        """APPLY-26: the AI look at what the code could not finish; None while it is off."""
+        from jobengine.apply import form_look
+
+        if self.deps.llm is None or not form_look.switched_on(config):
+            return None
+        return form_look.Look(
+            self.deps.llm(config),
+            lambda: form_look.spent(self.state, self.today().strftime("%Y-%m")),
+            form_look.cap(config))
+
+    def _form_problems(self, page_id: str, job: str, url: str, stopped: str,
+                       result: Any = None, had_resume: bool = False) -> str:
+        """APPLY-22: the problems of one form into "Auto-apply issues"; the lines that name
+        the rows, for the end of the report ("" when there are none)."""
+        from jobengine.apply import form_bot, form_issues
+
+        lines = form_issues.note(
+            self.autoapply_issues, self.state, self.s.app_env, self.today(), page_id=page_id,
+            job=job, url=url, result=result or form_bot.Result(url=url, stopped=stopped),
+            had_resume=had_resume)
+        return f"\n\n{lines}" if lines else ""
 
     def _queue_skip(self, page_id: str, job: str, url: str) -> list[Reply] | None:
         """AUTO-MON-03 A (16 Dec, from the /dryrun tests of 15 Dec): before the queue opens a
@@ -2018,27 +2132,29 @@ class Desk:
             return self._queue_expired(page_id, job, url, closed)
         site = account_site(url)
         if site:  # on your PC too: the bot never signs in
-            return self._queue_by_hand(job, url, site, f"{site} needs your own account")
+            return self._queue_by_hand(page_id, job, url, site, f"{site} needs your own account")
         site = refusing_site(url)
         if site and self.s.app_env != "local":
-            return self._queue_by_hand(job, url, site, f"{site} refuses the bot from Cloud Run")
+            return self._queue_by_hand(page_id, job, url, site,
+                                       f"{site} refuses the bot from Cloud Run")
         return None
 
-    def _queue_by_hand(self, job: str, url: str, site: str, why: str,
-                       opened: bool = False) -> list[Reply]:
+    def _queue_by_hand(self, page_id: str, job: str, url: str, site: str, why: str,
+                       opened: bool = False, noted: str = "") -> list[Reply]:
         """A queued job the bot cannot fill: yours to apply, counted as blocked for its site
         (AUTO-MON-06)."""
         from jobengine.apply import form_review
         from jobengine.track import run_log
 
         if not opened:
+            noted = self._form_problems(page_id, job, url, why)
             run_log.job(f"{job}: Apply by hand, {why}")
             try:
                 form_review.tally(self.state, url, why, [], site=site)
             except Exception as exc:  # a count never stops the queue
                 log.info("auto-apply: site tally not counted: %s", exc)
         return [Reply(f"📝 Apply by hand: {job}\n{url}\nWhy not by the bot: {why}"
-                      + ("." if opened else " (no browser opened)."))]
+                      + ("." if opened else " (no browser opened).") + noted)]
 
     def _queue_expired(self, page_id: str, job: str, url: str, why: str) -> list[Reply]:
         """A queued job whose posting is closed: Expired, as "Skip as expired" sets it."""
@@ -2161,7 +2277,7 @@ class Desk:
         was filled without its CV ("no approved resume for this job")."""
         ready = self._ready()
         log_repo = self.resume.resume_log if self.resume is not None else None
-        self._no_pdf = 0
+        self._no_pdf = self._yours = 0
         if not ready or log_repo is None:
             return [], len(ready)
         newest: dict[str, dict[str, Any]] = {}
@@ -2170,7 +2286,8 @@ class Desk:
                 key = str(job).replace("-", "").lower()
                 if (row.get("Revision") or 0) >= (newest.get(key, {}).get("Revision") or 0):
                     newest[key] = dict(row)
-        queued = [job for job in ready if job.replace("-", "").lower() in newest]
+        queued = [job for job in ready if job.replace("-", "").lower() in newest
+                  and self._for_autopilot(job)]
         if self.mail is not None:
             # APPLY-11: a resume the bot cannot open would be a form without its CV.
             from jobengine.mail.drafter import pdf_missing
@@ -2179,13 +2296,27 @@ class Desk:
                         if not pdf_missing(self.mail, newest[job.replace("-", "").lower()])]
             self._no_pdf = len(queued) - len(openable)
             queued = openable
-        return queued, len(ready) - len(queued) - self._no_pdf
+        return queued, len(ready) - len(queued) - self._no_pdf - self._yours
+
+    def _for_autopilot(self, job_id: str) -> bool:
+        """APPLY-25 (your decision, 29 Dec): the queue takes the jobs whose form the bot can
+        fill; the others came to you with the link and the resume after Approve resume."""
+        values = (self.repo.get_values(job_id) if self.repo is not None else None) or {}
+        way = self.way_of(job_id, values.get("URL"), values.get("Company") or "")
+        if way.bot_tries:
+            return True
+        self._yours += 1
+        return False
 
     def _approval_line(self, unapproved: int) -> str:
         line = ""
         if unapproved:
             line = (f"\n{unapproved} built resume(s) wait for your Approve resume: not queued "
                     "(a form is filled only with the resume you approved).")
+        if getattr(self, "_yours", 0):  # APPLY-25
+            line += (f"\n{self._yours} job(s) are yours to apply (their form needs your "
+                     "account, or no form was found): /pending shows such jobs as Assisted or "
+                     "By hand.")
         if getattr(self, "_no_pdf", 0):  # APPLY-11
             line += (f"\n{self._no_pdf} approved resume(s) have no file the bot can open "
                      "(built in a dry run, or only on your laptop): not queued. Tap Rebuild "
@@ -2379,7 +2510,8 @@ class Desk:
         if form_review.REF not in replied_to:
             return None
         saved = form_review.correct(self.state, replied_to, text, self.tracking_now().date(),
-                                    self.answer_bank, self.autoapply_issues)
+                                    self.answer_bank, self.autoapply_issues,
+                                    self.s.app_env)
         return [Reply(saved)] if saved else None
 
     def _form_ai(self, values: dict[str, Any], body: list[str], profile: dict[str, str],
@@ -2389,7 +2521,9 @@ class Desk:
         from jobengine.apply import form_ai
 
         config = self.deps.config()
+        similar: list[str] = []
         try:
+            similar = self.reference().similar_names()  # RESUME-14
             skills = form_ai.skills_lines(self.reference().skills)
         except Exception as exc:  # the AI then has the resume only
             log.info("dry run: no Skills Inventory: %s", exc)
@@ -2398,9 +2532,99 @@ class Desk:
         ctx = form_ai.Context(facts=facts_mod.facts(self.s, config), profile=profile,
                               saved=saved, skills=skills, resume=self._master_text(),
                               company=values.get("Company") or "",
-                              role=values.get("Role") or "", jd=jd or "")
+                              role=values.get("Role") or "", jd=jd or "",
+                              similar=similar)
         gaps = split_gaps(values.get("Gaps"))
         return lambda found: form_ai.fill(self.deps.llm(config), found, ctx, gaps)
+
+    # ------------------------------------------------------- quick answers (APPLY-24)
+
+    def _quick_source(self, values: dict[str, Any]) -> quick.Source:
+        from jobengine.apply import facts as facts_mod
+        from jobengine.apply import form_review, form_rules
+
+        config, country = self.deps.config(), values.get("Country")
+        permits = self.s.apply_pack.get("countries") or {}
+        return quick.Source(
+            profile=autofill.fields(self.s, config, values,
+                                    salary=answers.saved_salary(self.state, country)),
+            saved=answers.for_country([*form_review.bank_answers(self.answer_bank),
+                                       *answers.items(self.state)], country),
+            facts=facts_mod.facts(self.s, config), rules=form_rules.load(self.form_rules_rows),
+            permit=" ".join(str((permits.get(str(country)) or {}).get("permit") or "").split()))
+
+    @staticmethod
+    def _value_reply(value: quick.Value) -> Reply:
+        return Reply(value.text, copy=[(f"\U0001F4CB {a}", b) for a, b in value.copies], raw=True)
+
+    def quick_waits(self) -> bool:
+        """Another question of the bot waits for your plain text (the starter questions, a
+        Rebuild): a plain word is its answer; the word with a slash still works."""
+        from jobengine.apply import starter
+
+        if starter.waiting(self.state, self.now()) is not None:
+            return True
+        ask = self.state.get(REBUILD_KEY) or {}
+        try:
+            asked = datetime.fromisoformat(str(ask.get("at")))
+            return bool(ask.get("log")) and self.now() - asked <= timedelta(
+                minutes=REBUILD_ASK_MINUTES)
+        except (TypeError, ValueError):
+            return False
+
+    def quick_answer(self, key: str, country: str | None = None) -> list[Reply]:
+        """One word, one answer to copy. Salary and visa ask for the country first; the job
+        open in the review comes before that question, with its own figure."""
+        word = quick.WORDS[key]
+        if not word.by_country or country:
+            found = quick.answer(key, self._quick_source({"Country": country}))
+            return [self._value_reply(v) for v in found] or [Reply(quick.missing(
+                f"{word.label} ({country})" if country else word.label))]
+        out: list[Reply] = []
+        if self.open_card is not None and self.repo is not None \
+                and self.now() - self.open_card[1] < timedelta(seconds=LIST_TTL_SECONDS):
+            values = self.repo.get_values(self.open_card[0]) or {}
+            if values.get("Country"):
+                found = quick.answer(key, self._quick_source(values))
+                if found:
+                    out = [Reply(f"{word.label} for {values.get('Company')} "
+                                 f"({values.get('Country')}), the job open in the review:"),
+                           *(self._value_reply(v) for v in found)]
+        return [*out, Reply(f"{word.label}: which {'other ' if out else ''}country?",
+                            [(c, f"qa:{key}:{c}") for c in ("Poland", "Netherlands",
+                                                            "Ireland")])]
+
+    def copy_command(self) -> list[Reply]:
+        """/copy: every quick answer as a button."""
+        return [Reply("Tap one and copy the answer. You can also just send the word, for "
+                      "example \"address\" or \"salary poland\".",
+                      [(w.label, f"qa:{key}") for key, w in quick.WORDS.items()], grid=2)]
+
+    def quick_tap(self, arg: str) -> list[Reply]:
+        key, _, rest = arg.partition(":")
+        if key == "s":  # one of several saved answers
+            row = next((r for r in answers.items(self.state) if quick.ident(r) == rest), None)
+            return [self._value_reply(quick.value(row["a"]))] if row else [
+                Reply("That answer is no longer saved. /answers lists them.")]
+        if key not in quick.WORDS:
+            return [Reply("That button is no longer valid. Send /copy.")]
+        return self.quick_answer(key, rest or None)
+
+    def quick_words(self, text: str) -> list[Reply] | None:
+        """Other free words ("driving licence"), looked up in your saved answers. None when
+        the message is no short question for one."""
+        words = text.split()
+        if not 1 <= len(words) <= MAX_QUICK_WORDS or not re.fullmatch(r"[\w' ?/+#.-]+", text):
+            return None
+        name = text.strip(" ?.")
+        found = quick.search(answers.items(self.state), name)
+        if not found:
+            return None  # the usual answer says how to save one
+        if len(found) == 1:
+            return [self._value_reply(quick.value(found[0]["a"]))]
+        return [Reply(f"\"{name}\" is in {len(found)} saved answers. Which one?",
+                      [(f"{r['q']}{answers._place(dict(r))}"[:60], f"qa:s:{quick.ident(r)}")
+                       for r in found[:8]], column=True)]
 
     def answer_command(self, args: str) -> list[Reply]:
         """/answer <question> = <answer>: kept for every later Apply pack (feature 10)."""
@@ -3628,7 +3852,8 @@ class Desk:
         level = {"h": "Hands-on", "p": "Production"}.get(code)
         if self.add_skill is None or not level or not name:
             return [Reply("That button is no longer valid. Send /gaps.")]
-        if self.reference().lookup(name) is not None:
+        known = self.reference().lookup(name)
+        if known is not None and known.kind != SIMILAR:  # RESUME-14: you may really have it
             return [Reply(f"{name} is already in your skills.")]
         try:
             self.add_skill(name, level, f"Added from /gaps on {self.today().isoformat()}.")
@@ -4039,6 +4264,64 @@ class Desk:
         # S10: what needs you here, every check that passed in the Run Log page.
         return [Reply(run_log.brief(*self.health_report_texts())[:MAX_TEXT])]
 
+    # ------------------------------------------------- bills and expiry dates (REMIND-01)
+
+    def _bills_check(self) -> tuple[Any, list[Reply]]:
+        """Ask the services, and the warnings of today as one mail and one message."""
+        from jobengine.track import bills, daily_report
+
+        config = self.deps.config()
+        now = daily_report.local(self.tracking_now(), config).replace(tzinfo=None)
+        found = bills.check(self.bills_table, self.s, config, self.state, now,
+                            lambda row: bills.ask(row, self.s, config, self.state, now.date(),
+                                                  self._balance_request))
+        if not found.text:
+            return found, []
+        why = self.owner_mail(bills.subject(found), found.text)
+        note = f"\n\n(The mail could not be sent: {why})" if why else ""
+        return found, [Reply(found.text[:MAX_TEXT - 200] + note, bills.buttons(found),
+                             column=True)]
+
+    def _balance_request(self, provider: str) -> Any:
+        """The request function of a contact finder, for its free balance call only."""
+        from jobengine.contacts.providers.base import real_request
+
+        return real_request(self.s)
+
+    def bills_tick(self) -> list[Reply]:
+        """Once a day in prod: the check. At once when Anthropic refused a call for credit."""
+        from jobengine.track import bills, daily_report
+
+        if self.bills_table is None:
+            return []
+        now = daily_report.local(self.tracking_now(), self.deps.config()).replace(tzinfo=None)
+        if not bills.due_now(self.s, self.deps.config(), self.state, now):
+            return []
+        return self._bills_check()[1]
+
+    def bills_command(self, args: str) -> list[Reply]:
+        """/bills: the list, the next due first; /bills check: ask the services now."""
+        from jobengine.track import bills
+
+        if self.bills_table is None:
+            return [Reply("/bills needs the Notion table \"Bills and expiry dates\", which this "
+                          "bot does not write.")]
+        if args.strip().lower() in ("check", "now"):
+            _found, replies = self._bills_check()
+            return replies or [Reply("Checked: nothing is due and no balance is low. /bills "
+                                     "shows the list.")]
+        return [Reply(bills.listing(self.bills_table, self.tracking_now().date())[:MAX_TEXT])]
+
+    def bill_paid(self, data: str) -> list[Reply]:
+        from jobengine.track import bills
+
+        _bp, _, rest = data.partition(":")
+        page, _, due = rest.partition(":")
+        if self.bills_table is None:
+            return [Reply("The table of bills is not available in this bot.")]
+        return [Reply(bills.paid(self.bills_table, self.state, page, due,
+                                 self.tracking_now().date()))]
+
     def ai_cap_tick(self) -> list[Reply]:
         """Every few minutes (and the daily task): the AI cap message at 80% and at 100% of
         Config ai.monthly_cap, once a month each (Autopilot I6)."""
@@ -4178,6 +4461,16 @@ class Desk:
                            not self.permits_note.startswith("NOT")))
         except Exception as exc:  # /health never fails over the permits list
             checks.append((f"Irish permits list: not checked ({type(exc).__name__})", False))
+        for name, table in (("JD research", self.research_table),  # FETCH-43, APPLY-22
+                            ("Auto-apply issues", self.autoapply_issues)):
+            if table is None:
+                continue
+            try:
+                lacks = table.missing_columns()
+                checks.append((f"{name} table: lacks the column(s) {', '.join(lacks)}"
+                               if lacks else f"{name} table: OK", not lacks))
+            except Exception as exc:  # /health names it, never fails
+                checks.append((f"{name} table: not readable ({exc})", False))
         try:  # Phase 19 A-00 (3 Nov): the AI money lines were only in the morning check
             from jobengine.track import balancer, costs
 
@@ -4648,6 +4941,8 @@ class Desk:
         data = audit.AuditInput(
             today=now.date(), jobs=jobs, contacts=contacts, ledger=ledger,
             issues=issue_log.week(self.state, monday), previous=previous,
+            ways=self._week_ways(jobs, monday),
+            ways_before=self._week_ways(jobs, monday - timedelta(days=7)),
             spot_notes=spot_check.notes(self.state), form_issues=forms,
             fetch=filter_watch.week_of(self.state.get(filter_watch.KEY), monday),
             boards=self.state.get(board_watch.KEY),
@@ -4965,16 +5260,94 @@ class Desk:
                 summary = screen_pending(self.s, self.deps, self.today(), progress, limit,
                                          scope)
         except http.HttpError as exc:
-            if exc.status == 400 and word not in ("batch", "collect"):  # not a page id
+            # Not a page id: only for a job you named. LOG-21 C (29 Dec): a filter Notion
+            # refused in prod was shown as "No job found for ." with 113 new jobs there.
+            if (exc.status == 400 and args.strip() and word not in ("batch", "collect")
+                    and "/query" not in str(exc)):
                 return f"No job found for {args.strip()}.\n{SCREEN_USAGE}", None
-            return f"Screening could not run: {exc}", None
+            return self._screen_failed(exc), None
         except (ScreenError, LLMError) as exc:
-            return f"Screening could not run: {exc}", None
+            return self._screen_failed(exc), None
         # Rows with no description wait for /jd, whatever their board (8 Oct).
-        waiting.note(self.state, (r.page_id for r in summary.results
-                                  if r.verdict == "Unscreened"
-                                  and r.description_kind in ("none", "snippet")), self.today())
-        return self._summary_text(summary), summary
+        no_text = [r.page_id for r in summary.results if r.verdict == "Unscreened"
+                   and r.description_kind in ("none", "snippet")]
+        waiting.note(self.state, no_text, self.today())
+        if no_text and self.research_table is not None:  # FETCH-43: onto the work list
+            from jobengine.sweep import jd_research
+
+            jd_research.note_run(lambda: jd_research.sync(
+                self.research_table, self.repo, self.state, self.s.app_env, self.today(),
+                int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS)), {},
+                only=set(no_text)))
+        return self._summary_text(summary) + self._find_forms(progress), summary
+
+    # ----------------------------------------------- the form of each job (APPLY-25)
+
+    def _blocked(self) -> tuple[str, ...]:
+        from jobengine.sweep import fulltext
+
+        return fulltext.blocked_hosts(self.s)
+
+    def _platform_of(self, company: str) -> str:
+        """The form system Target Companies names for the company ("Workday"), or ""."""
+        try:
+            found = self.reference().company(company)
+        except Exception:  # the mark then comes from the link alone
+            return ""
+        if found is None:
+            return ""
+        name = str(found.ats_platform or "")
+        return account_site(found.careers_url or "") or refusing_site(
+            found.careers_url or "") or ("" if name in ("Unknown", "Custom") else name)
+
+    def way_of(self, page_id: str, url: str | None, company: str,
+               saved: dict[str, Any] | None = None) -> form_finder.Way:
+        return form_finder.way_of(page_id, url, self.state,
+                                  self._marks() if saved is None else saved,
+                                  self._platform_of(company), self._blocked())
+
+    def _marks(self) -> dict[str, dict[str, str]]:
+        """The marks, read from Bot State once in a while: Next must stay quick."""
+        now = self.now()
+        if self._ways is None or now - self._ways[0] > timedelta(seconds=LIST_TTL_SECONDS):
+            self._ways = (now, form_finder.marks(self.state))
+        return self._ways[1]
+
+    def _week_ways(self, jobs: list[dict[str, Any]], monday: date) -> dict[str, int]:
+        """The week's screened jobs by who fills their form, for the weekly report."""
+        out: dict[str, int] = {}
+        for v in jobs:
+            seen = str(v.get("First seen") or "")[:10]
+            if not monday.isoformat() <= seen <= (monday + timedelta(days=6)).isoformat() \
+                    or v.get("Screen verdict") not in REVIEW_VERDICTS:
+                continue
+            way = v.get(form_finder.COLUMN) or self.way_of("", v.get("URL"),
+                                                           v.get("Company") or "", {}).way
+            out[way] = out.get(way, 0) + 1
+        return out
+
+    def _find_forms(self, progress: Callable[[str], None] | None = None) -> str:
+        """After a /screen: the application form and the mark of the jobs for /pending that
+        have none yet. Never fails the /screen."""
+        if self.find_forms is None or self.repo is None:
+            return ""
+        try:
+            known = form_finder.marks(self.state)
+            rows = [r for r in pending_rows(self.repo) if r.page_id not in known]
+            line = self.find_forms(rows, self._platform_of, progress).line() if rows else ""
+            self._ways = None
+        except Exception:
+            log.exception("the application forms were not looked for")
+            return "\nThe application forms could not be looked for (the Error Log says why)."
+        return f"\n{line}" if line else ""
+
+    @staticmethod
+    def _screen_failed(exc: Exception) -> str:
+        """The answer of a /screen that could not run; its Run Log row says Failed."""
+        from jobengine.track import run_log
+
+        run_log.failed(f"screening could not run: {exc}")
+        return f"Screening could not run: {exc}"
 
     # ------------------------------------------------------------ /autopilot
 
@@ -5242,15 +5615,21 @@ class Desk:
         assert self.repo is not None
         self.captures.clear()
         full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
-        _old, kind = description(self.repo.read_body(row.page_id), full_min)
+        body = self.repo.read_body(row.page_id)
+        _old, kind = description(body, full_min)
+        same_intro = not says_more(body, job.description)  # SCREEN-20
         values = self.repo.get_values(row.page_id) or {}
         name = f"{row.company}, {plain_role(row.role, row.company)}"
-        if kind == "full":  # the same link twice: nothing changes
+        if kind == "full" or same_intro:  # the same link twice: nothing changes
             second = self._second_copies(row, final, job, city)
             verdict = str(values.get("Screen verdict") or "Unscreened")
             if verdict != "Unscreened":
                 return [Reply(jd_link.HAS_IT.format(company=row.company, title=row.role,
                                                     chars=len(_old), verdict=verdict)), *second]
+            if same_intro:
+                return [Reply(f"{name}: this page shows the same introduction again, without any "
+                              "requirement. The job waits for a longer text: paste the full "
+                              "description after /jd. Nothing changed."), *second]
             return [Reply(f"{name} has its description already. Screening it now..."),
                     Reply(self.screen(row.page_id)), *self._card_for(row.page_id), *second]
         old_url = str(row.url or "")
@@ -5968,12 +6347,16 @@ class Desk:
             return [Reply("No new companies to suggest. After each /fetch, companies with jobs "
                           "for your roles that are not in Target Companies show up here.")]
         key, item = items[0]
-        url, platform = discover.site_of(item.get("urls") or [])
+        url, platform = discover.careers_of(item)
         roles = item.get("roles") or []
         shown = "; ".join(roles[:discover.MAX_ROLES])
         more = f" and {len(roles) - discover.MAX_ROLES} more" if len(roles) > discover.MAX_ROLES \
             else ""
-        if url and platform not in ("Unknown", "Custom"):
+        if platform in form_finder.FILLABLE.values():  # FETCH-44
+            fits = item.get("fits")
+            site = (f"Form: {platform}, the autopilot can fill it. Its own job list: {url}"
+                    + (f"\nOpen jobs there that fit: {fits}" if fits is not None else ""))
+        elif url and platform not in ("Unknown", "Custom"):
             site = f"Job board: {platform}, {url} (every /fetch can read it)"
         elif url:
             site = f"Site: {url} (the next /fetch looks for its job board there)"
@@ -6015,7 +6398,7 @@ class Desk:
             if add_link.known_company(name, [c.name for c in self.reference().companies]):
                 discover.drop(self.state, key)
                 continue
-            url, _platform = discover.site_of(item.get("urls") or [])
+            url, _platform = discover.careers_of(item)
             country = next((c for c in item.get("countries") or [] if c in add_link.COUNTRIES),
                            None)
             note = (f"Added by /newcompanies (Add all) on {self.today().isoformat()}: jobs "
@@ -6062,7 +6445,7 @@ class Desk:
             discover.drop(self.state, key, never_again=True)
             return [Reply(f"OK: {item.get('name')} is not suggested again."),
                     *self.newcompanies_command()]
-        url, _platform = discover.site_of(item.get("urls") or [])
+        url, _platform = discover.careers_of(item)
         country = next((c for c in item.get("countries") or [] if c in add_link.COUNTRIES), None)
         note = (f"Added by /newcompanies on {self.today().isoformat()}: jobs seen through "
                 f"{', '.join(item.get('boards') or [])}")
@@ -6155,6 +6538,26 @@ def tracking_zone(s: Settings) -> timezone:
     return timezone(-delta if sign.startswith("-") else delta)
 
 
+def _real_find_forms(s: Settings, desk: Desk, client: Any, rows: list[JobRow],
+                     platform: Callable[[str], str],
+                     progress: Callable[[str], None] | None) -> form_finder.Result:
+    """APPLY-25 with the real network: public job lists and freehire.me's search only."""
+    from jobengine.notion_repo import NotionReader
+    from jobengine.sweep import fulltext, job_links
+
+    companies = NotionReader(client, s).target_companies()
+    deps = job_links.Deps(
+        s=s, repo=desk.repo, page=fulltext.page_getter(s),
+        get=lambda url, params: http.get_json(url, params=params or None, s=s),
+        post=lambda url, body: http.post_json(url, json=body, s=s),
+        feed=lambda url: http.get_page(url, s=s, accept_feed=True,
+                                       blocked=fulltext.blocked_hosts(s)),
+        state=desk.state, today=desk.today(), careers=job_links.careers_of(companies),
+        targets=companies)
+    return form_finder.run(deps, rows, fulltext.blocked_hosts(s), platform,
+                           write=desk.deps.write, progress=progress)
+
+
 def fake_desk(s: Settings, today: date, now: Callable[[], datetime] | None = None) -> Desk:
     """In-memory desk for --fake: the sweep and screening fixtures in one Job Opportunities,
     a FakeLLM that says "nothing stated" for rows without a fixture, and in-memory bot_state."""
@@ -6215,8 +6618,9 @@ def fake_desk(s: Settings, today: date, now: Callable[[], datetime] | None = Non
     desk.companies = FakeCompanyAdder()
     desk.mails = []  # type: ignore[attr-defined]  # (subject, text) of each mail to you
     from jobengine.notion_repo import FakeTable
+    from jobengine.track.problem_rows import FakeProblemTable
 
-    desk.answer_bank, desk.autoapply_issues = FakeTable(), FakeTable()
+    desk.answer_bank, desk.autoapply_issues = FakeTable(), FakeProblemTable()
     from jobengine.notion_repo import FakeAuditTable
 
     desk.audit_table = FakeAuditTable()
@@ -6305,6 +6709,12 @@ def real_desk(s: Settings) -> Desk | None:
     from jobengine.track import issue_log
 
     desk.audit_table = audit_table(s, client)
+    from jobengine.notion_repo import bills_table, jd_research_table
+
+    desk.research_table = jd_research_table(s, client)
+    desk.bills_table = bills_table(s, client)
+    desk.find_forms = lambda rows, platform, progress: _real_find_forms(
+        s, desk, client, rows, platform, progress)
     from jobengine.notion_repo import run_log_table
     from jobengine.track import run_log
 
@@ -6324,7 +6734,10 @@ def real_desk(s: Settings) -> Desk | None:
 
     desk.screen_check_table = screen_check_table(s, client)  # S3, 23 Nov
     from jobengine.sweep import boards
+    from jobengine.sweep import runner as sweep_runner
 
+    desk.look_up = lambda progress: sweep_runner.look_up_waiting(
+        s, sweep_runner.real_deps(s), state, date.today(), progress)
     desk.board_reader = lambda today, folder: boards.read_all(s, today, folder)
     from jobengine.sweep import sponsors
 

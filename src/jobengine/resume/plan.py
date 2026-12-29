@@ -84,8 +84,10 @@ def owned_terms(reference: Reference) -> list[str]:
     """Terms the resume may use, with what backs them."""
     lines = [f"{s.name} ({s.level})" for s in reference.skills if s.level in OWNED_LEVELS]
     for row in reference.term_map:
-        if row.backs:
-            lines.append(f"{', '.join(row.jd_terms)} (Term Map: truthfully "
+        # RESUME-14: a similar tool has its own row, set by the code, never by the AI
+        words = [t for t in row.jd_terms if reference.similar_tool(t) is None]
+        if row.backs and words:
+            lines.append(f"{', '.join(words)} (Term Map: truthfully "
                          f"{row.truthful_equivalent})")
     return lines
 
