@@ -47,7 +47,8 @@ def record(state: BotState, today: date, stage: str, dollars: float,
         value = state.get(KEY) or {}
         month = _month(today)
         if value.get("month") != month:
-            last = ({"month": value["month"], "total": value.get("total", 0.0)}
+            last = ({"month": value["month"], "total": value.get("total", 0.0),
+                     "providers": dict(value.get("providers") or {})}
                     if value.get("month") else value.get("last"))
             value = {"month": month, "total": 0.0, "calls": 0, "stages": {}, "last": last}
         if searches > 0:
@@ -88,6 +89,15 @@ def provider_spent(state: BotState | None, today: date, provider: str) -> float:
     if value.get("month") != _month(today):
         return 0.0
     return float((value.get("providers") or {}).get(provider) or 0.0)
+
+
+def last_month_spent(state: BotState | None, month: str, provider: str) -> float:
+    """What `provider` cost in `month` when that is the month before this one (REMIND-01)."""
+    value = (state.get(KEY) if state is not None else None) or {}
+    for entry in (value, value.get("last") or {}):
+        if entry.get("month") == month:
+            return float((entry.get("providers") or {}).get(provider) or 0.0)
+    return 0.0
 
 
 def month_line(state: BotState, today: date) -> str:

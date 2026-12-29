@@ -24,3 +24,5 @@ gmail:
   sender: "madeshwaran.manikam@gmail.com"
 llm:
   force_model: null
+bills:
+  daily: true  # REMIND-01: the one bot that checks and mails by itself

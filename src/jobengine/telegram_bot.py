@@ -113,6 +113,7 @@ HELP_TEXT = (
     "/resume - end holiday mode now\n"
     "/gmailtoken - your Gmail tokens; /gmailtoken m02 or mm renews one\n"
     "/health - Notion, Gmail tokens, Anthropic key, last runs\n"
+    "/bills - what is due, and when\n"
     "/bug <what> - report a problem\n"
     "/status - environment, safety, job and contact counts\n"
     "/sources - sweep sources, their secrets and the last counts\n"
@@ -170,6 +171,7 @@ SHORTCUTS: dict[str, tuple[str, str]] = {
     "answers_start": ("answers start", "the common form questions to answer"),
     "autoapply_status": ("autoapply status", "the form queue and each site's dry runs"),
     "autopilot_when": ("autopilot when", "its schedule and the next run"),
+    "bills_check": ("bills check", "ask each service now, and warn"),
     "stats_works": ("stats works", "what works: found to answered by source, country, verdict"),
     "spotcheck_notes": ("spotcheck notes", "your notes on the spot-checked resumes"),
     "update_new": ("update new", "monthly strategy research again"),
@@ -216,7 +218,7 @@ def bot_commands() -> list[dict[str, str]]:
 
 
 # Shown at once on a button tap (Telegram's small popup) while the work runs.
-TAP_TOASTS = {"qa": "Here is the answer",
+TAP_TOASTS = {"qa": "Here is the answer", "bp": "Moving the date...",
               "ap": "Checking the job link, then building your resume...",
               "sk": "Skipping...", "ab": "Approving, building your resume...",
               "xe": "Marking it expired...", "dm": "Using that domain...",
@@ -1243,6 +1245,8 @@ def desk_replies(update: dict[str, Any], s: Settings, desk: Desk | None) -> list
             return replies
     if command == "copy":
         return _guarded("/copy", desk.copy_command)
+    if command == "bills":
+        return _guarded("/bills", lambda: desk.bills_command(args))
     word = quick.asked(text)  # APPLY-24: "address", "salary poland", with or without a slash
     if word is not None and (command is not None or not desk.quick_waits()):
         return _guarded("The quick answer", lambda: desk.quick_answer(*word))
@@ -1660,6 +1664,7 @@ def autopilot_check(client: TelegramClient, s: Settings, desk: Desk | None,
     # The morning check first: it is meant to come before the morning run (Autopilot C).
     replies = _scheduled("Morning check", desk.health_report_tick, desk)
     replies += _scheduled("AI cap", desk.ai_cap_tick, desk)
+    replies += _scheduled("Bills", desk.bills_tick, desk)
     replies += _scheduled("Monthly update", desk.auto_update_tick, desk)
     replies += _scheduled("Autopilot",
                          lambda: desk.autopilot_scheduled(autopilot_fetch(fetch)) or [], desk)

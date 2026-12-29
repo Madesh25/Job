@@ -20,6 +20,9 @@ notion:
     # JD research (FETCH-43, 29 Dec): the work list of the jobs without a description, one table
     # for DEV and prod. The bots write it (safety.jd_research_write_target), not the PC bot.
     jd_research: "43f6edc2-b0d4-8139-8300-000b8ca7d752"
+    # Bills and expiry dates (REMIND-01, 29 Dec): one table for every env. The DEV and prod bots
+    # write the balance, the status and, after your tap, the next date (safety.bills_write_target).
+    bills: "4456edc2-b0d4-814d-9bdd-000b3c7f53a5"
   pages:
     resume_build_spec: "3e46edc2-b0d4-812b-82ea-d1766061390d"
     cold_mail_templates: "3e46edc2-b0d4-8130-bdee-c62ac751d774"
@@ -143,6 +146,10 @@ screening:
   # /jd writes the pasted text in blocks of this size, at most this many blocks.
   block_chars: 2000
   max_blocks: 90
+bills:
+  # REMIND-01: the daily check of the table "Bills and expiry dates" and its mail to you. On in prod
+  # only (config/prod.yaml), so that DEV and prod do not both mail you; /bills check runs it by hand.
+  daily: false
 apply_pack:
   # LinkedIn notes per contact (contacts/linkedin_notes.py, flow feature 12): your name at
   # the end, and optional wording per contact type with {first} {role} {company} {link} {me}
