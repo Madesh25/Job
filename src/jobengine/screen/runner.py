@@ -55,7 +55,12 @@ from jobengine.screen.models import (
     is_education,
     join_gaps,
 )
-from jobengine.screen.tiering import build_matrix, contract_type, tier
+from jobengine.screen.tiering import (
+    FEW_REQUIREMENTS_NOTE,
+    build_matrix,
+    contract_type,
+    tier,
+)
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.sweep import fit
 from jobengine.sweep.dedupe import parse_posting_ids
@@ -212,9 +217,38 @@ def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str,
     body = textblocks.unglue("\n".join(parts).strip())
     if not body:
         return "", "none"
-    if SNIPPET_MARK in blocks[start] or len(body) < full_min:
+    if SNIPPET_MARK in blocks[start] or len(body) < full_min or only_introduction(blocks):
         return body, "snippet"
     return body, "full"
+
+
+_MATCHED = re.compile(r"^(?:Strong|Transferable|Gap) \| ")
+
+
+def only_introduction(blocks: list[str]) -> bool:
+    """SCREEN-20 (29 Dec, Meta): screening found no requirement at all in the newest
+    description: it is only the introduction of the advert, so it counts as a short text and
+    the bot keeps looking for a longer one."""
+    start = max((i for i, b in enumerate(blocks) if b.startswith(DESCRIPTION_HEADER)),
+                default=-1)
+    after = blocks[start + 1:]
+    last = max((i for i, b in enumerate(after) if b.startswith(SECTION_PREFIX)), default=None)
+    if last is None:
+        return False
+    section = after[last + 1:]
+    return (f"Note: {FEW_REQUIREMENTS_NOTE}" in section
+            and not any(_MATCHED.match(b) for b in section))
+
+
+def says_more(blocks: list[str], text: str | None) -> bool:
+    """SCREEN-20: a text found again is written to the page only when it is longer than an
+    introduction that is there already (the longest text wins, FETCH-33 C)."""
+    if not only_introduction(blocks):
+        return True
+    return len(text or "") > MORE_THAN_INTRO * len(description(blocks, 0)[0])
+
+
+MORE_THAN_INTRO = 1.2
 
 
 # ---------------------------------------------------------------- what gets written
@@ -550,6 +584,9 @@ class _Run:
             result.gaps.extend(missing)  # required tools you do not have: gaps, not a skip
             result.notes.extend(checks.notes)
             result.notes.extend(tiering.notes)
+        if (not hit and prepared.kind == "full" and not matrix and snippet_waits(self.config)
+                and not ext.mandatory_requirements and not ext.nice_to_have):
+            return self._introduction(row, result, prepared)
         if self.deps.write:
             found = contacts_to_find(self.config, self.s, result.verdict, row,
                                      self.deps.connections_at)
@@ -558,6 +595,25 @@ class _Run:
                         plan_props(result, row, status_from, self.ref) | prepared.years_fix | extra)
             repo.append_body(row.page_id, body_section(result, self.today))
             day_ledger.count(f"screened.{result.verdict}")
+        return result
+
+    def _introduction(self, row: JobRow, result: ScreenResult,
+                      prepared: Prepared) -> ScreenResult:
+        """SCREEN-20: no requirement in the text, also when the AI was asked again: the job
+        waits for a longer text like a job with a snippet (your choice, P6 / Y-4 a)."""
+        result.verdict, result.description_kind = "Unscreened", "snippet"
+        if FEW_REQUIREMENTS_NOTE not in result.notes:
+            result.notes.append(FEW_REQUIREMENTS_NOTE)
+        if self.deps.write and self.deps.repo is not None:
+            if prepared.years_fix:
+                self.deps.repo.update(row.page_id, dict(prepared.years_fix))
+            self.deps.repo.append_body(row.page_id, body_section(result, self.today))
+            from jobengine.sweep import jd_rate
+
+            waiting.not_described(self.deps.state, row.page_id, self.today)
+            jd_rate.mark_without(self.deps.state, row.page_id, self.today)
+        log.info("%s: no requirements in its description, it waits for a longer one",
+                 row.page_id)
         return result
 
 

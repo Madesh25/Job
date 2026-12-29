@@ -150,6 +150,17 @@ def mark_described(state: Any, page_ids: Iterable[str], today: date) -> None:
     _keep(state, saved, full, looked, rule=saved.get(RULE_KEY))
 
 
+def not_described(state: Any, page_id: str, today: date) -> None:
+    """SCREEN-20: screening found that the text is only an introduction: the job waits."""
+    if state is None:
+        return
+    saved = _saved(state)
+    full = {k: v for k, v in _days(saved, FULL).items() if k != page_id}
+    looked = {**_days(saved, LOOKED), page_id: today.isoformat()}
+    _keep(state, saved, full, looked, rule=saved.get(RULE_KEY))
+    note(state, [page_id], today)
+
+
 def find_described(state: Any, waiting_ids: list[str], unscreened: set[str],
                    written: set[str], today: date, has_full: Callable[[str], bool]) -> int:
     """At the end of a /fetch: read the pages of the jobs that seem to wait (`waiting_ids`)

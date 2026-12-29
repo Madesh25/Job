@@ -27,7 +27,9 @@ log = logging.getLogger("jobengine.sweep")
 KEY = "jd_rate"  # bot_state: {"days": {"2026-12-24": {"full": 3, "without": ["<page id>"]}}}
 GOAL = 0.9
 DAYS = 7
-RULE = 2  # FETCH-33 A: the bot's own notes are no part of a description (see recount)
+# 2, FETCH-33 A: the bot's own notes are no part of a description (see recount). 3, SCREEN-20:
+# an introduction without requirements is not a full description.
+RULE = 3
 RECOUNT = 200  # pages read by that one count
 RECHECK = 60  # pages read again per /fetch, the newest days first
 MAX_LIST = 30  # /jd never lists more than this many at once
@@ -125,6 +127,20 @@ def recount(state: Any, today: date, new_rows: Callable[[str], Iterable[str]],
                 moved += 1
     _save(state, days, RULE)
     return moved
+
+
+def mark_without(state: Any, page_id: str, today: date) -> None:
+    """SCREEN-20: a job counted as described has only an introduction. It is counted on the
+    newest day that has a described job (the day it was found is not saved for one job)."""
+    days = _window(_days(state), today)
+    if any(_same(p, page_id) for v in days.values() for p in v["without"]):
+        return
+    for day in sorted(days, reverse=True):
+        if days[day]["full"]:
+            days[day]["full"] -= 1
+            days[day]["without"].append(page_id)
+            _save(state, days)
+            return
 
 
 def mark_full(state: Any, page_id: str) -> None:

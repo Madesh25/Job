@@ -70,7 +70,9 @@ from jobengine.screen.runner import (
     description,
     find_row,
     job_row,
+    only_introduction,
     pending_rows,
+    says_more,
     scope_text,
     screen_one,
     screen_pending,
@@ -78,7 +80,7 @@ from jobengine.screen.runner import (
     waiting_for_jd,
     work_counts,
 )
-from jobengine.screen.tiering import days_old, fresh, rank_key
+from jobengine.screen.tiering import FEW_REQUIREMENTS_NOTE, days_old, fresh, rank_key
 from jobengine.screen.visa import agency_by_name
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.strategy import runner as strategy_runner
@@ -1038,6 +1040,8 @@ class Desk:
         """The match lines of a card. With no full description nothing was matched, so the
         card says so instead of showing an empty match as "Gaps: none"."""
         _jd, kind = description(body)
+        if only_introduction(body) and not row.gaps:  # SCREEN-20
+            return [f"Match: {FEW_REQUIREMENTS_NOTE}"]
         if kind != "full" and not any(counts.values()) and not row.gaps:
             return [NO_FULL_JD]
         if not any(counts.values()) and not row.gaps:
@@ -1132,7 +1136,9 @@ class Desk:
         _jd, kind = description(body)
         counts = match_counts(body)
         adzuna = adzuna_only(row, kind)
-        if kind != "full" and not any(counts.values()) and not row.gaps:
+        if only_introduction(body) and not row.gaps:  # SCREEN-20: not "Gaps: none"
+            match = [f"Why: {FEW_REQUIREMENTS_NOTE}"]
+        elif kind != "full" and not any(counts.values()) and not row.gaps:
             match = ["Why: only a snippet of the description was found; open the link, or "
                      "/jd <link> to screen it fully."]
         else:
@@ -5305,15 +5311,21 @@ class Desk:
         assert self.repo is not None
         self.captures.clear()
         full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
-        _old, kind = description(self.repo.read_body(row.page_id), full_min)
+        body = self.repo.read_body(row.page_id)
+        _old, kind = description(body, full_min)
+        same_intro = not says_more(body, job.description)  # SCREEN-20
         values = self.repo.get_values(row.page_id) or {}
         name = f"{row.company}, {plain_role(row.role, row.company)}"
-        if kind == "full":  # the same link twice: nothing changes
+        if kind == "full" or same_intro:  # the same link twice: nothing changes
             second = self._second_copies(row, final, job, city)
             verdict = str(values.get("Screen verdict") or "Unscreened")
             if verdict != "Unscreened":
                 return [Reply(jd_link.HAS_IT.format(company=row.company, title=row.role,
                                                     chars=len(_old), verdict=verdict)), *second]
+            if same_intro:
+                return [Reply(f"{name}: this page shows the same introduction again, without any "
+                              "requirement. The job waits for a longer text: paste the full "
+                              "description after /jd. Nothing changed."), *second]
             return [Reply(f"{name} has its description already. Screening it now..."),
                     Reply(self.screen(row.page_id)), *self._card_for(row.page_id), *second]
         old_url = str(row.url or "")

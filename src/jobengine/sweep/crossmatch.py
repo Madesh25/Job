@@ -222,6 +222,8 @@ def fill_linkedin(
 ) -> Filled:
     """Write a matching posting's description to each waiting row (LinkedIn and the boards
     the bot never reads) that has none."""
+    from jobengine.screen.runner import says_more
+
     filled = Filled()
     pool = Pool(jobs, skip=boards)
     if not pool:
@@ -234,12 +236,13 @@ def fill_linkedin(
     for page_id, values in rows:
         matches = pool.find(values.get("Company"), values.get("Role"), values.get("Country"),
                             values.get("City"))
-        if not matches or _has_full(repo.read_body(page_id), cfg.full_min):
+        body = repo.read_body(page_id) if matches else []
+        if not matches or _has_full(body, cfg.full_min):
             continue
         if progress is not None:
             progress(f"Descriptions from other sites: checking {values.get('Company')}")
         full = next((f for f in (_full(m, cfg, page, budget) for m in matches) if f), None)
-        if full is None:
+        if full is None or not says_more(body, full.description):
             filled.snippets_only += 1
             continue
         origin = (f"same job on {full.board}, found for this {values.get('Board') or LINKEDIN} "

@@ -96,7 +96,7 @@ def run(s: Any, repo: Any, state: Any, today: date, full_min: int,
         blocked: tuple[str, ...], clock: Callable[[], float] = time.monotonic,
         progress: Callable[[str], None] | None = None) -> Result:
     """Ask freehire.me for the waiting jobs; write the copies found to their pages."""
-    from jobengine.screen.runner import description
+    from jobengine.screen.runner import description, says_more
     from jobengine.sweep import copy_boards, freehire
     from jobengine.sweep.crossmatch import plain_title
 
@@ -120,7 +120,8 @@ def run(s: Any, repo: Any, state: Any, today: date, full_min: int,
             break
         reads += 1
         try:
-            if description(repo.read_body(page_id), full_min)[1] == "full":
+            body = repo.read_body(page_id)
+            if description(body, full_min)[1] == "full":
                 continue
         except Exception as exc:  # the page could not be read: the next /fetch tries again
             log.info("freehire pass: page %s not read: %s", page_id, exc)
@@ -133,7 +134,7 @@ def run(s: Any, repo: Any, state: Any, today: date, full_min: int,
         if freehire.CLIENT.stopped:
             result.stopped = freehire.CLIENT.stopped
             break
-        if found is None:
+        if found is None or not says_more(body, found.text):  # SCREEN-20: the same intro
             asked[page_id] = today.isoformat()
             continue
         try:
