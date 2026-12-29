@@ -2,7 +2,7 @@
 permit for Ireland?" stayed empty with 'no option matches "No"': its searchable dropdown offers
 sentences, and only plain lists looked for the one that says a permit or sponsorship is needed.
 The privacy question offered only "Consent" and the note said 'no option matches
-"Acknowledge"'; consent stays yours to give, the note now says so."""
+"Acknowledge"'. Since APPLY-23 C (29 Dec) a mandatory one gets its one accepting option."""
 
 from test_form_bot import SAVED, VALUES, _serve, browser
 from test_telegram_bot import settings
@@ -39,9 +39,12 @@ def test_a_plain_list_with_sentences_gets_the_permit_answer():
     assert (a.value, a.option) == (SENTENCES[3], 4)
 
 
-def test_a_privacy_list_with_only_consent_is_left_to_you():
+def test_a_privacy_list_with_only_consent_is_accepted_when_it_is_mandatory():
     field = Field("0", "select", "GDPR privacy notice*", ("Select...", "Consent"))
     [a] = form_bot.plan([field], VALUES, [])
+    assert (a.value, a.option, a.source) == ("Consent", 1, "consent")
+    optional = Field("0", "select", "GDPR privacy notice", ("Select...", "Consent"))
+    [a] = form_bot.plan([optional], VALUES, [])
     assert (a.value, a.option, a.note) == (None, None, form_bot.CONSENT_NOTE)
     acknowledge = Field("1", "select", "GDPR privacy notice*", ("Select...", "Acknowledge"))
     [b] = form_bot.plan([acknowledge], VALUES, [])  # APPLY-02 stays: a notice acknowledged
@@ -92,8 +95,8 @@ combo('q2', 'GDPR Privacy Notice*', ['Consent']);
 
 
 @browser
-def test_greenhouse_dropdowns_get_the_permit_sentence_and_leave_consent_to_you(tmp_path,
-                                                                                monkeypatch):
+def test_greenhouse_dropdowns_get_the_permit_sentence_and_the_mandatory_consent(
+        tmp_path, monkeypatch):
     monkeypatch.setattr(form_bot, "SETTLE_MS", 100)
     seen = {}
 
@@ -105,8 +108,8 @@ def test_greenhouse_dropdowns_get_the_permit_sentence_and_leave_consent_to_you(t
     result = form_bot.dry_run(settings(), "https://jobs.example.com/apply", VALUES, SAVED,
                               folder=tmp_path, prepare=_serve(GREENHOUSE_FORM), check=check)
     assert not result.stopped, result.stopped
-    assert seen == {"q1": SENTENCES[3], "q2": ""}
+    assert seen == {"q1": SENTENCES[3], "q2": "Consent"}
     got = {a.field.label: a for a in result.answers}
     assert (got[LABEL].value, got[LABEL].note) == (SENTENCES[3], "")
     privacy = got["GDPR Privacy Notice*"]
-    assert (privacy.value, privacy.note) == (None, form_bot.CONSENT_NOTE)
+    assert (privacy.value, privacy.source, privacy.note) == ("Consent", "consent", "")

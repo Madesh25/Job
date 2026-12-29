@@ -748,6 +748,19 @@ NOTICE_ANSWERS = ("Acknowledge", "I acknowledge", "I have read", "I agree", "Yes
 # option, "Consent", and the note said 'no option matches "Acknowledge"'. Consent is yours to
 # give, as with a consent box; the note says so.
 CONSENT_NOTE = "a consent question: you choose it yourself"
+# APPLY-23 C (29 Dec, BearingPoint on Greenhouse): a mandatory consent in a dropdown was left to
+# you. Your rule APPLY-16 holds for it too: a required one gets its accepting option, when there
+# is exactly one; an optional one stays as it was. Submitting still needs apply.tick_privacy.
+ACCEPTING = re.compile(
+    r"^(yes|(i )?(hereby )?(consent|accept(ed)?|agreed?|confirm(ed)?|acknowledged?)|i have read|"
+    r"zgadzam si|wyra am zgod|akceptuj|akkoord|ik ga akkoord|ik accepteer)\b")  # as norm() reads
+REFUSING = re.compile(r"\b(not|no|don t|decline|refuse|withdraw|nie|niet|geen)\b")
+
+
+def accepting_option(options: Sequence[str]) -> int | None:
+    hits = [i for i, o in enumerate(options)
+            if ACCEPTING.search(norm(o)) and not REFUSING.search(norm(o))]
+    return hits[0] if len(hits) == 1 else None
 
 
 # APPLY-07 retest (16 Dec, BETBY on Workable): "Select your English language proficiency" lists
@@ -1150,6 +1163,10 @@ def _plan(fields: Sequence[Field], values: Mapping[str, str],
                     out.append(Answer(f, value=options[index], option=index,
                                       source=status if status == "status" else source))
                     continue
+            if index is None and source == "notice" and (  # APPLY-23 C
+                    f.required or REQUIRED_MARK.search(f.label or "")):
+                index = accepting_option(options)
+                source = "consent" if index is not None else source
             if index is None and source == "notice":  # APPLY-05: only "Consent" is offered
                 out.append(Answer(f, note=CONSENT_NOTE))
                 continue
@@ -1579,7 +1596,7 @@ READ_JS = r"""
 # role="option" of this dropdown's own list; never a button, never a key, never Submit.
 # Greenhouse opens its list on key-up only, so a key-up event is sent to the text box.
 CHOOSE_JS = r"""
-async ({ref, value, permit, alts}) => {
+async ({ref, value, permit, alts, list}) => {
   const el = document.querySelector('[data-je-field="' + ref + '"]');
   if (!el) { return null; }
   const norm = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
@@ -1706,6 +1723,7 @@ async ({ref, value, permit, alts}) => {
       const opts = options();
       if (!opts.length && n === 3) { open(); }
       if (!opts.length) { if (n >= 11 && !loading()) { break; } continue; }
+      if (list) { return opts.map(o => o.innerText.trim()); }  /* APPLY-23 C: only read */
       const i = pick(opts.map(o => norm(o.innerText)));
       if (i < 0) { break; }
       const chosen = opts[i].innerText.trim();
@@ -2299,6 +2317,18 @@ def show_form(page: Any, answers: Sequence[Answer]) -> None:
             log.info("dry run: %s not scrolled into view: %s", f.label, exc)
 
 
+def _accept_in_list(frame: Any, f: Field) -> str | None:
+    """APPLY-23 C: the one accepting option of a mandatory consent's list, chosen by its own
+    words; None when the list shows none, or more than one."""
+    shown = frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": "", "permit": False, "alts": [],
+                                       "list": True}) or []
+    index = accepting_option(shown)
+    if index is None:
+        return None
+    return frame.evaluate(CHOOSE_JS, {"ref": f.ref, "value": shown[index], "permit": False,
+                                      "alts": []})
+
+
 def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> None:
     """Type, choose and attach; never a button, never Enter, never submit."""
     for a in filled(answers):
@@ -2333,6 +2363,10 @@ def _fill(page: Any, answers: Sequence[Answer], resume: Path | None = None) -> N
                                                         "permit": False, "alts": []})
                     if chosen:  # APPLY-02: "Bachelor's Degree", "Other", "Acknowledge"
                         break
+                if not chosen and a.source == "notice" and (  # APPLY-23 C
+                        f.required or REQUIRED_MARK.search(f.label or "")):
+                    chosen = _accept_in_list(frame, f)
+                    a.source = "consent" if chosen else a.source
                 if chosen:
                     a.value = str(chosen)
                 elif a.source == "notice":
