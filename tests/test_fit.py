@@ -100,6 +100,19 @@ def test_jobs_you_cannot_take_do_not_use_the_daily_places():
     assert "B2B contract only (not saved): 1" in text
 
 
+def test_the_ey_job_is_skipped_for_free():
+    """SCREEN-19: it was saved and screened Apply low, although the text says no."""
+    from jobengine.screen.gates import pre_gate
+    from jobengine.screen.models import JobRow
+
+    row = JobRow(page_id="ey", company="EY", role="Cloud Engineer", city="Dublin",
+                 country="Ireland")
+    text = "You run our cloud platform.\nAvailable for Work Visa Sponsorship: NO\n"
+    hit = pre_gate(row, None, jd=text)
+    assert hit is not None and hit.reason == "No sponsorship"
+    assert pre_gate(row, None, jd=text.replace("NO", "Not stated")) is None
+
+
 @pytest.mark.parametrize("text, blocked", [
     ("Please note: EU/EEA work authorization is required (no visa sponsorship available for "
      "this position).", True),
@@ -108,6 +121,19 @@ def test_jobs_you_cannot_take_do_not_use_the_daily_places():
     ("Sponsorship is not available for this role.", True),
     ("We are unable to sponsor visas.", True),
     ("Candidates must be eligible to work without sponsorship.", True),
+    # SCREEN-19 (29 Dec): the answer no after a label (the first is EY's line)
+    ("Location: Dublin\nAvailable for Work Visa Sponsorship: NO\nWe are EY.", True),
+    ("Visa Sponsorship: NO", True),
+    ("Sponsorship available: No.", True),
+    ("Work visa sponsorship - no", True),
+    ("**Visa sponsorship:** No<br>Contract: permanent", True),
+    ("Visa sponsorship: none | Hybrid", True),
+    ("Visa sponsorship: not available", True),
+    ("Visa sponsorship: Not stated", False),  # MexicoDev's line
+    ("Remote: No. Visa sponsorship: yes", False),
+    ("Visa sponsorship: No problem, we arrange it for you.", False),
+    ("Visa sponsorship: Yes, no degree needed", False),
+    ("Sponsorship of open source events - no other company does more", False),
     ("We offer visa sponsorship and relocation support.", False),
     ("Relocation package offered.", False),
     ("We will help you obtain a work permit.", False),
