@@ -295,3 +295,8 @@ application form can be seen and the page holds exactly one hidden form with a n
 and an upload or more boxes, the bot presses the button that opens it, once. The button's words must be
 exactly an Apply phrase; it must be outside every form and no link. The bot goes on only when that same
 form is visible on the same page. In a dry run nothing can be sent by this press.
+
+JustJoin IT's switch "Attach a message for the employer" (APPLY-20 part C, 29 Dec): when the page
+script's presses do not move it, the bot clicks its visible knob once with the mouse, only while the
+switch is off. The report says "message switch clicked with the mouse". The message is optional: when
+the box still does not open, the rest of the form is filled as before.

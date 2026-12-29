@@ -2225,9 +2225,53 @@ def _wait_for_form(page: Any, before: Sequence[Field],
     return found
 
 
-MAX_OPEN_PASSES = 6
+MAX_OPEN_PASSES = 7
 OPEN_ENDS = ("message box shown", "message switch did not open", "message switch on, no "
              "message box", "open", "no apply button", "not justjoin")
+
+
+# APPLY-20 part C (your yes, 29 Dec, PSI): the presses made by the page script did not move the
+# switch "Attach a message for the employer". This finds what a person would click: the visible
+# knob in the switch's own row, else its words. It only marks it (no press), and only while the
+# message box is closed and the switch is off, in JustJoin IT's application dialog.
+SWITCH_JS = r"""
+() => {
+  if (!/(^|\.)justjoin\.it$/.test(location.hostname)) { return ''; }
+  const words = n => (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const dialog = [...document.querySelectorAll('[role=dialog], dialog')].find(d => shown(d) &&
+    d.querySelector('input[type=email], input[type=file]'));
+  if (!dialog || [...dialog.querySelectorAll('textarea')].some(shown)) { return ''; }
+  const named = [...dialog.querySelectorAll('label, button, [role=button], [role=switch], span, p')]
+    .filter(shown).find(b => /^attach a message( for the employer)?$/i.test(words(b)));
+  if (!named || named.closest('a[href]')) { return ''; }
+  const KNOB = '[role=switch], input[type=checkbox], [class*=switch i], [class*=toggle i]';
+  let knob = null;
+  for (let p = named, d = 0; p && p !== dialog && d < 4 && !knob; p = p.parentElement, d++) {
+    if (!/^attach a message( for the employer)?$/i.test(words(p))) { break; }
+    const found = [p, ...p.querySelectorAll(KNOB)].filter(k => k.matches(KNOB) && shown(k));
+    if (found.some(k => k.checked || k.getAttribute('aria-checked') === 'true')) { return ''; }
+    knob = found.find(k => k.getBoundingClientRect().width > 4 &&
+      getComputedStyle(k).opacity !== '0') || null;
+  }
+  const target = knob || named;
+  if (target.type === 'submit' || target.closest('a[href]')) { return ''; }
+  target.setAttribute('data-je-switch', '1');
+  return knob ? 'knob' : 'words';
+}
+"""
+
+
+def _press_switch(page: Any) -> bool:
+    """One real mouse click on the marked message switch; False when there is none."""
+    if not page.evaluate(SWITCH_JS):
+        return False
+    try:
+        page.locator("[data-je-switch]").first.click(timeout=2_000)
+        return True
+    except Exception as exc:  # covered or gone: the message stays yours, it is optional
+        log.info("dry run: message switch not clicked: %s", type(exc).__name__)
+        return False
 
 
 def _open_justjoin(page: Any) -> str:
@@ -2235,6 +2279,7 @@ def _open_justjoin(page: Any) -> str:
     passes (the dialog can take a moment). One line for the report: what was done, once."""
     done: list[str] = []
     switched = 0
+    mouse = False
     for _ in range(MAX_OPEN_PASSES):
         parts = str(page.evaluate(OPEN_JS, {"pressed": "opened" in done,
                                             "switched": switched})).split(", ")
@@ -2244,6 +2289,13 @@ def _open_justjoin(page: Any) -> str:
             switched += 1
         elif parts[-1] == "waiting for the message box":
             switched += 1 if switched else 0
+        elif parts[-1] == "message switch did not open" and not mouse:  # APPLY-20 part C
+            mouse = True
+            if not _press_switch(page):
+                break
+            done.remove("message switch did not open")
+            done.append("message switch clicked with the mouse")
+            page.wait_for_timeout(SETTLE_MS)
         elif parts[-1] in OPEN_ENDS:
             break
     for quiet in ("open", "waiting for the form", "waiting for the message box"):
