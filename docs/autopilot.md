@@ -287,3 +287,11 @@ seconds for a form.
 - Every gap goes to Auto-apply issues, also when it was filled, with what the look did.
 - `apply.look_cap`: the most it may cost in a month, in dollars (1 when not set). `model.look`: the
   Claude model (Haiku when not set). The dry run's report says what the look of that form cost.
+
+## A form in a hidden pop-up (APPLY-21, 29 Dec, `POPUP_JS` in `apply/form_bot.py`)
+
+Some job pages (Picnic) hold the whole form in a pop-up that opens with "Apply Directly". When no
+application form can be seen and the page holds exactly one hidden form with a name box, an email box
+and an upload or more boxes, the bot presses the button that opens it, once. The button's words must be
+exactly an Apply phrase; it must be outside every form and no link. The bot goes on only when that same
+form is visible on the same page. In a dry run nothing can be sent by this press.

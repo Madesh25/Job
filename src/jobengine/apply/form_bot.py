@@ -1397,7 +1397,7 @@ READ_JS = r"""
   // classes, its visible text and the text of the box just before it. Only words the page
   // shows: a typed value is never in it (innerText holds no field values).
   const BUTTON_ONLY = new RegExp('^((choose|select|browse|upload|attach|add|drop)' +
-    '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here)?$', 'i');
+    '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here| on your device)?$', 'i');
   const seenText = n => n && !n.matches('style, script, noscript, template') && shown(n) ?
     (n.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 120) : '';
   const around = el => {
@@ -1438,6 +1438,20 @@ READ_JS = r"""
     }
     return out.slice(0, 16).join(' > ');
   };
+  // APPLY-21 (Picnic): the name of an upload is the legend beside it, in a fieldset hidden from
+  // screen readers; only a legend in a box with no other field.
+  const legendBeside = (el, skip) => {
+    const fillable = 'input:not([type=hidden]):not([type=submit]):not([type=button]), ' +
+      'textarea, select';
+    for (let p = el.parentElement, d = 0; p && p !== document.body && d < 6;
+         p = p.parentElement, d++) {
+      if ([...p.querySelectorAll(fillable)].some(o => o !== el)) { return ''; }
+      const names = [...p.querySelectorAll('legend')].map(text)
+        .filter(t => /[a-z].*[a-z]/i.test(t) && t.length <= 80 && !skip.test(t));
+      if (names.length) { return names[0]; }
+    }
+    return '';
+  };
   const labelOf = el => {
     const parts = [];
     if (el.labels) { for (const l of el.labels) { parts.push(text(l)); } }
@@ -1450,10 +1464,11 @@ READ_JS = r"""
     // APPLY-19 (21 Dec 22:31 IST, Egnyte on Jobvite): two uploads named only "File"; their
     // names ("Resume", "Cover Letter") are the headings just before them.
     const GENERIC_FILE = new RegExp('^((choose|select|browse|upload|attach|add|drop)' +
-      '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here)?$', 'i');
+      '( an?| your)?( files?)?|files?|upload files?|no file chosen)( here| on your device)?$', 'i');
     if (el.type === 'file' && (!label || GENERIC_FILE.test(label))) {
       const boxed = boxQuestion(el);
       label = parts.filter(Boolean).find(p => !GENERIC_FILE.test(p)) ||
+        legendBeside(el, GENERIC_FILE) ||
         (GENERIC_FILE.test(boxed) || UPLOAD_FROM.test(boxed) ? '' : boxed) ||
         headingBefore(el, GENERIC_FILE) || label;
     }
@@ -1912,6 +1927,72 @@ ACCEPT_JS = r"""
   return label;
 }
 """
+
+
+# APPLY-21 (your yes, 29 Dec, Picnic): the whole form is in the page, inside a pop-up that stays
+# hidden until "Apply Directly" is pressed. Only when no application form can be seen, and only
+# when the page holds exactly one hidden form with a name box, an email box and an upload or two
+# more boxes (never a newsletter, a search or a login), its opener is pressed once: a button outside
+# every form and dialog, no link, whose words are exactly an Apply phrase.
+POPUP_JS = r"""
+(press) => {
+  const words = n => (n.innerText || n.value || n.getAttribute('aria-label') || '')
+    .replace(/\s+/g, ' ').trim();
+  const shown = el => {
+    if (!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)) { return false; }
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const st = getComputedStyle(n);
+      if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') {
+        return false;
+      }
+    }
+    return true;
+  };
+  const known = document.querySelector('[data-je-popup]');
+  if (!press) {
+    return known && [...known.querySelectorAll('input')].some(i =>
+      /^(text|email|tel)$/.test(i.type) && shown(i)) ? 'open' : 'closed';
+  }
+  if (known) { return ''; }  /* pressed once already */
+  const about = i => [i.name, i.id, i.placeholder, i.getAttribute('autocomplete'),
+    i.getAttribute('aria-label'), ...[...(i.labels || [])].map(l => l.textContent)].join(' ');
+  const boxes = f => [...f.querySelectorAll('input, textarea, select')].filter(i =>
+    !/^(hidden|submit|button|reset|image|search)$/.test(i.type));
+  const forms = [...document.querySelectorAll('form')].filter(f => {
+    const all = boxes(f), typed = all.filter(i => /^(text|email|tel)$/.test(i.type));
+    const email = typed.some(i => i.type === 'email' || /e-?mail/i.test(about(i)));
+    const name = typed.some(i => /(first|last|full|your|sur)[ _-]?name|\bname\b/i.test(about(i)) &&
+      !/user[ _-]?name|company/i.test(about(i)));
+    return email && name && !typed.some(shown) && !all.some(i => i.type === 'password') &&
+      (all.some(i => i.type === 'file') || all.length >= 4) &&
+      !f.matches('[role=search]') && !/newsletter|subscribe|job ?alert/i.test(
+        [f.id, f.className, f.getAttribute('action'), f.getAttribute('aria-label')].join(' '));
+  });
+  if (forms.length !== 1) { return ''; }
+  const APPLY = /^(apply|apply now|apply directly|apply here|apply for this (job|role|position))$/i;
+  const opener = [...document.querySelectorAll('button, [role=button]')].filter(shown).find(b =>
+    APPLY.test(words(b)) && !b.disabled && !b.form && !b.closest('form, [role=dialog], dialog') &&
+    !b.closest('a[href]'));
+  if (!opener) { return ''; }
+  forms[0].setAttribute('data-je-popup', '1');
+  opener.click();
+  return words(opener);
+}
+"""
+POPUP_WAITS = 6  # looks after the press, SETTLE_MS apart, until the form shows
+
+
+def _open_popup(page: Any) -> tuple[str, bool]:
+    """(the words of the button pressed, whether that same form is visible now)."""
+    here = page.url
+    pressed = str(page.evaluate(POPUP_JS, True) or "")
+    for _ in range(POPUP_WAITS if pressed else 0):
+        page.wait_for_timeout(SETTLE_MS)
+        if page.url.split("#")[0] != here.split("#")[0]:
+            return pressed, False
+        if page.evaluate(POPUP_JS, False) == "open":
+            return pressed, True
+    return pressed, False
 
 
 STEP_JS = r"""
@@ -2664,6 +2745,19 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     fields, blockers, result.title = _read_settled(page)
                 except Exception as exc:  # the page went away: read as it is
                     log.info("dry run: JustJoin IT form not opened: %s", exc)
+            if (not blockers and not application_form(fields)
+                    and not _host_in(page.url, JUSTJOIN)):  # APPLY-21: a form in a hidden pop-up
+                try:
+                    pressed, opened = _open_popup(page)
+                    if pressed:
+                        step(f"pressed \"{pressed}\" to open the form of this page")
+                        result.first_step.append(
+                            f"pressed \"{pressed}\" once, " + (
+                                "the hidden form opened" if opened else "the form did not open"))
+                    if opened:
+                        fields, blockers, result.title = _read_settled(page)
+                except Exception as exc:  # the page went away: read as it is
+                    log.info("dry run: hidden form not opened: %s", exc)
             if fields and not blockers:  # APPLY-23 A
                 cookie = _decline_cookies(page)
                 if cookie == "declined":
