@@ -101,6 +101,7 @@ alone lists the steps with their times:
 | `/runnow autopilot` | 07:00 and 19:30 | fetch, screen, approve, resumes, contacts, drafts |
 | `/runnow apply` | 08:30 card, queue every 15 minutes | the Apply today card and the auto-apply queue |
 | `/runnow check` | 15:00 | the afternoon check (/fetch and /screen) |
+| `/runnow lookup` | after the check | one more round of the company look-up, no new search |
 | `/runnow daily` | 07:30 and 21:30 | the daily check (replies, Applied, follow-ups) |
 | `/runnow report` | 21:45 | the daily report, Telegram and email |
 | `/runnow nudge` | 22:00 | the apply nudge |
@@ -171,6 +172,13 @@ Nothing is approved, built or mailed by itself. Each time runs once a day, up to
 it (a bot that was off then does not run it in the evening), and never while another
 `/fetch`, `/screen` or `/autopilot` runs. `/autopilot when` shows it. On Cloud Run the
 scheduler job `je-check-prod` calls `POST /tasks/check` ([deploy.md](deploy.md) B4).
+
+**The company look-up goes on (FETCH-42 B, 29 Dec).** On a day with 113 new jobs the `/fetch` had
+time to look up 8 of them on their company's site; 57 were left. The calls after the check (the
+scheduler calls at 15:30, 16:00 and 16:30 too) now go on with that look-up, one round of
+`job_links.backlog_seconds` (450) each, without a new job search, until every waiting job was
+looked up once. At most 6 rounds a day, only in the 2 hours after the check. A round that found a
+description ends with `/screen`. `/runnow lookup` runs one round now.
 
 ## Apply today, each morning (S4, 23 Nov, your request)
 
