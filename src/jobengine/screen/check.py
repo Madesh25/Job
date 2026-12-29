@@ -72,25 +72,31 @@ def mark_done(desk: Desk, at: time) -> None:
                               "done": [*_done(desk, now), f"{at:%H:%M}"]})
 
 
-def scheduled(desk: Desk, fetch: Fetch | None, progress: Progress) -> list[Reply] | None:
-    """Run the check when it is due and nothing else runs. None when there is nothing to say."""
+def scheduled(desk: Desk, fetch: Fetch | None, progress: Progress,
+              force: bool = False) -> list[Reply] | None:
+    """Run the check when it is due and nothing else runs. None when there is nothing to say.
+    `force` (/runnow check, AUTO-MON-02): now, not marked, so the afternoon check still
+    comes."""
     from jobengine.screen.desk import Reply
 
     if desk.repo is None or fetch is None or CONTROL.running is not None:
         return None  # a /fetch, /screen or /autopilot is running: try at the next tick
-    at = due(desk)
-    if at is None:
-        return None
-    mark_done(desk, at)
+    if force:
+        at = schedule.local_now(desk, schedule.plan(desk)).time()
+    else:
+        at = due(desk)
+        if at is None:
+            return None
+        mark_done(desk, at)
     zone = schedule.plan(desk).zone.key
+    when = f"{'run now, ' if force else ''}{at:%H:%M} {zone}"
     try:
         with CONTROL.job("scheduled check"):
             summary = fetch(progress).split(NEXT_MARK)[0]
             screened = desk.screen_replies("", progress)
     except Stopped:
-        return [Reply(f"Afternoon check ({at:%H:%M} {zone}) stopped by /end.")]
-    head = Reply(f"Afternoon check ({at:%H:%M} {zone}): new jobs since this morning.\n\n"
-                 f"{summary}")
+        return [Reply(f"Afternoon check ({when}) stopped by /end.")]
+    head = Reply(f"Afternoon check ({when}): new jobs since this morning.\n\n{summary}")
     return [head, *screened]
 
 

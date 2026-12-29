@@ -82,6 +82,19 @@ def tomba_left(s: Settings, request: Request) -> str:
     return f"{max(0, available - used)} of {available} searches left this month"
 
 
+def tomba_account(s: Settings, request: Request) -> int | None:
+    """Domain searches left this month for the leftover run (Leftover credits, 8 Dec), or
+    None when Tomba does not say."""
+    data = request("GET", TOMBA_ACCOUNT,
+                   headers=tomba.headers(s.tomba_api_key or "", s.tomba_api_secret or "")) or {}
+    pool = _find(data, "domains", "searches")
+    used = pool.get("used") if isinstance(pool, Mapping) else None
+    available = pool.get("available") if isinstance(pool, Mapping) else None
+    if not isinstance(used, int) or not isinstance(available, int):
+        return None
+    return max(0, available - used)
+
+
 def prospeo_account(s: Settings, request: Request) -> tuple[int | None, Any]:
     """(credits left, days until new credits) for the leftover run."""
     data = request("POST", PROSPEO_ACCOUNT, headers={"X-KEY": s.prospeo_api_key or "",
@@ -111,13 +124,17 @@ CHECKS: dict[str, tuple[str, Callable[[Settings], Any], Callable[[Settings, Requ
 }
 
 
-def lines(s: Settings, request_for: Callable[[str], Request]) -> list[str]:
+def lines(s: Settings, request_for: Callable[[str], Request],
+          off: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """One line per account with a key (second accounts too, 23 Oct): what the provider
-    itself says is left."""
+    itself says is left. A provider in `off` (contacts.providers_off) is not asked."""
     from jobengine.contacts.finder import accounts
 
     out = []
     for name, (label, has_key, check) in CHECKS.items():
+        if name in off:
+            out.append(f"{label}: off (contacts.providers_off), not asked")
+            continue
         for account, settings in accounts(name, s):
             if not has_key(settings):
                 continue  # 23 Oct: a second account is asked even without a first key

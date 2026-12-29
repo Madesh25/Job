@@ -177,13 +177,17 @@ def tick(desk: Desk) -> list[Reply] | None:
         return [Reply(f"Autopilot stopped: {exc}. Send /autopilot to try again.")]
 
 
-def scheduled(desk: Desk, fetch: Fetch | None, progress: Progress) -> list[Reply] | None:
+def scheduled(desk: Desk, fetch: Fetch | None, progress: Progress,
+              force: bool = False) -> list[Reply] | None:
     """The morning schedule (screen/schedule.py): carry on with a waiting run, else start
-    today's run when it is due. None when there is nothing to do or to say."""
+    today's run when it is due. None when there is nothing to do or to say. `force`
+    (/runnow autopilot, AUTO-MON-02): start it now, not marked, so today's runs still come."""
     if desk.repo is None:
         return None
     if desk.state.get(RUN_KEY):
         return tick(desk)
+    if force:
+        return run(desk, fetch, progress)
     at = autopilot_schedule.due(desk)
     if at is None:
         return None
@@ -226,9 +230,34 @@ def _wait_text(desk: Desk) -> str:
 
 
 def _candidates(desk: Desk) -> tuple[list[JobRow], int]:
-    """Apply high and Apply normal jobs, best first, and today's room for approvals."""
+    """Apply high and Apply normal jobs, best first, and today's room for approvals.
+    AUTO-MON-08 (23 Dec, DEV): every country and day, in the /pending order. The country and
+    the day last chosen in /pending (desk.ranked) only change what /pending shows; they left
+    an Apply normal job in Poland out while Netherlands or Today was chosen."""
     room = max(0, approvals_limit(desk) - approved_today(desk))
-    return [r for r in desk.ranked() if r.screen_verdict in AUTO_VERDICTS], room
+    return [r for r in desk.all_ranked() if r.screen_verdict in AUTO_VERDICTS], room
+
+
+# FETCH-18 step 2 (your decision, 23 Dec): a job whose company job list was read in full
+# without it ("not on <company>'s own job list (likely a ghost job ...)") keeps that note and
+# shows it in /pending, but the autopilot never approves it by itself: it waits for you.
+GHOST_LEFT = "left in /pending for you: not on the company's own job list (likely a ghost job)"
+
+
+def ghost_note(body: list[str]) -> str:
+    """The "not on its own job list" note of a page (job_links), or "". Only the latest
+    site check counts (FETCH-19 part B: a later note takes a wrong ghost mark back)."""
+    latest = next((b for b in reversed(body) if b.startswith("Company site check (")), "")
+    if "own job list" in latest and "ghost job" in latest and "could not be checked" not in latest:
+        return latest
+    return ""
+
+
+def _ghost(desk: Desk, row: JobRow) -> bool:
+    try:
+        return bool(desk.repo and ghost_note(desk.repo.read_body(row.page_id)))
+    except Exception:  # Notion did not answer: the job goes on as before
+        return False
 
 
 def _count_approval(desk: Desk) -> None:
@@ -374,6 +403,10 @@ def _finish(desk: Desk, lines: list[str], progress: Progress) -> list[Reply]:
     for row in rows:
         if done >= room:
             break
+        if _ghost(desk, row):  # FETCH-18 step 2: never approved by the autopilot itself
+            reports.append(JobReport(row.page_id, row.company, row.role,
+                                     row.screen_verdict or "", row.url, resume=GHOST_LEFT))
+            continue
         progress(f"Job {done + 1} of {min(room, len(rows))}: resume, contacts and drafts for "
                  f"{row.company}")
         report = _prepare_safely(desk, row)
@@ -382,8 +415,13 @@ def _finish(desk: Desk, lines: list[str], progress: Progress) -> list[Reply]:
             done += 1
             _count_approval(desk)
     over = len(rows) - len(reports)
-    lines.append(_summary(desk, reports, over))
-    replies = [Reply("\n\n".join(t for t in lines if t))]
+    from jobengine.track import run_log
+
+    # S10 (23 Nov, your ask): the summary names only the jobs that need you; the list of
+    # every job is in the Run Log page (the resumes and the asks follow here as before).
+    full = "\n\n".join(t for t in [*lines, _summary(desk, reports, over)] if t)
+    short = "\n\n".join(t for t in [*lines, _summary(desk, reports, over, short=True)] if t)
+    replies = [Reply(run_log.brief(full, short))]
     for report in reports:
         if report.ask:
             replies.append(Reply(report.ask))
@@ -401,20 +439,27 @@ def _finish(desk: Desk, lines: list[str], progress: Progress) -> list[Reply]:
     return replies
 
 
-def _summary(desk: Desk, reports: list[JobReport], over: int) -> str:
+def _summary(desk: Desk, reports: list[JobReport], over: int, short: bool = False) -> str:
+    """The run's summary; `short` (S10) lists only the jobs that need you (no resume)."""
     approved = [r for r in reports if r.approved]
+    listed = [(i, r) for i, r in enumerate(reports, 1)
+              if not short or not r.approved or r.resume != "resume saved"]
+    if short and listed:
+        listed_lines = ["\u26a0\ufe0f Needs you:", *(r.line(i) for i, r in listed)]
+    else:
+        listed_lines = [r.line(i) for i, r in listed]
     if not approved:
         text = "Autopilot done: no new Apply high or Apply normal job approved."
         if over:
             text += f" Today's limit ({approvals_limit(desk)}) is reached: {over} wait."
-        lines = [text, *(r.line(i) for i, r in enumerate(reports, 1))]
+        lines = [text, *listed_lines]
         return "\n".join([*lines, "Send /pending to review the other screened jobs."])
     counts: dict[str, int] = {}
     for r in approved:
         counts[r.verdict] = counts.get(r.verdict, 0) + 1
     split = ", ".join(f"{counts[v]} {v}" for v in AUTO_VERDICTS if counts.get(v))
     out = [f"Autopilot done: {len(approved)} job{'' if len(approved) == 1 else 's'} approved "
-           f"({split}).", *(r.line(i) for i, r in enumerate(reports, 1))]
+           f"({split}).", *listed_lines]
     if over and later_run_today(desk):
         out.append(f"{over} more wait in /pending: this morning run approves at most "
                    f"{approvals_limit(desk)} of the day's {day_approvals(desk)}, the evening "
@@ -430,8 +475,22 @@ def _summary(desk: Desk, reports: list[JobReport], over: int) -> str:
         out.append("Mail mode send: mails that passed every check were sent (details below); "
                    "the rest stay in Gmail Drafts. Apply on the job page, then tap I applied "
                    "under the resume. /pending has the rest.")
+    elif any(r.drafts.endswith(("Gmail draft", "Gmail drafts")) for r in approved):
+        out.append(DRAFTS_IN_GMAIL)
+    elif any(r.drafts.startswith("DRY RUN") for r in approved):
+        out.append(DRAFTS_DRY_RUN)  # AUTO-MON-09: no draft exists in a dry run
     else:
-        out.append("Drafts are in Gmail and never sent by themselves: read them, send them, "
+        out.append(NO_DRAFTS)
+    return "\n".join(out)
+
+
+DRAFTS_IN_GMAIL = ("Drafts are in Gmail and never sent by themselves: read them, send them, "
                    "apply on the job page, then tap I applied under the resume. /pending has "
                    "the rest.")
-    return "\n".join(out)
+# AUTO-MON-09 (23 Dec, /runnow autopilot on DEV): the Run Log said "DRY RUN: 3 drafts not
+# created" while the summary said the drafts were in Gmail.
+DRAFTS_DRY_RUN = ("DRY RUN: no Gmail drafts were created, so there is nothing to read or "
+                  "send. Apply on the job page, then tap I applied under the resume. /pending "
+                  "has the rest.")
+NO_DRAFTS = ("No Gmail drafts were made (details above). Apply on the job page, then tap I "
+             "applied under the resume. /pending has the rest.")

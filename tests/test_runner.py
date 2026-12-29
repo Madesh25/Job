@@ -264,20 +264,26 @@ def test_progress_lines_are_plain_language():
     run_sweep(S, fake_deps(S), TODAY, progress=lines.append)
     assert lines == [
         "Checking what is already in your Notion...",
-        "Searching Email alerts, Adzuna, Jooble, NoFluffJobs, IamExpat, Company career sites...",
-        "Searching: 1 of 6 sources done",
-        "Searching: 2 of 6 sources done",
-        "Searching: 3 of 6 sources done",
-        "Searching: 4 of 6 sources done",
-        "Searching: 5 of 6 sources done",
+        # FETCH-29: freehire.me is a source too (the fake one answers no jobs)
+        "Searching Email alerts, Adzuna, Jooble, NoFluffJobs, IamExpat, freehire.me, "
+        "Company career sites...",
+        "Searching: 1 of 7 sources done",
+        "Searching: 2 of 7 sources done",
+        "Searching: 3 of 7 sources done",
+        "Searching: 4 of 7 sources done",
+        "Searching: 5 of 7 sources done",
+        "Searching: 6 of 7 sources done",
         "Found 19 jobs. Saving to your Notion...",
         "Reading full job descriptions: 1 of 9",
         "Reading full job descriptions: 5 of 9",
         # the Adzuna snippet row of Tulip Data has the same job on its Lever board (10 Oct)
         "Descriptions from other sites: checking Tulip Data B.V.",
-        # saved rows still waiting for a description (sweep/backfill.py); Odra Systems is a
-        # JustJoin IT row, whose page is never opened since 10 Oct (its terms)
-        "Descriptions for saved jobs: reading Liffey Analytics Ltd",
+        # saved rows still waiting for a description (sweep/backfill.py): none is read. Odra
+        # Systems is a JustJoin IT row, whose page is never opened since 10 Oct (its terms);
+        # Liffey Analytics is an IrishJobs row, whose link is IrishJobs' own search page since
+        # FETCH-04 (14 Dec), and IrishJobs is never opened (before, its mail tracking link was)
+        # FETCH-30 A: freehire.me is asked for the waiting jobs first (the fake answers none)
+        "Asking freehire.me for the jobs that wait for a description (5)...",
         # old descriptions tidied, DEV only (2 Nov)
         "Tidying old descriptions: 1 of 13",
     ]

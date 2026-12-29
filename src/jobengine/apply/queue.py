@@ -9,6 +9,8 @@ browser runs, and how many forms at once.
   takes the queue for free. The bot on Cloud Run asks "Is your laptop on?" when jobs wait
   and the laptop was not seen lately: Yes leaves them to the laptop for LAPTOP_WAIT (15
   minutes); No, no answer, or the laptop not taking them in time: Cloud Run fills them.
+  AUTO-MON-03 B (16 Dec): Notion Config `apply.worker` = cloud skips the question, and Cloud
+  Run fills them at once (for the DEV autopilot watch, when no laptop runs the bot).
 - One worker fills PARALLEL (3) forms at a time (one browser each), never more.
 - Each job is a dry run: filled, never submitted, until the auto-submit gate opens
   (`submit_block`, step 5, 27 Oct: prod with DRY_RUN false, Config `apply.submit` = true,
@@ -101,6 +103,25 @@ def waiting(state: Any, now: datetime) -> list[str]:
     return out
 
 
+def parallel_for(s: Any) -> int:
+    """How many browsers at once: PARALLEL on your PC, 1 on Cloud Run (P1, 4 Dec: one
+    browser already went over the instance's 2 GiB)."""
+    return PARALLEL if getattr(s, "app_env", "local") == "local" else 1
+
+
+TICK_MINUTES = 15  # the auto-apply task runs every 15 minutes (Cloud Scheduler)
+
+
+def cloud_time(waiting_jobs: int) -> str:
+    """AUTO-MON-04 (16 Dec): how long Cloud Run takes for the waiting jobs, one form per
+    15-minute run ("about 1 h 30 min")."""
+    minutes = max(waiting_jobs, 0) * TICK_MINUTES
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"about {rest} min"
+    return f"about {hours} h" + (f" {rest} min" if rest else "")
+
+
 def take(state: Any, by: str, now: datetime, n: int = PARALLEL) -> list[str]:
     """Claim up to n jobs for this worker ("laptop" or "cloud")."""
     free = waiting(state, now)[:n]
@@ -112,6 +133,27 @@ def take(state: Any, by: str, now: datetime, n: int = PARALLEL) -> list[str]:
                       for i in value.get("items") or []]
     _set(state, value)
     return free
+
+
+def prune(state: Any, keep: Sequence[str]) -> list[str]:
+    """APPLY-04 (9 Dec retest): drop the waiting jobs not in `keep` (the jobs whose resume
+    you approved, desk._apply_ready). APPLY-03 checked only what is added, so the 15 jobs
+    queued before it stayed and would be filled without their CV. Returns the dropped jobs;
+    Bot State is written only when one is dropped."""
+    wanted = {_norm(job) for job in keep}
+    value = _get(state)
+    items = list(value.get("items") or [])
+    dropped = [i["job"] for i in items
+               if i.get("state") == WAITING and _norm(i["job"]) not in wanted]
+    if dropped:
+        value["items"] = [i for i in items
+                          if not (i.get("state") == WAITING and i["job"] in dropped)]
+        _set(state, value)
+    return dropped
+
+
+def _norm(job: str) -> str:
+    return str(job).replace("-", "").lower()
 
 
 def finish(state: Any, job: str, gate_open: bool = False) -> None:
@@ -135,12 +177,25 @@ def _since(value: dict[str, Any], key: str, now: datetime) -> timedelta | None:
         return None
 
 
-def cloud_decision(state: Any, now: datetime) -> str:
+WORKER_KEY = "apply.worker"  # Notion Config: "cloud" = Cloud Run fills at once, no question
+
+
+def cloud_only(config: Any) -> bool:
+    """Config `apply.worker` is "cloud" (any other value or none: ask about the laptop)."""
+    try:
+        return str(config.get(WORKER_KEY) or "").strip().lower() == "cloud"
+    except Exception:  # a Config that cannot be read keeps the question
+        return False
+
+
+def cloud_decision(state: Any, now: datetime, config: Any = None) -> str:
     """What the Cloud Run bot does with waiting jobs: "none" (nothing waits), "laptop" (the
     laptop takes them), "ask" (send "Is your laptop on?"), "wait" (asked, waiting for the
-    answer or the laptop), "cloud" (fill them here)."""
+    answer or the laptop), "cloud" (fill them here; at once with `apply.worker` = cloud)."""
     if not waiting(state, now):
         return "none"
+    if config is not None and cloud_only(config):
+        return "cloud"
     value = _get(state)
     seen = _since(value, "laptop", now)
     if seen is not None and seen <= LAPTOP_SEEN:

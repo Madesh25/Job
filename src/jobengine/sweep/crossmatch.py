@@ -26,6 +26,7 @@ used for a "DevOps Engineer" alert.
 
 from __future__ import annotations
 
+import functools
 import logging
 import re
 from collections.abc import Callable
@@ -62,6 +63,31 @@ def plain_title(title: str | None) -> str:
 COUNTRY_CODES = {"netherlands": "nl", "poland": "pl", "ireland": "ie"}
 
 
+@functools.lru_cache(maxsize=512)
+def city_spellings(city: str | None) -> tuple[tuple[str, ...], ...]:
+    """Every spelling of a city as canonical words, the longest first: sweep.locations names
+    Warszawa also "warsaw", Den Haag also "the hague" and "s gravenhage". FETCH-39 (28 Dec):
+    "DevOps Engineer - Warsaw" in Warszawa was another title than itself, because only the
+    row's own spelling was left out of it."""
+    from jobengine.settings import get_settings
+    from jobengine.sweep.normalize import CITY_ALIASES
+
+    own = {canon(city), canon_city(city)} - {""}
+    if not own:
+        return ()
+    try:
+        locations = get_settings().sweep.get("locations") or {}
+    except Exception:  # no settings (a script): the short list of normalize only
+        locations = {}
+    names = own | {short for short, full in CITY_ALIASES.items() if full in own}
+    for spec in locations.values():
+        for shown, aliases in (spec.get("cities") or {}).items():
+            known = {canon(shown), *(canon(a) for a in aliases or [])}
+            if known & own:
+                names |= known
+    return tuple(sorted((tuple(n.split()) for n in names if n), key=len, reverse=True))
+
+
 def title_key(title: str | None, city: str | None = None, country: str | None = None) -> str:
     """The canonical title without work-mode words, the job's own city or country, and an
     "@ Company" ending."""
@@ -71,9 +97,14 @@ def title_key(title: str | None, city: str | None = None, country: str | None = 
     code = COUNTRY_CODES.get(canon(country))
     if code:
         place.add(code)
+    spellings = city_spellings(city)
     out: list[str] = []
     i = 0
     while i < len(words):
+        named = next((s for s in spellings if tuple(words[i:i + len(s)]) == s), None)
+        if named:  # the job's own city, however it is written
+            i += len(named)
+            continue
         if i + 1 < len(words) and (words[i], words[i + 1]) in NOISE_PAIRS:
             i += 2
             continue
@@ -130,19 +161,18 @@ class Pool:
 
 
 def _has_full(blocks: list[str], full_min: int) -> bool:
-    """True when the newest description in the page body is a full one (not a snippet), as
-    screening reads it (screen/runner.description)."""
-    start = max((i for i, b in enumerate(blocks) if b.startswith(DESCRIPTION_HEADER)),
-                default=None)
-    if start is None:
-        # A body without a source line (an old /jd paste) counts as full when it is long.
-        return len("".join(blocks).strip()) >= full_min
-    body = []
-    for text in blocks[start + 1:]:
-        if text.startswith(DESCRIPTION_HEADER) or text.startswith("Screening ("):
-            break
-        body.append(text)
-    return SNIPPET_MARK not in blocks[start] and len("".join(body).strip()) >= full_min
+    """True when the newest description in the page body is a full one, by screening's own
+    rule (screen/runner.description). FETCH-33 A (28 Dec, Kalamba Games): this had a count of
+    its own that took the bot's "Company site check" note for a part of the description, so a
+    teaser of 424 characters was "full"."""
+    from jobengine.screen.runner import BOT_BLOCKS, description
+
+    if any(b.startswith(DESCRIPTION_HEADER) for b in blocks):
+        return description(blocks, full_min)[1] == "full"
+    # A body without a source line (an old /jd paste) counts as full when it is long; the
+    # bot's own notes on the page are no part of it.
+    own = "".join(b for b in blocks if not b.startswith(BOT_BLOCKS))
+    return len(own.strip()) >= full_min
 
 
 @dataclass

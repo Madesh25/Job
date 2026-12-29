@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 
 from jobengine import http
 from jobengine.apply import link
+from jobengine.screen.gates import real_expiry
 from jobengine.screen.models import JobRow
 
 SWITCH_KEY = "schedule.expired_check"
@@ -91,7 +92,7 @@ class Result:
 # 13 Nov /fetch: about 50 of the 150 links checked were sites that always refuse the bot
 # (justjoin.it, pracuj.pl, IrishJobs, theprotocol.it, Glassdoor) or Adzuna's own link pages
 # (HTTP 403): never a real check, and they took the place of links that can be checked.
-NEVER_OPENED = ("adzuna.",)
+NEVER_OPENED = ("adzuna.", "freehire.")  # freehire.me: its API only (FETCH-27)
 
 
 def openable(url: str | None, blocked: Iterable[str] = ()) -> bool:
@@ -131,7 +132,7 @@ def check(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
     result = Result()
     for row in rows:
         result.total += 1
-        ends = _day(row.expires)
+        ends = real_expiry(row, _day(row.expires))  # SCREEN-14: not before it was posted
         if ends is not None and ends < today:
             result.closed.append((row, f"its Expires date {ends.isoformat()} has passed"))
             continue
@@ -180,9 +181,18 @@ def _order(row: JobRow) -> tuple[int, int]:
     return rank, -newest.toordinal()  # newest first in each group
 
 
+def is_workday(url: str | None) -> bool:
+    from urllib.parse import urlsplit
+
+    from jobengine.http import SLOW_HOSTS, host_in
+
+    return host_in((urlsplit(url or "").hostname or "").lower(), SLOW_HOSTS)
+
+
 def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
                 state: Any, cfg: dict[str, Any],
-                update: Callable[[str, dict[str, Any]], None]) -> Result:
+                update: Callable[[str, dict[str, Any]], None],
+                get_json: Callable[[str], Any] | None = None) -> Result:
     """The link check of one /fetch: closed jobs become Expired and leave /pending. Each job
     is checked again after `recheck_days`; LinkedIn jobs by their age only."""
     from datetime import timedelta
@@ -201,7 +211,7 @@ def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
     to_open: list[JobRow] = []
     for row in rows:
         result.total += 1
-        ends = _day(row.expires)
+        ends = real_expiry(row, _day(row.expires))  # SCREEN-14: not before it was posted
         why = (f"its Expires date {ends.isoformat()} has passed"
                if ends is not None and ends < today else linkedin_closed(row, today, days))
         if why:
@@ -209,12 +219,33 @@ def after_fetch(rows: Iterable[JobRow], get_page: link.PageGetter, today: date,
         elif not openable(row.url, cfg.get("blocked_hosts") or ()):
             result.not_opened += 1
             saved[row.page_id] = today.isoformat()
+        elif is_workday(row.url):
+            # P4 / F25-11 (4 Dec): 28 Workday job pages asked in a burst during /fetch made
+            # Workday refuse Cloud Run (429). The Sunday link check opens them, one at a time.
+            result.not_opened += 1
         elif len(to_open) < int(cfg["max_links"]):
             to_open.append(row)
         else:
             result.left += 1
-    reasons = run_all(lambda row: link.closed_reason(row.url or "", get_page, today), to_open,
-                      max(1, int(cfg["workers"])))
+    from jobengine import http
+
+    refused: set[str] = set()
+
+    def page(url: str) -> Any:
+        try:
+            return get_page(url)
+        except http.HttpError as exc:
+            if "ConnectError" in str(exc):
+                refused.add(url)
+            raise
+
+    reasons = run_all(lambda row: link.closed_reason(row.url or "", page, today, get_json),
+                      to_open, max(1, int(cfg["workers"])))
+    # P19 / F25-17 (4 Dec): egnyte.jobvite.com, careers.cgi.com and xebiacee.greenhouse.io
+    # gave ConnectError from Cloud Run: each such page is tried once more, after the others.
+    reasons = [link.closed_reason(row.url or "", get_page, today, get_json)
+               if why is None and (row.url or "") in refused else why
+               for row, why in zip(to_open, reasons, strict=True)]
     for row, why in zip(to_open, reasons, strict=True):
         result.checked += 1
         saved[row.page_id] = today.isoformat()

@@ -238,6 +238,65 @@ class LLMPausedError(LLMError):
     """The month's AI cap is reached (Config ai.monthly_cap): the call did not run."""
 
 
+class LLMCreditError(LLMError):
+    """P21 (5 Dec): Anthropic refused the call for "credit balance is too low"; every further
+    call fails the same way until credit is added (Plans and Billing)."""
+
+
+# P21 (F25-32 B, 5 Dec): /health said "Anthropic key: OK" while every call failed for lack of
+# credit, because its check is the free model list. A refused call for credit is noted in Bot
+# State (it survives a Cloud Run restart); the next call that works clears it.
+CREDIT_KEY = "anthropic.billing"  # bot_state: {"at": iso time, "reason": Anthropic's words}
+CREDIT_WORDS = "credit balance"
+_credit_state: Any = None  # the bot's BotState, from set_credit_state
+_credit_noted: bool | None = None  # what this process last wrote or read (None: not known)
+
+
+def set_credit_state(state: Any) -> None:
+    global _credit_state, _credit_noted
+    _credit_state, _credit_noted = state, None
+
+
+def is_credit_problem(reason: str) -> bool:
+    return CREDIT_WORDS in (reason or "").lower()
+
+
+def note_credit(reason: str | None, now: Callable[[], datetime] = datetime.now,
+                kind: str = "credit") -> None:
+    """A credit refusal (reason) or a call that worked (None). Never raises. `kind` "key":
+    the key itself was refused (FEAT-05: an urgent message either way)."""
+    global _credit_noted
+    state = _credit_state
+    if state is None:
+        return
+    try:
+        if reason:
+            state.set(CREDIT_KEY, {"at": now().isoformat(timespec="minutes"),
+                                   "reason": reason.strip(" ()")[:200], "kind": kind})
+            _credit_noted = True
+        elif _credit_noted is not False:  # read Bot State once, not on every call
+            if (state.get(CREDIT_KEY) or {}).get("at"):
+                state.set(CREDIT_KEY, {})
+            _credit_noted = False
+    except Exception as exc:  # the note must never stop an AI call
+        log.warning("could not note the Anthropic credit state: %s", exc)
+
+
+def credit_problem(state: Any) -> str | None:
+    """For /health: "no credit since <time>" while the last Anthropic call was refused for
+    credit, else None."""
+    stamp = (state.get(CREDIT_KEY) if state is not None else None) or {}
+    at = str(stamp.get("at") or "")
+    if not at:
+        return None
+    if stamp.get("kind") == "key":
+        return (f"the Anthropic key was refused since {at.replace('T', ' ')}: add a new "
+                "version of the Anthropic secret and redeploy; AI screening, resumes and "
+                "/update wait until then")
+    return (f"no credit since {at.replace('T', ' ')}: add credit in Plans and Billing "
+            "(console.anthropic.com); AI screening, resumes and /update wait until then")
+
+
 def check_cost(stage: str, config: Any, provider: str = "any") -> None:
     """Raise LLMPausedError when a monthly cap pauses this stage (or Claude)."""
     if _cost_guard is None:
@@ -348,23 +407,28 @@ def _check_stage(stage: str) -> None:
         raise LLMError(f"unknown LLM stage {stage!r}; allowed: {', '.join(STAGES)}")
 
 
-def model_setting(stage: str, config: ConfigStore) -> str:
-    """The Config value for a stage: model.<stage>, else its parent's, else haiku."""
+def model_setting(stage: str, config: ConfigStore, s: Settings | None = None) -> str:
+    """The value for a stage: DEV's llm.stage_models (AI-MIX-01) when it names the stage or
+    its parent, else the Config model.<stage>, else its parent's, else haiku."""
     parent = STAGE_PARENT.get(stage)
-    raw = config.get(f"model.{stage}") or (config.get(f"model.{parent}") if parent else None)
+    mix = (s.stage_models if s is not None else None) or {}
+    raw = mix.get(stage) or (mix.get(parent) if parent else None)
+    if not raw:
+        raw = config.get(f"model.{stage}") or (config.get(f"model.{parent}") if parent
+                                                else None)
     return str(raw or DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
 
 def model_for(stage: str, config: ConfigStore, s: Settings) -> str:
-    """Config model.<stage> (first word only, e.g. "claude-sonnet-5 + web search"),
-    then safety.resolve_model, which applies llm.force_model outside prod."""
-    return resolve_model(model_setting(stage, config).split()[0], s)
+    """The stage's model (first word only, e.g. "claude-sonnet-5 + web search"), then
+    safety.resolve_model, which applies llm.force_model outside prod."""
+    return resolve_model(model_setting(stage, config, s).split()[0], s)
 
 
-def thinking_for(stage: str, config: ConfigStore) -> str | None:
-    """Gemini's thinking level from the Config value, e.g. "gemini-3.8-flash thinking:low";
-    None keeps the model's own default."""
-    for word in model_setting(stage, config).split()[1:]:
+def thinking_for(stage: str, config: ConfigStore, s: Settings | None = None) -> str | None:
+    """Gemini's thinking level from the value, e.g. "gemini-3.8-flash thinking:low"; None
+    keeps the model's own default."""
+    for word in model_setting(stage, config, s).split()[1:]:
         name, _, value = word.partition(":")
         if name.lower() == "thinking" and value:
             return value.lower()
@@ -428,9 +492,18 @@ class AnthropicLLM:
         import anthropic
 
         try:
-            return self._client.messages.create(**kwargs)
+            response = self._client.messages.create(**kwargs)
+            note_credit(None)  # a call that works ends a "no credit" note (P21)
+            return response
         except anthropic.APIStatusError as exc:
+            reason = error_reason(exc)
+            if is_credit_problem(reason):
+                note_credit(reason)
+                log.warning("llm call refused for credit: HTTP %s%s", exc.status_code, reason)
+                raise LLMCreditError(f"no Anthropic credit (HTTP {exc.status_code}{reason})"
+                                     ) from None
             if exc.status_code in (401, 403):
+                note_credit(f"HTTP {exc.status_code}", kind="key")  # FEAT-05
                 raise LLMAuthError(
                     f"Anthropic refused ANTHROPIC_API_KEY (HTTP {exc.status_code}): the key "
                     "may be wrong or revoked, or the account may have no credit. The key is "
@@ -438,7 +511,6 @@ class AnthropicLLM:
                     "(Ctrl+C) and start it again. On Cloud Run: add a new version of the "
                     "Anthropic secret and redeploy."
                 ) from None
-            reason = error_reason(exc)
             log.warning("llm call refused: HTTP %s%s", exc.status_code, reason)
             raise LLMError(f"LLM call failed: HTTP {exc.status_code}{reason}") from None
         except anthropic.APIConnectionError:
@@ -495,10 +567,15 @@ class AnthropicLLM:
         try:
             return call()
         except anthropic.APIStatusError as exc:
+            reason = error_reason(exc)
+            if is_credit_problem(reason):
+                note_credit(reason)
+                raise LLMCreditError(f"no Anthropic credit (HTTP {exc.status_code}{reason})"
+                                     ) from None
             if exc.status_code in (401, 403):
+                note_credit(f"HTTP {exc.status_code}", kind="key")  # FEAT-05
                 raise LLMAuthError(f"Anthropic refused ANTHROPIC_API_KEY (HTTP {exc.status_code})"
                                    ) from None
-            reason = error_reason(exc)
             log.warning("llm batch call refused: HTTP %s%s", exc.status_code, reason)
             raise LLMError(f"LLM batch call failed: HTTP {exc.status_code}{reason}") from None
         except anthropic.APIConnectionError:
@@ -783,11 +860,28 @@ class GeminiLLM:
         webs = [c.get("web") or {} for c in grounding.get("groundingChunks") or []
                 if isinstance(c, dict)]
         chunks = [self._real_url(str(w.get("uri") or "")) for w in webs]
+        real = {str(w.get("uri") or ""): u for w, u in zip(webs, chunks, strict=True) if u}
+        self._own_sources(raw, real)
         if titles is not None:  # Google gives the site name here, not the page title
             titles.update({u: str(w.get("title") or "") for u, w in zip(chunks, webs,
                                                                          strict=True) if u})
         attach_sources(raw, grounding.get("groundingSupports") or [], chunks)
         return raw, list(dict.fromkeys(u for u in chunks if u))
+
+    def _own_sources(self, raw: dict[str, Any], real: dict[str, str]) -> None:
+        """AI-MIX-04 (8 Dec): a source the model wrote itself as a Google grounding redirect
+        link becomes the address behind it, so the /update source check can match it with
+        the search results (before, such a tip was dropped as "without a search source")."""
+        for items in raw.values():
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict) or not item.get("sources"):
+                    continue
+                own = item["sources"]
+                own = [own] if isinstance(own, str) else list(own)
+                item["sources"] = [real.get(str(u)) or self._real_url(str(u))
+                                   if str(u).startswith(GROUNDING_REDIRECT) else u
+                                   for u in own]
+                item["sources"] = [u for u in item["sources"] if u]
 
     def _real_url(self, url: str) -> str:
         """The address behind a Google grounding redirect link ("" when it cannot be read)."""
@@ -802,6 +896,44 @@ class GeminiLLM:
         except http.HttpError as exc:
             log.info("grounding link not resolved: %s", exc)
             return ""
+
+
+def use_claude_once(llm: Any, stage: str) -> Callable[[], None] | None:
+    """Send `stage` to Haiku for the next call (the router's override, like "Rebuild with
+    Claude"); returns how to undo it, or None when the stage is on Claude already or the
+    client cannot be switched (AI-MIX-05 screening, AI-MIX-04 /update)."""
+    overrides = getattr(llm, "overrides", None)
+    model = getattr(llm, "model", None)
+    if not isinstance(overrides, dict) or not callable(model):
+        return None
+    if str(model(stage)).startswith("claude-"):
+        return None
+    before = overrides.get(stage)
+    overrides[stage] = DEFAULT_MODEL
+
+    def undo() -> None:
+        if before is None:
+            overrides.pop(stage, None)
+        else:
+            overrides[stage] = before
+
+    return undo
+
+
+def answer_items(raw: Any, key: str) -> list[Any]:
+    """AI-MIX-04 (8 Dec): the items of an answer's list `key` ("tips"). Gemini with Google
+    Search cannot use JSON mode, so the list may come under another name: when `key` is
+    missing, the only list of objects in the answer counts."""
+    if not isinstance(raw, dict):
+        return []
+    value = raw.get(key)
+    if isinstance(value, list):
+        return value
+    if key in raw:
+        return []
+    lists = [v for v in raw.values()
+             if isinstance(v, list) and v and all(isinstance(i, dict) for i in v)]
+    return lists[0] if len(lists) == 1 else []
 
 
 def _norm_text(text: str) -> str:
@@ -913,6 +1045,43 @@ def gemini_key_problem(s: Settings, post: Callable[..., Any] | None = None) -> s
     return None
 
 
+DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
+# AI-MIX-03 (8 Dec): DeepSeek's output room. It is paid per token written, so a larger
+# limit costs nothing unless used; a small one (the mail detail pick asks for 50) cut the
+# answer and made "not valid JSON twice" on DEV.
+DEEPSEEK_MIN_TOKENS = 1024
+DEEPSEEK_MAX_TOKENS = 8000
+# AI-MIX-03 part 2 (8 Dec): DeepSeek writes more than Claude for the same answer (its
+# reasoning counts as output), so it gets this many times the stage's room.
+DEEPSEEK_ROOM_FACTOR = 2
+# AI-MIX-07 (8 Dec, retest 2): /prep's first try was cut at 3,000 every time (reasoning
+# 3,000), so each /prep made 2 calls and took about 75 s. A long answer (the stage asks for
+# this much or more: /prep, screening, form answers, resumes) starts with all the room.
+DEEPSEEK_LONG_ANSWER = 1500
+
+
+def deepseek_key_problem(s: Settings, get: Callable[..., Any] | None = None) -> str | None:
+    """/health (AI-MIX-01): None when DeepSeek accepts the key and the account has a balance,
+    else why not. The balance call is free (no tokens)."""
+    from jobengine import http
+
+    if not s.deepseek_api_key:
+        return "no key (DEEPSEEK_API_KEY): Haiku answers instead"
+    try:
+        data = (get or http.get_json)(
+            DEEPSEEK_BALANCE_URL, s=s,
+            headers={"Authorization": f"Bearer {s.deepseek_api_key}"})
+    except http.HttpError as exc:
+        if exc.status in (401, 403):
+            return f"refused by DeepSeek ({exc.status}): check the deepseek-api-key secret"
+        return f"not checked ({exc.status or type(exc).__name__})"
+    except Exception as exc:  # /health never fails over this check
+        return f"not checked ({type(exc).__name__})"
+    if isinstance(data, dict) and data.get("is_available") is False:
+        return "no balance: every DeepSeek call falls back to Haiku (top up at DeepSeek)"
+    return None
+
+
 class DeepSeekLLM:
     """DeepSeek's chat API (OpenAI style, JSON mode) through jobengine.http. Only the stages
     in DEEPSEEK_STAGES (all but the web searches) may call it."""
@@ -927,20 +1096,30 @@ class DeepSeekLLM:
         self, stage: str, system: str, user: str, *, model: str, max_tokens: int = 2000,
         thinking: str | None = None,
     ) -> dict[str, Any]:
+        """AI-MIX-03 (8 Dec): DeepSeek gets twice the stage's room, at least
+        DEEPSEEK_MIN_TOKENS (the mail detail pick asks for 50 and its answer came back cut).
+        An answer cut at the limit (finish_reason "length") is asked again once with
+        DEEPSEEK_MAX_TOKENS: /prep was cut at 1,500 and again at 3,000 on DEV, where Haiku
+        needs less than 1,500. Any other reply that is not JSON is asked again with
+        RETRY_INSTRUCTION."""
         from jobengine import http
 
         _check_stage(stage)
         if stage not in DEEPSEEK_STAGES:
             raise LLMError(f"DeepSeek is only used for {', '.join(DEEPSEEK_STAGES)}, "
                            f"not {stage}")
-        messages: list[dict[str, Any]] = [{"role": "system", "content": system},
-                                          {"role": "user", "content": user}]
+        base: list[dict[str, Any]] = [{"role": "system", "content": system},
+                                      {"role": "user", "content": user}]
+        messages = base
+        budget = (DEEPSEEK_MAX_TOKENS if max_tokens >= DEEPSEEK_LONG_ANSWER else
+                  min(max(max_tokens * DEEPSEEK_ROOM_FACTOR, DEEPSEEK_MIN_TOKENS),
+                      DEEPSEEK_MAX_TOKENS))
         for attempt in (1, 2):
             try:
                 data = http.post_json(
                     DEEPSEEK_URL, s=self.s, timeout=GEMINI_TIMEOUT,
                     headers={"Authorization": f"Bearer {self.s.deepseek_api_key or ''}"},
-                    json={"model": model, "messages": messages, "max_tokens": max_tokens,
+                    json={"model": model, "messages": messages, "max_tokens": budget,
                           "temperature": 0, "response_format": {"type": "json_object"}})
             except http.HttpError as exc:
                 log.warning("deepseek call refused: %s", exc)
@@ -949,21 +1128,36 @@ class DeepSeekLLM:
             usage = data.get("usage") or {}
             self.usage.others.add(model)
             record_cost(stage, self.usage.add(model, deepseek_usage(usage)), DEEPSEEK)
-            log.info("llm stage=%s model=%s input_tokens=%s output_tokens=%s", stage, model,
-                     usage.get("prompt_tokens"), usage.get("completion_tokens"))
             choices = data.get("choices") or [{}]
             first = choices[0] if isinstance(choices[0], dict) else {}
-            if first.get("finish_reason") == "content_filter":
+            finish = first.get("finish_reason")
+            details = usage.get("completion_tokens_details") if isinstance(usage, dict) else None
+            reasoning = details.get("reasoning_tokens") if isinstance(details, dict) else None
+            log.info("llm stage=%s model=%s input_tokens=%s output_tokens=%s finish=%s "
+                     "reasoning_tokens=%s max_tokens=%s", stage, model,
+                     usage.get("prompt_tokens"), usage.get("completion_tokens"), finish,
+                     reasoning, budget)
+            if finish == "content_filter":
                 raise LLMError(f"DeepSeek declined the {stage} request")
             text = str((first.get("message") or {}).get("content") or "")
             try:
                 return parse_json_object(text)
             except ValueError:
+                cut = finish == "length"
                 if attempt == 2:
+                    why = (f" (cut at {budget} output tokens)" if cut
+                           else f" (finish_reason {finish})" if finish else "")
                     raise LLMError(f"DeepSeek reply for {stage} was not valid JSON twice"
-                                   ) from None
-                messages = [*messages, {"role": "assistant", "content": text or "(empty)"},
-                            {"role": "user", "content": RETRY_INSTRUCTION}]
+                                   f"{why}") from None
+                if cut:  # the answer did not fit: the same question with all the room
+                    log.warning("deepseek %s reply cut at %s output tokens (reasoning %s), "
+                                "asking again with %s", stage, budget, reasoning,
+                                DEEPSEEK_MAX_TOKENS)
+                    budget = DEEPSEEK_MAX_TOKENS
+                    messages = base
+                else:
+                    messages = [*base, {"role": "assistant", "content": text or "(empty)"},
+                                {"role": "user", "content": RETRY_INSTRUCTION}]
         raise LLMError("unreachable")  # pragma: no cover
 
 
@@ -1062,7 +1256,7 @@ class ModelRouter:
                     client: Any = self.gemini() if is_gemini(current) else self.deepseek()
                     return client.complete_json(stage, system, user, model=current,
                                                 max_tokens=max_tokens,
-                                                thinking=thinking_for(stage, self.config))
+                                                thinking=thinking_for(stage, self.config, self.s))
                 except LLMError as exc:
                     if i + 1 < len(tries):  # the balancer's Gemini failed: DeepSeek again
                         log.warning("%s %s failed, %s answers instead: %s", current, stage,
@@ -1076,13 +1270,15 @@ class ModelRouter:
     def complete_json_with_search(
         self, stage: str, system: str, user: str, *, max_tokens: int = 4000,
         max_uses: int = 8, key: str | None = None, titles: dict[str, str] | None = None,
-        gemini_model: str | None = None, fallback: bool = True,
+        gemini_model: str | None = None, fallback: bool = True, required: str | None = None,
     ) -> tuple[dict[str, Any], list[str]]:
         """Gemini searches with Google (it cannot be told a maximum number of searches);
         DeepSeek has no web search, so a DeepSeek model here becomes haiku. `gemini_model`:
         a stronger Gemini for this one call, when the stage runs on Gemini (Google's copy of
         a job advert, 4 Nov). `fallback` False: a failed Gemini call fails, Claude does not
-        search instead (Google's copy is worth a few cents only from Google)."""
+        search instead (Google's copy is worth a few cents only from Google). `required`
+        (AI-MIX-04): the list the answer must hold at least one item in (/update's "tips");
+        a Gemini answer without one counts as a failed call."""
         check_cost(stage, self.config)
         model = self.model(stage)
         if gemini_model and is_gemini(model) and is_gemini(gemini_model):
@@ -1092,9 +1288,17 @@ class ModelRouter:
             if why:  # DeepSeek cannot search and Claude would spend its own cap: it waits
                 raise LLMPausedError(why)
             try:
-                return self.gemini().complete_json_with_search(
+                raw, urls = self.gemini().complete_json_with_search(
                     stage, system, user, model=model, max_tokens=max_tokens,
-                    thinking=thinking_for(stage, self.config), titles=titles)
+                    thinking=thinking_for(stage, self.config, self.s), titles=titles)
+                if required and not answer_items(raw, required):
+                    keys = ", ".join(sorted(map(str, raw))) or "none"
+                    raise LLMError(f"Gemini answer for {stage} had no {required} "
+                                   f"(keys: {keys}; {len(urls)} search results)")
+                if required and not urls:  # AI-MIX-04: no source can pass the check
+                    raise LLMError(f"Gemini answer for {stage} had no search results "
+                                   "(it did not search, or no result link was resolved)")
+                return raw, urls
             except LLMError as exc:
                 if not fallback:
                     raise

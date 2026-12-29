@@ -42,6 +42,7 @@ SCRIPT_ID = re.compile(r'<script\b[^>]*\bid="([^"]+)"[^>]*type="application/json
 # Angular escapes these characters in its older transfer state.
 UNESCAPE = (("&q;", '"'), ("&s;", "'"), ("&l;", "<"), ("&g;", ">"), ("&a;", "&"))
 PAUSE_SECONDS = 1.0
+MIN_POSTING_TEXT = 200
 MAX_DEPTH = 8
 
 Getter = Callable[[str], tuple[str, str]]  # url -> (final url, page text)
@@ -82,6 +83,81 @@ def postings_from_page(text: str) -> list[dict[str, Any]]:
         if jobs is not None:
             return jobs
     return []
+
+
+def _state_blocks(text: str) -> list[Any]:
+    out: list[Any] = []
+    for raw in STATE.findall(text):
+        if "&q;" in raw:
+            for old, new in UNESCAPE:
+                raw = raw.replace(old, new)
+        try:
+            out.append(json.loads(raw))
+        except ValueError:
+            continue
+    return out
+
+
+def _posting(value: Any, depth: int = 0) -> dict[str, Any] | None:
+    """The first dict that looks like one posting's details (its requirements or details)."""
+    if depth > MAX_DEPTH:
+        return None
+    if isinstance(value, dict):
+        req, det = value.get("requirements"), value.get("details")
+        if (isinstance(req, dict) and ("musts" in req or "description" in req)) or (
+                isinstance(det, dict) and det.get("description")):
+            return value
+        children: Any = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return None
+    for child in children:
+        found = _posting(child, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _values(items: Any) -> list[str]:
+    out = []
+    for item in items if isinstance(items, list) else []:
+        value = item.get("value") if isinstance(item, dict) else item
+        if isinstance(value, str) and value.strip() and value.strip() not in out:
+            out.append(value.strip())
+    return out
+
+
+def posting_text(page: str) -> str | None:
+    """FETCH-01 (9 Dec): the job text of a NoFluffJobs posting page, from its page data
+    (the visible page is an app and gave no description, so Adzuna jobs that lead to
+    NoFluffJobs waited for /jd): the description, must-haves, nice-to-haves and daily tasks."""
+    from jobengine import textblocks
+
+    for state in _state_blocks(page):
+        job = _posting(state)
+        if job is None:
+            continue
+        req = job.get("requirements") if isinstance(job.get("requirements"), dict) else {}
+        det = job.get("details") if isinstance(job.get("details"), dict) else {}
+        specs = job.get("specs") if isinstance(job.get("specs"), dict) else {}
+        parts: list[str] = []
+        for html in (det.get("description"), req.get("description")):
+            if isinstance(html, str) and html.strip():
+                text = " ".join(textblocks.text_of(html).split()) if "<" in html else html
+                parts.append(text.strip())
+        musts, nices = _values(req.get("musts")), _values(req.get("nices"))
+        if musts:
+            parts.append("Requirements: " + ", ".join(musts))
+        if nices:
+            parts.append("Nice to have: " + ", ".join(nices))
+        tasks = _values(specs.get("dailyTasks"))
+        if tasks:
+            parts.append("Daily tasks:\n" + "\n".join(f"- {task}" for task in tasks))
+        text = "\n\n".join(p for p in parts if p)
+        if len(text) >= MIN_POSTING_TEXT:
+            return text
+    return None
 
 
 def page_shape(text: str) -> str:

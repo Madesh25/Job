@@ -68,7 +68,8 @@ def test_end_stops_a_running_fetch_and_later_messages_wait():
                         gate=(2, started))
     tb.run(S, tb.TelegramClient(fake), max_polls=4, fetch=fetch, background=True)
     texts = "\n".join(fake.sent)
-    assert "Waiting: this runs after /fetch (/end stops /fetch)." in texts
+    assert "Waiting: this runs after /fetch, started " in texts  # BOT-01: and when
+    assert "(/end stops /fetch)." in texts
     assert "Stopping /fetch (started " in texts
     assert "/fetch stopped by /end after under a minute. What was done before it stopped " \
         "is kept." in texts

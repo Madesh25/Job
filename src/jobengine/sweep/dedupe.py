@@ -42,6 +42,12 @@ class IndexRow:
     role: str = ""
     city: str | None = None
     visa_flags: list[str] = field(default_factory=list)
+    # Read to bring an Expired job back (sweep/reopen.py), never written by update_plan.
+    status: str | None = None
+    verdict: str | None = None
+    skip_reason: str | None = None
+    expires: date | None = None
+    applied: date | None = None
 
 
 def parse_posting_ids(value: str | None) -> list[str]:
@@ -87,7 +93,7 @@ class UpdatePlan:
 
 # Which link to keep when a job is on several sites (your decision of 30 Sep): the
 # employer's own page, then a job board, then an aggregator.
-AGGREGATOR_HOSTS = ("adzuna.", "jooble.", "europa.eu")
+AGGREGATOR_HOSTS = ("adzuna.", "jooble.", "europa.eu", "freehire.")
 BOARD_HOSTS = ("justjoin.it", "nofluffjobs.com", "pracuj.pl", "theprotocol.it", "bulldogjob.pl",
                "irishjobs.ie", "jobs.ie", "jobsireland.ie", "iamexpat.nl", "indeed.",
                "nationalevacaturebank.nl", "linkedin.com")

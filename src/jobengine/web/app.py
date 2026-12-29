@@ -9,14 +9,16 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from jobengine import telegram_bot as tb
 from jobengine.bot_state import BotState, FakeBotState
@@ -89,19 +91,29 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
     """The real task bodies: they run the same desk code as the Telegram commands and send
     their reports to the chat."""
     from jobengine.strategy.runner import run_strategy_reminder
-    from jobengine.track.digest import run_weekly_digest
     from jobengine.track.runner import run_daily
 
     chat = str(s.telegram_chat_id)
+    from jobengine.track import error_log
+
+    # A new kind of error found at the end of a task comes to Telegram (18 Nov).
+    error_log.set_notify(lambda text: tb.send_replies(client, s, chat, [Reply(text)]))
 
     def send(replies: list[Reply]) -> None:
+        from jobengine.track import run_log
+
+        run_log.note(replies)  # the Run Log's summary of this task (18 Nov)
         tb.send_replies(client, s, chat, replies)
 
     def daily() -> dict[str, Any]:
         if desk.track is None:
             raise RuntimeError("tracking is not available (see the startup log)")
         report = run_daily(desk.track, desk.tracking_now())
-        send(desk.report_replies(report))
+        from jobengine.track import daily_report
+
+        here = daily_report.local(desk.tracking_now(), desk.deps.config())
+        send(desk.daily_check_replies(report, here.time()))  # S12: a quiet 07:30 says nothing
+        send(desk.jd_backlog_tick())  # never screened jobs over 7 days old: Expired (S5)
         # The monthly /update by itself (I5): on the Friday evening before /fetch closes, so
         # the 21:30 call counts too (5 Nov); it runs once per gate period whatever calls it.
         auto = desk.auto_update_tick()
@@ -128,7 +140,8 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
     def digest() -> dict[str, Any]:
         if desk.track is None:
             raise RuntimeError("tracking is not available (see the startup log)")
-        send([Reply(run_weekly_digest(desk.track, desk.tracking_now()))])
+        send(desk.digest_command())  # short; the full digest in its Run Log page (S10)
+        send(desk.screen_check_tick())  # Sunday 19:30 India time: 10 verdicts to tick (S3)
         send(desk.spot_check_tick())  # Sunday 20:00 India time: 2 resumes to look at (H5)
         send(desk.expired_check_tick())  # the weekly link check: closed jobs Expired (I1)
         send(desk.board_check_tick())  # the weekly job board check, before the audit
@@ -194,10 +207,12 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
         return {"ok": True, "sent": bool(sent)}
 
     def health() -> dict[str, Any]:
-        """The morning check (track/health_report.py): once a day before the morning run."""
+        """The morning check (track/health_report.py): once a day before the morning run.
+        FEAT-05: the pinned To do now list is refreshed with it."""
         sent = desk.health_report_tick()
         if sent:
             send(sent)
+        tb.refresh_todo(client, s, desk, force=True)
         return {"ok": True, "sent": bool(sent)}
 
     def nudge() -> dict[str, Any]:
@@ -208,15 +223,80 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
         return {"ok": True, "sent": bool(sent)}
 
     def apply() -> dict[str, Any]:
-        """The auto-apply queue (apply/queue.py): ask about the laptop, or fill 3 forms."""
+        """The auto-apply queue (apply/queue.py): ask about the laptop, or fill 3 forms. The
+        morning Apply today card (S4, 08:30 India time) rides on these 15-minute calls."""
+        send(desk.apply_today_tick())
         sent = desk.autoapply_tick()
         if sent:
             send(sent)
+        tb.refresh_todo(client, s, desk, force=True)  # FEAT-05: every 15 minutes
         return {"ok": True, "sent": len(sent)}
 
-    return Tasks(daily=daily, digest=digest, sweep=sweep, autopilot=autopilot, mail=mail,
-                 replies=replies, check=check, report=report, nudge=nudge, apply=apply,
-                 health=health)
+    from jobengine.track import run_log
+
+    def logged(name: str, body: Callable[[], dict[str, Any]]) -> Callable[[], dict[str, Any]]:
+        """Each task run gets its Run Log row (18 Nov, track/run_log.py)."""
+        return run_log.wrap(run_log.TASK_STEPS.get(name, name), body,
+                            getattr(desk, "run_log_table", None), desk.tracking_now)
+
+    return Tasks(daily=logged("daily", daily), digest=logged("digest", digest),
+                 sweep=logged("sweep", sweep), autopilot=logged("autopilot", autopilot),
+                 mail=logged("mail", mail), replies=logged("replies", replies),
+                 check=logged("check", check), report=logged("report", report),
+                 nudge=logged("nudge", nudge), apply=logged("apply", apply),
+                 health=logged("health", health))
+
+
+# FETCH-05 (11 Dec): a /fetch stopped at "Tidying old descriptions: 61 of 74" and the chat
+# heard nothing until /status 10 minutes later. A /fetch runs on the worker thread after
+# Telegram has its answer, so Cloud Run saw no request at all and could stop the instance as
+# idle (min instances 0); the note about the lost /fetch (P22) waited for the next instance,
+# which only the next message started. Now, while the worker has a job, the service asks its
+# own /health once a minute, so Cloud Run sees it busy; and when Cloud Run stops the instance
+# anyway (it sends SIGTERM first), the lost /fetch is told at once.
+KEEP_AWAKE_SECONDS = 60
+
+
+def keep_awake(worker: Worker, ping: Callable[[], Any], stop: threading.Event,
+               every: float = KEEP_AWAKE_SECONDS) -> None:
+    """Until `stop`: every `every` seconds, `ping` while the worker has a job."""
+    while not stop.wait(every):
+        if worker.busy():
+            try:
+                ping()
+            except Exception as exc:  # the next minute tries again
+                log.info("keep-awake request failed: %s", exc)
+
+
+AWAKE_PATH = "/awake"  # a small web page: http.get_page reads web pages only
+
+
+def self_ping(s: Settings) -> Callable[[], Any] | None:
+    """A GET of the service's own /awake page (SERVICE_URL), or None without one. It goes
+    through http.get_page like every request of the bot (its safety checks)."""
+    if not s.service_url:
+        return None
+    url = s.service_url.rstrip("/") + AWAKE_PATH
+
+    def ping() -> None:
+        from jobengine import http
+
+        http.get_page(url, s, timeout=10)
+
+    return ping
+
+
+def tell_stopping(s: Settings, client: tb.TelegramClient, desk: Desk | None,
+                  worker: Worker) -> None:
+    """At shutdown: a /fetch still running is told now, not at the next start-up."""
+    if desk is None or not worker.busy():
+        return
+    try:
+        note = desk.interrupted_fetch()  # clears the note: the next start-up says nothing
+        if note is not None:
+            client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
+    except Exception:  # never stops the shutdown
+        log.warning("lost /fetch note not sent at shutdown", exc_info=True)
 
 
 def create_app(
@@ -229,18 +309,37 @@ def create_app(
     state: BotState | None = None,
     worker: Worker | None = None,
     verify: Verifier = google_verifier,
+    ping: Callable[[], Any] | None = None,
 ) -> FastAPI:
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     worker = worker or Worker()
+    stop = threading.Event()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        if ping is not None:  # FETCH-05
+            threading.Thread(target=keep_awake, args=(worker, ping, stop),
+                             name="jobengine-keep-awake", daemon=True).start()
+        yield
+        stop.set()
+        tell_stopping(s, client, desk, worker)
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     recent = RecentUpdates(state or (desk.state if desk is not None else FakeBotState()))
     app.state.worker = worker
 
     def denied(exc: AuthError) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
 
+    # Cloud Run's front end answers /healthz itself (a Google 404 page: paths ending in z
+    # are reserved), so the deploy check uses /health; /healthz stays for local runs.
+    @app.get("/health")
     @app.get("/healthz")
     def healthz() -> PlainTextResponse:
         return PlainTextResponse("ok")
+
+    @app.get(AWAKE_PATH)
+    def awake() -> HTMLResponse:  # FETCH-05: the keep-awake request while a job runs
+        return HTMLResponse("<!doctype html><title>ok</title><p>ok</p>")
 
     @app.post("/telegram/webhook")
     async def webhook(request: Request) -> JSONResponse:
@@ -255,8 +354,12 @@ def create_app(
             return JSONResponse({"ok": True, "ignored": "not an update"})
         if recent.seen(update_id):
             return JSONResponse({"ok": True, "duplicate": True})
-        if tb.end_now(client, s, update):  # /end must not wait behind the run it stops
+        if tb.end_now(client, s, update, desk):  # /end must not wait behind what it stops
             return JSONResponse({"ok": True})
+        if tb.fetch_busy_now(client, s, update, fetch):  # P30: a second /fetch, at once
+            return JSONResponse({"ok": True})
+        tb.answer_tap_now(client, s, update)  # LOG-05: a button before it waits its turn
+        tb.waiting_now(client, s, update)  # BOT-01: a command behind a running /fetch
         # Answer Telegram at once; the worker runs the (possibly long) handler.
         worker.submit(lambda: tb.handle_one(client, s, update, fetch, desk))
         return JSONResponse({"ok": True})
@@ -369,4 +472,10 @@ def build_app(s: Settings) -> FastAPI:
     if desk is None:
         log.error("Job Engine web startup failed: NOTION_TOKEN missing")
         sys.exit(1)
-    return create_app(s, client, desk, desk_tasks(s, desk, client, fetch), fetch=fetch)
+    try:  # P1 a dry run, P22 a /fetch the last instance died in is told once
+        for note in desk.interrupted_notes():
+            client.send_message(str(s.telegram_chat_id), telegram_text(note.text, s))
+    except Exception:  # never stops the start-up
+        log.warning("interrupted run note not sent", exc_info=True)
+    return create_app(s, client, desk, desk_tasks(s, desk, client, fetch), fetch=fetch,
+                      ping=self_ping(s))

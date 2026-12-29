@@ -35,6 +35,7 @@ from bs4 import BeautifulSoup, Tag
 from jobengine import http, textblocks
 from jobengine.parallel import run_all
 from jobengine.settings import Settings
+from jobengine.sweep import page_data
 from jobengine.sweep.models import Job
 from jobengine.sweep.normalize import experience, years_required
 
@@ -88,6 +89,32 @@ def blocked_hosts(s: Settings) -> tuple[str, ...]:
     """sweep.fulltext.blocked_hosts, lower case."""
     cfg = s.sweep.get("fulltext") or {}
     return tuple(str(h).strip().lower() for h in cfg.get("blocked_hosts") or () if str(h).strip())
+
+
+def wants_json(url: str) -> bool:
+    """A job system's own detail or search call, which answers JSON only (FETCH-19 part A,
+    23 Dec: Oracle answers HTTP 406 to a request that does not accept JSON, and Eightfold's
+    search answers application/json, which a plain page reader refuses)."""
+    from jobengine.sweep.sources import ats
+
+    path = urlsplit(url).path
+    if path == ats.RECRUITEE_OFFERS:  # FETCH-25: Recruitee on a company's own domain
+        return True
+    return API_PATH in path or any(path.startswith(api) for api in ats.EIGHTFOLD_APIS)
+
+
+def page_getter(s: Settings) -> PageGetter:
+    """The page reader of /fetch: public pages, never a blocked site, and JSON only for the
+    job systems' own calls (wants_json)."""
+    return lambda url: http.get_page(url, s=s, blocked=blocked_hosts(s),
+                                     accept_json=wants_json(url), accept_feed=wants_xml(url))
+
+
+def wants_xml(url: str) -> bool:
+    """A sitemap (FETCH-24, 24 Dec: werkenbijpggm.nl/nl/sitemap.xml lists every job), also
+    "/sitemap.xml/sitemap/.../1" (vantage.ie)."""
+    path = urlsplit(url).path.lower()
+    return path.endswith(".xml") or "/sitemap.xml/" in path
 
 
 # The answers of a site that refuses the bot (not a missing page: 404 is one job's problem).
@@ -167,7 +194,7 @@ def from_json_ld(soup: BeautifulSoup) -> str | None:
                         parts.append(node[extra])
                 text = _html_text("\n".join(parts))
                 if text:
-                    return text
+                    return textblocks.unglue(text)  # JD-03: list items stuck together
     return None
 
 
@@ -269,6 +296,7 @@ def _visible_around(page: str, intro: str) -> str | None:
 def extract(page: str) -> str | None:
     """The full job description in a page, or None when there is not enough text."""
     soup = BeautifulSoup(page, "html.parser")
+    page_data.drop_other_job(soup)  # FETCH-41 C: data of another job than the heading's
     text = from_json_ld(soup)
     if text and len(text) >= MIN_JSON_LD:
         if len(text) < SHORT_JSON_LD:
@@ -362,7 +390,12 @@ def from_api(job: Job, get_page: PageGetter) -> str | None:
         log.info("Oracle job details not read for %s: %s", job.company, exc)
         return None
     items = data.get("items") if isinstance(data, dict) else None
-    item = items[0] if isinstance(items, list) and items and isinstance(items[0], dict) else {}
+    return oracle_text(items[0] if isinstance(items, list) and items
+                       and isinstance(items[0], dict) else {})
+
+
+def oracle_text(item: dict[str, Any]) -> str | None:
+    """The job's text in one item of Oracle's detail call."""
     parts = []
     for key, heading in ORACLE_PARTS:
         text = _html_text(str(item.get(key) or ""))
@@ -403,6 +436,12 @@ def read(job: Job, get_page: PageGetter) -> Job | None:
         job.source == "gmail" and final_url != job.url)  # the alert's tracking link
     text = extract(page)
     host = (urlsplit(final_url).hostname or "").lower()
+    if "nofluffjobs." in host:  # FETCH-01: the posting is in the page data, not the page
+        from jobengine.sweep.sources import nofluffjobs
+
+        posting = nofluffjobs.posting_text(page)
+        if posting and len(posting) > len(text or ""):
+            text = posting
     if not text or len(text) <= len(job.description or ""):
         # Before 7 Oct this was silent: Pracuj.pl pages opened but gave nothing, and the log
         # had no line at all. The page title shows a block or consent page at once.

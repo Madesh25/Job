@@ -1,6 +1,6 @@
 import pytest
 
-from jobengine.reference import Reference, canon_term, split_terms
+from jobengine.reference import Reference, canon_term, split_terms, term_keys
 
 REF = Reference.fake()
 
@@ -26,6 +26,22 @@ def test_lookup_backed(term, kind, level):
 def test_lookup_not_backed(term):
     # Learning skills, Needs review rows, "(none)" rows and unknown terms never back a term.
     assert REF.lookup(term) is None
+
+
+@pytest.mark.parametrize("term", ["Azure Cloud", "AWS cloud", "AWS Cloud Services",
+                                  "Azure public cloud platform", "Microsoft Azure Cloud",
+                                  "Google Cloud services"])
+def test_cloud_after_a_providers_name_changes_nothing(term):
+    """SCREEN-06 (10 Dec, Motorola Solutions): "Azure Cloud" was a gap, Azure is yours."""
+    provider = next(p for p in ("azure", "aws", "gcp")
+                    if p in term.lower().replace("google cloud", "gcp"))
+    assert provider in term_keys(term)
+
+
+@pytest.mark.parametrize("term", ["Azure networking", "AWS Lambda", "Cloud Foundry", "cloud",
+                                  "AWS or Azure cloud", "Oracle Cloud", "Azure DevOps"])
+def test_words_that_say_more_are_not_the_cloud(term):
+    assert not {"azure", "aws", "gcp"} & set(term_keys(term))
 
 
 def test_none_rows_are_known_gaps_and_never_owned():

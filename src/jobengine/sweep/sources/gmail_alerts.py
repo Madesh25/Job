@@ -7,6 +7,7 @@ exactly as they are. LinkedIn jobs are known only from these emails.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping
 from email.utils import parseaddr
@@ -45,6 +46,89 @@ _RATING = re.compile(r"^\d(?:[.,]\d)?\s*★?$|^★\s*\d(?:[.,]\d)?$")
 # EUR 65K", "System Engineer / Site Reliability Engineer | 1."): the title is the first part,
 # never split into the company (30 Oct: rows with the company "Hybrid" and "1").
 _TITLE_EXTRAS = re.compile(r"\s+\|\s+")
+
+
+# FETCH-01 (9 Dec): LinkedIn alert links carry trackingId, midToken and otpToken (a login
+# token): they were saved whole in the URL column and the "Earlier link" line. Only the
+# job's own address is kept, built from the alert link itself (never opened).
+
+
+# FETCH-02 (9 Dec retest): the other boards' links kept the mail's tracking too: JustJoin IT
+# utm_ and d=, Glassdoor guid, uido, jrtk and more, IrishJobs a click.irishjobs.ie tracking
+# link. Boards whose job address is the path keep no query at all; Glassdoor keeps only the
+# job number; any other link loses the known tracking keys.
+PATH_ONLY_BOARDS = ("JustJoin IT", "RocketJobs", "NoFluffJobs", "Pracuj.pl", "theprotocol.it",
+                    "Bulldogjob", "IrishJobs.ie", "Jobs.ie", "IamExpat")
+KEEP_KEYS = {"Glassdoor": ("jl", "jobListingId")}
+TRACKING_KEYS = frozenset({
+    "d", "guid", "uido", "jrtk", "src", "t", "ao", "s", "pos", "cs", "cb", "ea", "ist", "ast",
+    "vt", "slr", "exst", "extid", "gclid", "fbclid", "mc_cid", "mc_eid", "trk", "trackingid",
+    "refid", "midtoken", "midsig", "otptoken", "eid", "lipi", "sid", "ref", "source", "campaign",
+    "cmp", "email", "token", "uid", "userid", "subscriberid"})
+# Parameters a tracking link carries the real address in (decoded, never requested: the
+# board may be on fulltext.blocked_hosts, which is never opened, not even this way).
+TARGET_KEYS = ("url", "u", "target", "redirect", "redirect_url", "dest", "destination", "link",
+               "to", "goto", "r")
+TRACKING_HOSTS = ("click.", "track.", "links.", "link.", "email.", "e.")
+# FETCH-04 (14 Dec, full test): IrishJobs' click.irishjobs.ie links carry the job's address
+# encrypted, not in the query, so FETCH-02 kept the whole mail tracking link. The board's own
+# search page for the title is saved instead: no tracking, never opened by the bot (the board
+# is on fulltext.blocked_hosts), and one tap away for you. Same jobs are still found by
+# company, title and city (the Dedupe key), never by this link.
+SEARCH_PAGES = {"IrishJobs.ie": "https://www.irishjobs.ie/jobs/{path}?sort=2"}
+
+
+def search_page(board: str, title: str) -> str | None:
+    """The board's search page for a job title, or None when the board has none."""
+    from urllib.parse import quote
+
+    words = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+    if board not in SEARCH_PAGES or not words:
+        return None
+    return SEARCH_PAGES[board].format(path=quote(words))
+
+
+def _target_in(href: str) -> str | None:
+    """The job address a tracking link carries in its query, decoded, or None."""
+    from urllib.parse import parse_qsl
+
+    for key, value in parse_qsl(urlsplit(href).query):
+        if key.lower() in TARGET_KEYS and value.lower().startswith("https://") \
+                and "linkedin" not in value.lower():
+            return value
+    return None
+
+
+def job_link(board: str, href: str, posting_id: str | None, title: str = "") -> str:
+    """The link to keep for a job in an alert: LinkedIn's bare job address (same host,
+    /jobs/view/<id>/, no query); for the other boards the job's own address without the
+    mail's tracking (FETCH-02), or the board's search page for the title when the address
+    cannot be read from the tracking link (FETCH-04). Nothing is requested here."""
+    from urllib.parse import parse_qsl, urlencode, urlunsplit
+
+    if board == "LinkedIn":
+        parts = urlsplit(href)
+        if not posting_id or not posting_id.isdigit() or not parts.hostname:
+            return href
+        return f"https://{parts.hostname}/jobs/view/{posting_id}/"
+    host = (urlsplit(href).hostname or "").lower()
+    target = _target_in(href) if host.startswith(TRACKING_HOSTS) else None
+    if target:
+        href = target  # IrishJobs and others: the address inside the tracking link
+    parts = urlsplit(href)
+    if not parts.hostname or parts.hostname.lower().startswith(TRACKING_HOSTS):
+        # A tracking link without the address in it: the board's search page for the title
+        # (FETCH-04), else kept as it is; never opened either way.
+        return search_page(board, title) or href
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    if board in KEEP_KEYS:
+        pairs = [(k, v) for k, v in pairs if k in KEEP_KEYS[board]]
+    elif board in PATH_ONLY_BOARDS:
+        pairs = []
+    else:
+        pairs = [(k, v) for k, v in pairs
+                 if not k.lower().startswith("utm_") and k.lower() not in TRACKING_KEYS]
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(pairs), ""))
 
 
 def title_only(text: str) -> str:
@@ -188,6 +272,7 @@ def parse_alert(message: GmailMessage, gmail_cfg: Mapping[str, Any]) -> list[Raw
         else:
             company, location, others, salary = card_fields(anchor, lines[0])
             title = title_only(lines[0])
+        href = job_link(board, href, posting_id, title)
         postings.append(
             RawPosting(
                 source=SOURCE,
@@ -283,8 +368,23 @@ def _loaders(s: Settings, gmail_cfg: Mapping[str, Any],
     return [(name, _loader(token, gmail_cfg)) for name, token in mailboxes(s)]
 
 
+TOKEN_FIX = "/gmailtoken shows how"
+
+
 def _failure(exc: Exception) -> str:
-    return f"{type(exc).__name__}: {str(exc)[:200]}"
+    """F26-04 (7 Dec, Full test 1 B-04): /alertcheck said "JSONDecodeError: Extra data: line 2
+    column 1 (char 418)" where /health and /gmailtoken say it plainly."""
+    if isinstance(exc, json.JSONDecodeError):
+        if exc.msg == "Extra data":
+            return (f"the token secret holds the token and then more text (from line "
+                    f"{exc.lineno}, character {exc.pos}): add a new secret version with only "
+                    f"the one JSON object ({TOKEN_FIX})")
+        return f"the token secret is not valid JSON: add a new secret version ({TOKEN_FIX})"
+    text = str(exc)
+    if "invalid_grant" in text:
+        return ("Google refused the token (invalid_grant: expired or revoked): make a new one "
+                f"({TOKEN_FIX})")
+    return f"{type(exc).__name__}: {text[:200]}"
 
 
 def _read(loaders: Loaders) -> tuple[list[tuple[str, GmailMessage]], dict[str, int],

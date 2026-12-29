@@ -32,10 +32,13 @@ from jobengine.sweep import (
     fakes,
     filter_watch,
     fit,
+    freehire,
     fulltext,
     inbox_tidy,
     job_links,
+    reopen,
     tidy_bodies,
+    tidy_links,
 )
 from jobengine.sweep.dedupe import IndexRow, create_plan, description_blocks, update_plan
 from jobengine.sweep.gate import strategy_gate
@@ -45,6 +48,8 @@ from jobengine.sweep.models import (
     MERGED,
     SAVED,
     SKIP_WORDS,
+    TEASER,
+    TEASER_FOUND,
     Job,
     Skipped,
     SourceResult,
@@ -53,23 +58,28 @@ from jobengine.sweep.models import (
 )
 from jobengine.sweep.normalize import (
     Rules,
+    dedupe_key,
     index_key,
+    key_parts,
+    near_company,
     normalize,
     parse_active_countries,
     place,
     place_allowed,
     remote_only,
+    same_job_titles,
     senior_in_text,
     title_scope,
     variant_key,
 )
 from jobengine.sweep.rank import Ranker
 from jobengine.sweep.sources import adzuna, ats, gmail_alerts, iamexpat, jooble, nofluffjobs
-from jobengine.track import day_ledger, expired_check
+from jobengine.sweep.sources import freehire as freehire_source
+from jobengine.track import day_ledger, expired_check, run_log
 
 log = logging.getLogger("jobengine.sweep")
 
-SOURCES = ("gmail", "adzuna", "jooble", "nofluffjobs", "iamexpat", "ats")
+SOURCES = ("gmail", "adzuna", "jooble", "nofluffjobs", "iamexpat", "freehire", "ats")
 # A source still running after this is left out of the /fetch (sweep.source_minutes): one
 # slow source no longer holds up the others (30 Oct: /fetch hung until /end).
 DEFAULT_SOURCE_MINUTES = 10
@@ -78,7 +88,7 @@ Progress = Callable[[str], None]
 
 # Plain names for the Telegram messages.
 SOURCE_LABELS = {"gmail": "Email alerts", "adzuna": "Adzuna", "jooble": "Jooble",
-                 "nofluffjobs": "NoFluffJobs", "iamexpat": "IamExpat",
+                 "nofluffjobs": "NoFluffJobs", "iamexpat": "IamExpat", "freehire": "freehire.me",
                  "ats": "Company career sites"}
 PROGRESS_EVERY = 25
 # bot_state key read by /sources and /health (Module 07).
@@ -115,6 +125,7 @@ class SweepDeps:
     jooble: Callable[[], SourceResult] = lambda: SourceResult(name="jooble")
     nofluffjobs: Callable[[], SourceResult] = lambda: SourceResult(name="nofluffjobs")
     iamexpat: Callable[[], SourceResult] = lambda: SourceResult(name="iamexpat")
+    freehire: Callable[[], SourceResult] = lambda: SourceResult(name="freehire")
     # (repo, config, state, today, boards, with_body, progress, companies) ->
     # job_links.Result: the alert rows' own links on the company's site (28 Oct). None: not
     # looked up. `companies`: Target Companies, whose Careers URL is used first (30 Oct).
@@ -124,6 +135,8 @@ class SweepDeps:
     details: Callable[..., Any] | None = None
     # Opens a job link for the closed-job check of each /fetch (10 Nov). None: no check.
     closed_page: fulltext.PageGetter | None = None
+    # P19: SmartRecruiters jobs are checked through its postings API (its pages answer 400)
+    closed_json: Callable[[str], Any] | None = None
 
 
 def fake_deps(s: Settings, repo: JobsRepo | None = None) -> SweepDeps:
@@ -164,15 +177,16 @@ def real_deps(s: Settings) -> SweepDeps:
         adzuna=lambda: adzuna.fetch(s),
         ats=lambda companies, keep, state=None: ats.fetch(s, companies, keep, state=state),
         reference=lambda: Reference.load(client, s),
-        # JSON only for Oracle's job details call (sweep/fulltext.py from_api).
-        page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s),
-                                       accept_json=fulltext.API_PATH in url),
+        # JSON only for the job systems' own calls: Oracle, Eightfold (fulltext.wants_json).
+        page=fulltext.page_getter(s),
         jooble=lambda: jooble.fetch(s),
         nofluffjobs=lambda: nofluffjobs.fetch(s),
         iamexpat=lambda: iamexpat.fetch(s),
+        freehire=lambda: freehire_source.fetch(s),
         links=lambda *args: _find_links(s, *args),
         details=lambda *args: _fill_details(s, client, *args),
         closed_page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
+        closed_json=lambda url: http.get_json(url, s=s),
     )
 
 
@@ -199,7 +213,7 @@ def _fill_details(s: Settings, client: NotionClient, config: ConfigStore, state:
             log.info("IND register not read for the company details: %s", exc)
     deps = job_links.Deps(
         s=s, repo=None,  # type: ignore[arg-type]  # Target Companies only, no job rows
-        page=lambda u: http.get_page(u, s=s, blocked=fulltext.blocked_hosts(s)),
+        page=fulltext.page_getter(s),
         get=lambda u, params: http.get_json(u, params=params or None, s=s),
         post=lambda u, body: http.post_json(u, json=body, s=s),
         llm=make_llm(s, config) if llm_allowed(s) else None, state=state, today=today)
@@ -210,7 +224,7 @@ def _fill_details(s: Settings, client: NotionClient, config: ConfigStore, state:
 
 def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, today: date,
                 boards: tuple[str, ...], with_body: set[str], progress: Progress,
-                companies: list[TargetCompany]) -> Any:
+                companies: list[TargetCompany], first: set[str] | None = None) -> Any:
     """The direct job links pass with the real network and AI (sweep/job_links.py). Careers
     pages built by JavaScript are opened in a browser when Playwright is installed."""
     from jobengine.llm import make_llm
@@ -220,7 +234,8 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
     cfg = job_links.settings(s)
     browser = None
     if cfg.get("browser", True) and render.available():
-        browser = render.Renderer(s, int(cfg.get("max_rendered", render.DEFAULT_MAX_PAGES)))
+        browser = render.Renderer(s, int(cfg.get("max_rendered", render.DEFAULT_MAX_PAGES)),
+                                  int(cfg.get("browsers", render.DEFAULT_BROWSERS)))
     else:
         log.info("direct job links: no browser (Playwright not installed), careers pages "
                  "built by JavaScript are not read")
@@ -228,7 +243,7 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
         return job_links.run(
             job_links.Deps(
                 s=s, repo=repo,
-                page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
+                page=fulltext.page_getter(s),  # FETCH-19 A: Oracle and Eightfold answer JSON
                 feed=lambda url: http.get_page(url, s=s, accept_feed=True,
                                                blocked=fulltext.blocked_hosts(s)),
                 get=lambda url, params: http.get_json(url, params=params or None, s=s),
@@ -236,14 +251,149 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
                 llm=make_llm(s, config) if llm_allowed(s) else None, state=state, today=today,
                 careers=job_links.careers_of(companies), render=browser, config=config,
                 targets=companies),
-            boards, with_body, progress)
+            boards, with_body, progress, first)
     finally:
         if browser is not None:
             browser.close()
 
 
-def _may_lack_body(row: IndexRow) -> bool:
-    return all(ref.startswith(gmail_alerts.SOURCE + ":") for ref in row.posting_ids)
+NEW_READS = 80  # new jobs whose page is read at the end of /fetch (FETCH-18 step 3)
+
+
+def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str],
+                      why: dict[str, str], full_min: int) -> None:
+    """FETCH-18 step 3 (23 Dec): how many of this /fetch's new jobs have a full description,
+    and the reason for each one without (the direct job link search's, else "no full
+    description on its page"). One page read per new job, at most NEW_READS."""
+    from jobengine.sweep.crossmatch import _has_full
+
+    for page_id, label in list(new_rows.items())[:NEW_READS]:
+        try:
+            full = _has_full(repo.read_body(page_id), full_min)
+        except Exception:  # Notion did not answer: not counted either way
+            log.info("new job page of %s not read", label)
+            continue
+        summary.new_checked += 1
+        if full:
+            summary.new_full += 1
+        else:
+            reason = why.get(page_id) or why.get(page_id.replace("-", "")) or (
+                "no full description on its page")
+            summary.new_without.append(f"{label}: {reason}")
+            summary.new_without_ids.append(page_id)
+
+
+def _screen_again(repo: Any, state: Any, page_ids: list[str], today: date,
+                  full_min: int) -> None:
+    """FETCH-40 B: a job that came back without a verdict and with its full description goes to
+    the next /screen, whatever the day it was found, and is not expired as too old again."""
+    from jobengine.screen import waiting
+    from jobengine.screen.runner import description
+
+    full = []
+    for page_id in page_ids:
+        try:
+            values = repo.get_values(page_id) or {}
+            if values.get("Screen verdict") in (None, "", "Unscreened") and description(
+                    repo.read_body(page_id), full_min)[1] == "full":
+                full.append(page_id)
+        except Exception as exc:  # Notion did not answer: the clean-up reads the page itself
+            log.info("page of the reopened job %s not read: %s", page_id, exc)
+    waiting.mark_described(state, full, today)
+
+
+def _find_described(repo: Any, state: Any, with_body: set[str], today: date,
+                    full_min: int) -> int:
+    """FETCH-28: the jobs that seem to wait for /jd although their page holds the full text
+    (screen/waiting.py): from now on /screen takes them and /jd does not list them."""
+    from jobengine.screen import waiting
+    from jobengine.screen.runner import description, job_row, waits_for_jd
+
+    rows = [job_row(pid, v) for pid, v in
+            repo.query_rows(select_filter("Screen verdict", "Unscreened"))]
+    noted = waiting.noted(state)
+    rows.sort(key=lambda r: r.first_seen or r.swept_date or date.min, reverse=True)
+    found = waiting.find_described(
+        state, [r.page_id for r in rows if waits_for_jd(r, noted)],
+        {r.page_id for r in rows}, with_body, today,
+        lambda pid: description(repo.read_body(pid), full_min)[1] == "full")
+    if found:
+        log.info("%d jobs with a full description do not wait for /jd any more", found)
+    return found
+
+
+GONE_STATUSES = ("Declined", "Expired")  # you said not interested, or it is too old
+
+
+def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
+                      full_min: int) -> None:
+    """FETCH-26 A: the jobs of the last 7 days still without a description are read again,
+    this /fetch's new jobs are added, and the 7-day rate goes in the summary."""
+    from jobengine.sweep import jd_rate
+    from jobengine.sweep.crossmatch import _has_full
+
+    def has_full(page_id: str) -> bool | None:
+        values = repo.get_values(page_id)
+        if not values:
+            return None
+        if _has_full(repo.read_body(page_id), full_min):
+            return True
+        if values.get("Status") in GONE_STATUSES or values.get("Screen verdict") == "Skip":
+            return None
+        return False
+
+    def new_rows(day: str) -> list[str]:
+        return [pid for pid, _ in repo.query_rows(
+            {"property": "First seen", "date": {"equals": day}})]
+
+    try:
+        moved = jd_rate.recount(state, today, new_rows, has_full)
+        if moved:
+            log.info("%d jobs with a teaser only were counted as described: corrected", moved)
+    except Exception:  # Notion did not answer: counted again at the next /fetch
+        log.exception("the saved days were not counted again")
+    jd_rate.recheck(state, today, has_full)
+    jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
+    summary.rate_full, summary.rate_total = jd_rate.counts(state, today)
+
+
+# Sources whose rows may hold only a snippet or nothing (FETCH-22 A): an email alert, an Adzuna
+# or a Jooble advert. A row with any other source's posting was written with its full text.
+SNIPPET_SOURCES = (gmail_alerts.SOURCE, adzuna.SOURCE, jooble.SOURCE)
+
+
+def longest_text(jobs: list[Job], full_min: int) -> Job:
+    """FETCH-33 C (28 Dec, Txo PL): the posting whose description goes on the page when
+    several postings of one /fetch are one job. The first one named the row, and its teaser of
+    452 characters was saved while another had 3,299. A full text beats a snippet or a
+    teaser, then the longest wins; the first one stays when they are equal."""
+    def rank(job: Job) -> tuple[bool, bool, int]:
+        size = len(job.description or "")
+        return (size >= full_min and not job.description_is_snippet,
+                bool(size) and not job.description_is_snippet, size)
+
+    return max(jobs, key=rank)
+
+
+def _may_lack_body(row: IndexRow, full: bool = False) -> bool:
+    """For a snippet, only a row seen so far through email alerts can lack a body; for a
+    full description, any row seen only through alerts and snippet boards (FETCH-22 A)."""
+    sources = SNIPPET_SOURCES if full else (gmail_alerts.SOURCE,)
+    return all(ref.split(":", 1)[0] in sources for ref in row.posting_ids)
+
+
+def _lacks(repo: Any, page_id: str, job: Job, full_min: int) -> bool:
+    """The row's page needs this posting's description: an empty page, or (for a full
+    description) a page whose newest description is not a full one."""
+    from jobengine.sweep.crossmatch import _has_full
+
+    if job.description_is_snippet or len(job.description or "") < full_min:
+        return not repo.has_body(page_id)
+    try:
+        return not _has_full(repo.read_body(page_id), full_min)
+    except Exception:  # Notion did not answer: the next sweep tries again
+        log.info("page of %s not read: its description is added next time", page_id)
+        return False
 
 
 def _label(job: Job) -> str:
@@ -265,6 +415,10 @@ def _ranker(deps: SweepDeps) -> Ranker | None:
     except http.HttpError as exc:
         log.warning("match ranking unavailable (%s): newest jobs first", exc)
         return None
+
+
+def _title_words(job: Job) -> int:
+    return len(key_parts(job.dedupe_key)[1].split())
 
 
 def _sort(groups: list[list[Job]], ranker: Ranker | None, today: date) -> list[list[Job]]:
@@ -544,6 +698,7 @@ def run_sweep(
     if blocked:
         return SweepSummary(blocked=blocked)
 
+    http.new_run()  # FETCH-40 A: a Workable refusal of the last /fetch is over
     rules = Rules.from_config(s.sweep)
     active = parse_active_countries(config.get("countries.active"))
 
@@ -580,12 +735,66 @@ def run_sweep(
         {index_key(row.dedupe_key, row.company): row for row in repo.load_index()} if repo else {}
     )
     log.info("index: %d existing rows", len(index))
+    if repo:  # FETCH-40 B: "https://a or https://b" in a URL field
+        try:
+            reopen.one_link(index.values(), repo, deps.page, lambda url: expired_check.openable(
+                url, fulltext.blocked_hosts(s)))
+        except Exception:  # never fail a sweep over a link
+            log.exception("rows with several links not repaired")
+    by_you = reopen.expired_by_you(state) if repo else set()
     # 13 Nov (fetch idea 6): the same job under a title with or without "Engineer" is the
     # same row (only when that variant names one row: two rows stay two).
     by_variant: dict[str, IndexRow | None] = {}
     for key, row in index.items():
         variant = variant_key(key)
         by_variant[variant] = None if variant in by_variant else row
+    # FETCH-15: the same job under a shorter or longer title (normalize.same_job_titles), at
+    # one company and place, when that names exactly one row.
+    by_place: dict[tuple[str, str], list[tuple[str, IndexRow]]] = {}
+    for key, row in index.items():
+        firm, title, where = key_parts(key)
+        by_place.setdefault((firm, where), []).append((title, row))
+
+    def candidate_key(key: str) -> str:
+        """FETCH-15 retest (21 Dec, ITDS Krakow): two new jobs of one /fetch under a shorter
+        and a longer title (Adzuna, JustJoin IT) are one job: the same group."""
+        own = variant_key(key)
+        if own in candidates:
+            return own
+        firm, title, where = key_parts(key)
+        for other, group in candidates.items():
+            firm2, title2, where2 = key_parts(group[0].dedupe_key)
+            if (firm2, where2) == (firm, where) and same_job_titles(title2, title):
+                return other
+        return own
+
+    def same_titled(key: str) -> IndexRow | None:
+        firm, title, where = key_parts(key)
+        hits = {id(row): row for other, row in by_place.get((firm, where), [])
+                if same_job_titles(other, title)}
+        return next(iter(hits.values())) if len(hits) == 1 else None
+
+    by_where: dict[str, list[tuple[str, set[str], IndexRow]]] = {}
+
+    def same_job_named_apart(job: Job) -> IndexRow | None:
+        """FETCH-23 C (24 Dec): the row of the same job under a near spelling of the company
+        ("Groupe SII" and "Sii", "Rado Bank" for "Rabobank") or with the same words of the
+        title in another order or with other signs ("Platform & DevOps Engineer" and "DevOps
+        / Platform Engineer"; Schubergphilis, PGGM, Limina), in the same place. Only when
+        exactly one row fits. A title with other words ("- AWS", "- Azure") stays its own."""
+        _firm_, title, where = key_parts(job.dedupe_key)
+        want = set(title.split())  # the Dedupe key's title words, as the other rules
+        if len(want) < 2:
+            return None
+        if not by_where:  # built once: each row's place and title words
+            for (firm, place_), rows in by_place.items():
+                for other, row in rows:
+                    by_where.setdefault(place_, []).append(
+                        (row.company or firm, set(other.split()), row))
+        hits = {id(row): row for name, words, row in by_where.get(where, [])
+                if words == want and near_company(name, job.company)}
+        return next(iter(hits.values())) if len(hits) == 1 else None
+
     # 16 Nov: Motorola renamed a job on its job board ("Junior" added); the new title made a
     # new Dedupe key and a second row, although the old row named the same posting. A posting
     # already on a row is that row (the first row that names it).
@@ -641,6 +850,12 @@ def run_sweep(
         summary.not_supported += len(result.not_supported)
         summary.blocked_sites.extend(result.blocked)
         summary.no_board_sites.extend(result.no_board)
+        if result.busy:  # FETCH-40 A: busy is not blocked, the next /fetch reads them
+            summary.not_checked.append(
+                f"Job boards that were busy (HTTP 429), read at the next /fetch: "
+                f"{', '.join(result.busy)}")
+        if result.workday_line:
+            summary.workday_line = result.workday_line
         # Companies, not rows: Infosys, Infosys (IE) and Infosys (NL) count once (43 rows
         # were shown as 43 companies on 6 Oct).
         summary.own_site_count += len({ats.canon_name(n) for n in result.own_site})
@@ -649,9 +864,15 @@ def run_sweep(
             summary.notes.append(result.skipped_reason)
             problem = ("not set up yet" if "missing" in result.skipped_reason
                        else "too slow this time" if "took longer" in result.skipped_reason
+                       # F26-04: the reason, not only "failed" (B-01: the m02 token)
+                       else "failed: a Gmail token needs a fix (/gmailtoken)"
+                       if "/gmailtoken" in result.skipped_reason
                        else "failed this time")
             summary.not_checked.append(f"{SOURCE_LABELS[name]}: {problem}")
         summary.notes.extend(result.notes)
+        for teaser in result.teasers:  # FETCH-33 B: named in /fetchreport, never saved
+            loss.add(result.name, TEASER_FOUND if teaser.full_found else TEASER, teaser.label)
+            summary.teasers += 0 if teaser.full_found else 1
 
     total = sum(len(result.postings) for result in results)
     log.info("normalising and writing %d postings...", total)
@@ -659,7 +880,13 @@ def run_sweep(
     done = 0
     touched: dict[str, tuple[str, str]] = {}  # dedupe key -> (label, ghost risk)
     with_body: set[str] = set()
+    reopened: list[str] = []  # Expired rows that came back (FETCH-40 B)
+    on_board: set[str] = set()  # rows a company's own board listed in this /fetch
+    with_full: set[str] = set()  # rows whose page has a full text, or was checked for one
     dry_ids = 0
+    new_rows: dict[str, str] = {}  # FETCH-18 step 3: page id -> label of each new job
+
+    full_min = fulltext.Config.from_settings(s).full_min
 
     def update_existing(row: IndexRow, job: Job) -> None:
         plan_update = update_plan(row, job, today)
@@ -670,17 +897,42 @@ def run_sweep(
             # keeping the flags it has.
             plan_update.props["Visa flags"] = [*row.visa_flags, flag]
             plan_update.row.visa_flags = plan_update.props["Visa flags"]
+        if job.source == reopen.COMPANY_BOARD:
+            on_board.add(row.page_id)
+        back = (reopen.props(row, job, by_you, today)
+                if repo and row.page_id not in reopened else {})
+        if back:  # FETCH-40 B: Expired, and open on the company's own board
+            old_url = row.url
+            plan_update.props.update(back)
+            plan_update.row.status, plan_update.row.url = back["Status"], back["URL"]
+            plan_update.row.skip_reason = plan_update.row.expires = None
+            plan_update.moved_link = old_url if old_url and old_url != job.url else None
+            summary.reopened.append(_label(job))
+            reopened.append(row.page_id)
         if repo:
             repo.update(row.page_id, plan_update.props)
             if plan_update.moved_link:  # a better link replaced it: keep the old one too
-                repo.append_body(row.page_id, [f"Also posted at: {plan_update.moved_link}"])
-            if job.description and row.page_id not in with_body:
-                # Only rows seen so far through email alerts can lack a description:
-                # every other source writes one when it creates the row. Checking just
-                # those rows halves the Notion requests on a daily re-sweep.
-                if _may_lack_body(row) and not repo.has_body(row.page_id):
+                repo.append_body(row.page_id, [
+                    f"Also posted at: {link}" for link in
+                    reopen.links_in(plan_update.moved_link) or [plan_update.moved_link]])
+            full = (bool(job.description) and not job.description_is_snippet
+                    and len(job.description or "") >= full_min)
+            if job.description and (row.page_id not in with_body or (
+                    # FETCH-33 C (28 Dec, Txo PL): a full text after a teaser of the same
+                    # /fetch is written too; screening reads the newest one.
+                    full and row.page_id not in with_full)):
+                # Only rows seen so far through email alerts or snippet boards can lack a
+                # description: every other source writes one when it creates the row.
+                # Checking just those rows halves the Notion requests on a daily re-sweep.
+                # FETCH-22 A (24 Dec, Devire, Sii, Reply): a NoFluffJobs copy with the full
+                # text was dropped because the row's page already held a snippet or a
+                # "Company site check" note. A full text is kept whenever the page has no
+                # full description yet; a snippet only on an empty page, as before.
+                if _may_lack_body(row, full) and _lacks(repo, row.page_id, job, full_min):
                     repo.append_body(row.page_id, description_blocks(job))
                 with_body.add(row.page_id)
+                if full:
+                    with_full.add(row.page_id)
         index[job.dedupe_key] = plan_update.row
         if plan_update.repost:
             summary.reposts += 1
@@ -690,12 +942,19 @@ def run_sweep(
         label = f"{row.company or job.company}, {row.role or job.role} ({place})"
         touched[job.dedupe_key] = (label, plan_update.props["Ghost job risk"])
 
-    def create_new(job: Job) -> None:
+    def create_new(job: Job, group: list[Job]) -> None:
         nonlocal dry_ids
+        text_from = longest_text(group, full_min)  # FETCH-33 C: the merged postings' best text
+        if text_from is not job:
+            job = replace(job, description=text_from.description,
+                          description_is_snippet=text_from.description_is_snippet,
+                          description_origin=text_from.description_origin,
+                          years_required=text_from.years_required,
+                          experience=text_from.experience)
         plan = create_plan(job, today)
         if agency_by_name(job.company, config):  # kept and marked: no cold mails (30 Sep)
             plan["Visa flags"] = [agency_flag(job.country)]
-        blocks = description_blocks(job)
+        blocks = description_blocks(replace(job, source=text_from.source))
         if repo:
             page_id = repo.create(plan, blocks)
         else:
@@ -703,6 +962,7 @@ def run_sweep(
             page_id = f"dry-run-{dry_ids}"
         if blocks:
             with_body.add(page_id)
+            with_full.add(page_id)  # the longest text of its postings is on the page
         index[job.dedupe_key] = IndexRow(
             page_id=page_id, dedupe_key=job.dedupe_key, posting_ids=[job.posting_ref],
             times_seen=1, first_seen=today, posted_date=job.posted_date, url=job.url,
@@ -711,11 +971,14 @@ def run_sweep(
         )
         summary.new += 1
         summary.new_by_country[job.country] = summary.new_by_country.get(job.country, 0) + 1
+        if repo:
+            new_rows[page_id] = _label(job)
         touched[job.dedupe_key] = (_label(job), plan["Ghost job risk"])
 
     # Pass 1: rows already in Notion are updated; new jobs wait to be ranked.
     candidates: dict[str, list[Job]] = {}  # dedupe key -> postings, first one creates
     seen: list[Job] = []  # every posting in scope, for the LinkedIn cross-match
+    skipped_jobs: set[tuple[str, str]] = set()  # (company|title, reason) left out (LOG-10)
     max_age = max_posted_age(s)
     ats_age = ats_max_posted_age(s)
     summary.max_age_days = max_age
@@ -728,8 +991,19 @@ def run_sweep(
                 say(f"Saving to your Notion: {done} of {total} jobs checked")
             outcome = normalize(raw, rules, active)
             if isinstance(outcome, Skipped):
-                summary.skipped += 1
                 why = outcome.reason.split(" (")[0]
+                # LOG-10 (24 Nov): 19 Sii "Senior Technical Product Owner" postings in 19
+                # cities were 19 "title not DevOps-type" and only 7 "same job in another
+                # city". A job left out for a reason is counted once; its other cities are
+                # "same job in another city", like the saved jobs' other cities.
+                job = (_job_key(dedupe_key(raw.company, raw.title, None, "")), why)
+                if job in skipped_jobs:
+                    summary.other_cities += 1
+                    loss.add(raw.source, OTHER_CITY, f"{raw.title} | {raw.company} | "
+                                                     f"{raw.location_text or '(no place)'}")
+                    continue
+                skipped_jobs.add(job)
+                summary.skipped += 1
                 summary.skipped_by[why] = summary.skipped_by.get(why, 0) + 1
                 loss.add(raw.source, SKIP_WORDS.get(why, why),
                          f"{raw.title} | {raw.company} | {raw.location_text or '(no place)'}")
@@ -743,7 +1017,9 @@ def run_sweep(
             row = (index.get(outcome.dedupe_key)
                    or (by_posting.get(outcome.posting_ref) if _real_ref(outcome.posting_ref)
                        else None)
-                   or by_variant.get(variant_key(outcome.dedupe_key)))
+                   or by_variant.get(variant_key(outcome.dedupe_key))
+                   or same_titled(outcome.dedupe_key)
+                   or same_job_named_apart(outcome))
             old = row is None and too_old(outcome, today,
                                           age_limit(outcome.source, max_age, ats_age))
             if outcome.source == gmail_alerts.SOURCE and row is None:
@@ -755,7 +1031,11 @@ def run_sweep(
                 summary.too_old += 1
                 loss.add(outcome.source, TOO_OLD, _label(outcome))
             elif row is None:
-                candidates.setdefault(variant_key(outcome.dedupe_key), []).append(outcome)
+                group = candidates.setdefault(candidate_key(outcome.dedupe_key), [])
+                if group and _title_words(outcome) > _title_words(group[0]):
+                    group.insert(0, outcome)  # the longer title is the row (FETCH-15)
+                else:
+                    group.append(outcome)
             else:
                 try:
                     update_existing(row, outcome)
@@ -766,20 +1046,25 @@ def run_sweep(
                     loss.add(outcome.source, NOT_WRITTEN, _label(outcome))
 
     # Pass 2: keep the best new jobs up to what is left of today's limit (free, no LLM).
+    if repo:
+        reopen.note_listed(state, reopened, on_board, today)
+    if repo and reopened:
+        _screen_again(repo, state, reopened, today, full_min)
     limit = max(0, int(s.sweep.get("daily_new_limit", DEFAULT_DAILY_NEW_LIMIT)))
     used = _used_today(state, today)
     # 0: no daily limit, every new job that passes the rules is saved.
     room = max(0, limit - used) if limit else sum(len(jobs) for jobs in candidates.values())
     ranker = _ranker(deps) if candidates else None
     ranked = _sort(list(candidates.values()), ranker, today)
-    ranked, summary.other_cities = _one_per_job(
+    ranked, other_cities = _one_per_job(
         ranked, index, lambda jobs: [loss.add(j.source, OTHER_CITY, _label(j)) for j in jobs])
+    summary.other_cities += other_cities
     ranked = _pick(s, deps, ranked, room, ranker, today, summary, say)
     kept = ranked[:room]
     saved_scores: dict[str, int] = {}
     for jobs in kept:
         try:
-            create_new(jobs[0])
+            create_new(jobs[0], jobs)
             loss.add(jobs[0].source, SAVED)
             saved_scores[index[jobs[0].dedupe_key].page_id] = (
                 ranker.score(jobs[0], today) if ranker else 0)
@@ -791,7 +1076,7 @@ def run_sweep(
             continue
         for extra in jobs[1:]:  # the same job twice in one sweep: a second posting ID
             try:
-                update_existing(index[extra.dedupe_key], extra)
+                update_existing(index.get(extra.dedupe_key) or index[jobs[0].dedupe_key], extra)
                 loss.add(extra.source, MERGED)
             except http.HttpError as exc:
                 log.warning("could not update %s: %s", _label(extra), exc)
@@ -857,15 +1142,35 @@ def run_sweep(
         except Exception:  # never fail a sweep over the cross-match
             log.exception("LinkedIn cross-match failed")
 
+    # Pass 3a (FETCH-30 A, 24 Dec): freehire.me is asked for every waiting job first; the slow
+    # look-up below reached only about 9 jobs in its time and the copy check was its last step.
+    if repo and freehire.enabled(s):
+        from jobengine.sweep import freehire_pass
+
+        try:
+            quick = freehire_pass.run(s, repo, state, today,
+                                      fulltext.Config.from_settings(s).full_min,
+                                      fulltext.blocked_hosts(s), progress=say)
+            summary.freehire_asked = quick.asked
+            summary.freehire_filled = quick.filled
+            with_body.update(quick.page_ids)
+            if quick.stopped:
+                summary.notes.append(f"freehire.me: {quick.stopped}")
+        except Exception:  # never fail a sweep over the quick pass
+            log.exception("freehire.me quick pass failed")
+
     # Pass 3b: alert rows get their own link on the company's site (28 Oct), so screening has
     # the description and the autopilot can open the form.
+    waiting_why: dict[str, str] = {}  # FETCH-18 step 3: page id -> why it has no description
     if repo and deps.links is not None and job_links.enabled(s):
         try:
             boards = crossmatch.waiting_boards(
                 (s.sweep.get("gmail") or {}).get("sender_boards") or {},
                 fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
+            if freehire.enabled(s):  # FETCH-29: its rows link to freehire, never applied there
+                boards += (freehire_source.BOARD,)
             found = deps.links(repo, config, state, today, boards, with_body, say,
-                               companies or deps.companies())
+                               companies or deps.companies(), set(new_rows))
             summary.direct_links = found.labels
             summary.direct_links_tried = found.tried
             summary.direct_links_again = getattr(found, "again", 0)
@@ -877,6 +1182,7 @@ def run_sweep(
                                        if n not in summary.boards_learned]
             summary.not_on_site_yet = getattr(found, "not_yet", 0)
             summary.site_unchecked = getattr(found, "unchecked", 0)
+            waiting_why = dict(getattr(found, "waiting", {}) or {})
         except Exception:  # never fail a sweep over the link search
             log.exception("direct job links failed")
 
@@ -896,7 +1202,8 @@ def run_sweep(
                 max_pages=int((s.sweep.get("fulltext") or {}).get(
                     "backfill_pages", backfill.DEFAULT_PAGES)),
                 progress=say, state=state, today=today,
-                blocked=fulltext.blocked_hosts(s))
+                blocked=fulltext.blocked_hosts(s),
+                full_min=fulltext.Config.from_settings(s).full_min)
         except Exception:  # never fail a sweep over the backfill
             log.exception("descriptions for saved jobs failed")
 
@@ -913,12 +1220,21 @@ def run_sweep(
                 select_filter("Status", *expired_check.FETCH_STATUSES))]
             closed = expired_check.after_fetch(
                 open_rows, deps.closed_page, today, state,
-                {**link_cfg, "blocked_hosts": fulltext.blocked_hosts(s)}, repo.update)
+                {**link_cfg, "blocked_hosts": fulltext.blocked_hosts(s)}, repo.update,
+                get_json=deps.closed_json)
             summary.closed_jobs = [f"{row.company}, {row.role}: {why}"
                                    for row, why in closed.closed]
             summary.closed_checked = closed.checked
         except Exception:  # never fail a sweep over the link check
             log.exception("closed job check failed")
+
+    # Pass 4c (FETCH-07, 15 Dec): rows saved before FETCH-04 lose their mail tracking link
+    # (IrishJobs), once; nothing is opened.
+    if repo and not tidy_links.done(state):
+        try:
+            tidy_links.run(repo, state, rules, f"{today:%d %b}")
+        except Exception:  # never fail a sweep over the clean-up
+            log.exception("tidying old tracking links failed")
 
     # Pass 5 (DEV only, 2 Nov): old descriptions rewritten tidy, a batch per /fetch.
     if repo and tidy_bodies.enabled(s):
@@ -928,9 +1244,25 @@ def run_sweep(
         except Exception:  # never fail a sweep over the clean-up
             log.exception("tidying old descriptions failed")
 
+    if repo and new_rows:  # FETCH-18 step 3: full description for X of Y new jobs, and why not
+        _new_descriptions(summary, repo, new_rows, waiting_why,
+                          fulltext.Config.from_settings(s).full_min)
+    if repo and state is not None:  # FETCH-26 A: the 7-day rate against the 90% line
+        try:
+            _description_rate(summary, repo, state, today,
+                              fulltext.Config.from_settings(s).full_min)
+        except Exception:  # never fail a sweep over the count
+            log.exception("description rate not counted")
+        try:
+            _find_described(repo, state, with_body, today,
+                            fulltext.Config.from_settings(s).full_min)
+        except Exception:  # never fail a sweep over this list
+            log.exception("jobs with a full description not listed")
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high
+    # LOG-09: the Run Log's "Sites blocked" is the number this report lists under "Blocked us".
+    run_log.set_sites_blocked(len(summary.blocked_sites))
     if state is not None:
         try:
             state.set(LAST_SUMMARY, {"at": today.isoformat(), "new": summary.new,

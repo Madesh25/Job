@@ -104,6 +104,9 @@ class Plan(BaseModel):
     # Skills you asked to list although Skills Inventory does not back them ("Add anyway").
     # Set only by the builder from your request, never taken from the LLM answer.
     forced_skills: list[str] = Field(default_factory=list)
+    # RESUME-11: bullet id -> the words you allowed in it beyond its own text (Config
+    # resume.bullet_tools, your corrections). Set only by the builder, like forced_skills.
+    bullet_words: dict[str, list[str]] = Field(default_factory=dict)
 
     @classmethod
     def unchanged(cls, master: MasterResume) -> Plan:

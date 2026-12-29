@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from jobengine.resume.gate import identify_row, item_key
@@ -131,7 +131,24 @@ def _remove_item(plan: Plan, item: str) -> bool:
     return False
 
 
-def _missing_rows(master: MasterResume, plan: Plan) -> list[tuple[str, int, PlanRow]]:
+def _take_out(plan: Plan, label: str, items: list[str]) -> bool:
+    """Take the items the builder put back out of row `label` again; an empty row goes."""
+    keys = {item_key(i) for i in items}
+    for table, minimum in ((plan.skills_main, 5), (plan.skills_also, 1)):
+        for row in table:
+            if row.label == label:
+                kept = [i for i in row.items if item_key(i) not in keys]
+                if len(kept) == len(row.items) or (not kept and len(table) <= minimum):
+                    return False
+                if kept:
+                    row.items = kept
+                else:
+                    table.remove(row)
+                return True
+    return False
+
+
+def missing_rows(master: MasterResume, plan: Plan) -> list[tuple[str, int, PlanRow]]:
     """Master rows no plan row comes from, as (table, original index, row)."""
     present = [identify_row(r, master.skills_main + master.skills_also)
                for r in plan.skills_main + plan.skills_also]
@@ -167,8 +184,15 @@ def fit(
     measure: Measurer = measure_html,
     fill_min: float = FILL_MIN,
     fill_max: float = FILL_MAX,
+    *,
+    restored: dict[str, list[str]] | None = None,
+    needed: Iterable[str] = (),
 ) -> FitResult:
-    """Render and adjust until the page fits. Raises FitError when it cannot."""
+    """Render and adjust until the page fits. Raises FitError when it cannot.
+
+    `restored` (RESUME-03): row label -> the Golden Master items the builder put back although
+    the AI left them out. On overflow they go first, from the bottom up; the rows in `needed`
+    (they name one of the job's keywords) go only when nothing else is left."""
     plan = plan.model_copy(deep=True)
     steps: list[str] = []
 
@@ -176,8 +200,20 @@ def fit(
         html = render_html(master, plan, sections)
         return html, measure(html)
 
+    def take_out(labels: list[str]) -> None:
+        nonlocal html, m
+        for label in labels:
+            if not _overflow(m, fill_max):
+                return
+            if _take_out(plan, label, (restored or {})[label]):
+                steps.append(f"overflow: took {label} out again")
+                html, m = run()
+
+    last_first = list(reversed(list(restored or {})))
+    needed = set(needed)
     html, m = run()
     if _overflow(m, fill_max):
+        take_out([label for label in last_first if label not in needed])
         for bullet_id in _revert_order(plan):
             if not _overflow(m, fill_max):
                 break
@@ -190,12 +226,13 @@ def fit(
             if _remove_item(plan, item):
                 steps.append(f"overflow: removed {item}")
                 html, m = run()
+        take_out([label for label in last_first if label in needed])
         if _overflow(m, fill_max):
             raise FitError(f"the resume does not fit on one page (fill {m.fill}%, "
                            f"{m.pages} pages) even after reverting edits", m.fill)
 
     if m.fill < fill_min:
-        for table, index, row in _missing_rows(master, plan):
+        for table, index, row in missing_rows(master, plan):
             target = plan.skills_main if table == "main" else plan.skills_also
             target.insert(min(index, len(target)), row)
             steps.append(f"underfill: restored row {row.label}")

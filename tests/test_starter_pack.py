@@ -23,37 +23,41 @@ def run(state, *replies, bank=None):
     return out
 
 
-def test_the_first_question_with_an_intro_and_answers_are_saved_per_country():
+def test_the_first_question_with_an_intro_and_the_answer_is_saved():
     state, bank = FakeBotState(), FakeTable()
-    first, saved, skipped = run(state, "60000 EUR", "skip", bank=bank)
+    first, saved, skipped = run(state, "4", "skip", bank=bank)
     assert first.startswith("Starter pack: the questions forms ask most, once.")
-    assert "Starter question 1 of " in first and "Netherlands" in first
-    assert saved.startswith("Saved: Expected salary (Netherlands) = 60000 EUR\n\n📝 Starter "
-                            "question 2 of ")
-    assert skipped.startswith("Skipped.\n\n📝 Starter question 3 of ")  # Ireland skipped
-    rows = answers.items(state)
-    assert {(r["q"], r.get("country")) for r in rows} == {
-        ("Expected salary", "Netherlands"), ("Salary expectations", "Netherlands"),
-        ("Desired salary", "Netherlands")}
-    assert bank.created[0] | {} == {
-        "Question": "Expected salary", "Answer": "60000 EUR", "Source": "You",
-        "Approved": True, "Country": "Netherlands", "Last used": NOW.date(), "Times used": 0}
+    assert "Starter question 1 of " in first and "years of professional experience" in first
+    assert saved.startswith("Saved: How many years of professional experience = 4\n\n📝 "
+                            "Starter question 2 of ")
+    assert skipped.startswith("Skipped.\n\n📝 Starter question 3 of ")  # AWS skipped
+    assert [r["q"] for r in answers.items(state)] == [
+        "How many years of professional experience"]
+    assert bank.created[0]["Answer"] == "4" and bank.created[0]["Source"] == "You"
+
+
+def test_no_salary_question_the_salary_rules_decide():
+    """SMALL-01 (14 Dec): /answers start asked the expected salary per country again; you
+    removed those answers on 8 Dec so the salary rules (FEAT-04) apply."""
+    asked = " ".join(q.asks.lower() for q in starter.QUESTIONS)
+    assert "salary" not in asked
+    assert not any(set(q.saves) & set(starter.SALARY) for q in starter.QUESTIONS)
 
 
 def test_stop_and_start_again_asks_only_what_is_open():
     state = FakeBotState()
-    run(state, "60000 EUR")
+    run(state, "4")
     assert starter.reply(state, NOW, "stop", None).startswith("Stopped.")
-    assert starter.reply(state, NOW, "55000", None) is None  # nothing waits now
+    assert starter.reply(state, NOW, "3", None) is None  # nothing waits now
     again = starter.start(state, NOW)
     assert not again.startswith("Starter pack:")  # no intro the second time
-    assert "Ireland" in again
+    assert "AWS" in again
 
 
 def test_a_question_waits_one_hour():
     state = FakeBotState()
     starter.start(state, NOW)
-    assert starter.reply(state, NOW + timedelta(minutes=61), "60000", None) is None
+    assert starter.reply(state, NOW + timedelta(minutes=61), "4", None) is None
     assert answers.items(state) == []
 
 
@@ -121,9 +125,9 @@ def test_the_autofill_code_has_only_this_countrys_salary():
 
 def test_in_telegram():
     d = fake_desk(settings(), FAKE_TODAY, now=Clock())
-    sent = [t for _, t in talk(d, "/answers start", "60000 EUR").sent]
+    sent = [t for _, t in talk(d, "/answers start", "4").sent]
     assert "Starter question 1 of " in sent[0]
-    assert sent[1].startswith("[LOCAL] Saved: Expected salary (Netherlands) = 60000 EUR")
+    assert sent[1].startswith("[LOCAL] Saved: How many years of professional experience = 4")
     assert d.answer_bank.created[0]["Source"] == "You"
 
 

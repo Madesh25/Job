@@ -8,10 +8,23 @@ from jobengine.safety import SafetyError, check_startup
 from jobengine.settings import Settings, get_settings
 
 
+def sender_label(s: Settings) -> str:
+    """P17 / F25-16 (4 Dec): every start logged "sender=" with your full address. The
+    mailbox's short name instead (m02, mm), as /gmailtoken names them."""
+    sender = (s.gmail_sender or "").strip().lower()
+    if not sender:
+        return "none"
+    if sender == (s.dev_sender or "").strip().lower():
+        return "m02"
+    if sender == (s.prod_sender or "").strip().lower():
+        return "mm"
+    return "set"
+
+
 def banner(s: Settings) -> str:
     return (
         f"Job Engine | env={s.app_env} | dry_run={str(s.dry_run).lower()} | "
-        f"notion_write={','.join(s.notion_write)} | sender={s.gmail_sender}"
+        f"notion_write={','.join(s.notion_write)} | sender={sender_label(s)}"
     )
 
 

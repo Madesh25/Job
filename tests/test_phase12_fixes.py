@@ -67,3 +67,14 @@ def test_outreach_counts_only_the_providers_that_can_be_asked():
 def test_the_desk_knows_which_providers_it_may_ask():
     d = ready_desk()
     assert d.usable_providers() is None  # test files answer for every provider here
+
+
+def test_a_finder_you_switched_off_is_not_counted_in_outreach():
+    """3 Dec: /outreach still counted Snov's 50 credits after you switched Snov off."""
+    d = ready_desk()
+    d.s = d.s.model_copy(update={"contacts_live": True, "hunter_api_key": "k",
+                                 "snov_client_id": "id", "snov_client_secret": "secret"})
+    base = d.deps.config()
+    d.deps.config = lambda: ConfigStore.from_values({**base.all(),
+                                                     "contacts.providers_off": "snov"})
+    assert d.usable_providers() == {"hunter"}

@@ -68,13 +68,17 @@ def pause(state: Any, args: str, today: date) -> str:
             f"keeps finding and screening jobs; {STOPS}. /resume ends it early.")
 
 
-def resume(state: Any, today: date) -> str:
+def resume(state: Any, today: date, autopilot: bool = True) -> str:
+    """F26-12 (7 Dec, Full test 1 G-03): with the autopilot off, /resume said "the autopilot
+    approves jobs ... again"; then only what you run yourself comes back."""
     if active(state, today) is None:
         state.delete(KEY)
         return "Holiday mode is not on. /pause 5d starts it."
     state.delete(KEY)
-    return ("✅ Holiday mode ended: the autopilot approves jobs, builds resumes and sends "
-            "mails again. /pending has the jobs screened while you were away.")
+    back = ("the autopilot approves jobs, builds resumes and sends mails again" if autopilot
+            else "approving, resumes, mails, follow-ups and auto-apply work again (the "
+                 "autopilot is off: they run when you send the commands)")
+    return f"✅ Holiday mode ended: {back}. /pending has the jobs screened while you were away."
 
 
 def ended(state: Any, today: date) -> str | None:

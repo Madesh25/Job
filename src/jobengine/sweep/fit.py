@@ -33,6 +33,16 @@ _NOT_LANGUAGE = r"(?!\s+(?:clients?|customers?|market|compan(?:y|ies)|team|offic
                 r"branch|entity|subsidiar(?:y|ies)|business|government|operations|citizens?|" \
                 r"residents?|employers?))"
 _REQUIRED = r"(?:required|mandatory|a must|must|essential|necessary|needed|obligatory)"
+# SCREEN-12 (21 Dec, PSI Polska): "language courses (English and German)" in the perks skipped
+# the job as German required. A language offered as courses or a benefit is not a requirement.
+_OFFERED = re.compile(
+    r"\b(?:courses?|lessons?|classes|tuition|tutoring)\b|\blanguage\s+(?:training|learning)\b"
+    r"|\btraining\s+in\s+(?:the\s+)?\w+\s+language\b|\bwe\s+offer\b|\bbenefits?\b|\bperks?\b"
+)
+# "English and German" counts only next to a word that asks for it ("fluent", "required",
+# "C1", "speaking"): "Fluent English and German required" is German.
+_ASKS = rf"(?:{_LEVEL}|{_REQUIRED}|fluently|proficien\w*|fluency|skills|spoken|written|" \
+        r"speak\w*|writing|communication|b2|c1|c2)"
 
 
 def _language_patterns(english: str, own: list[str]) -> list[re.Pattern[str]]:
@@ -42,7 +52,9 @@ def _language_patterns(english: str, own: list[str]) -> list[re.Pattern[str]]:
         re.compile(rf"\b{english}\s*(?:language)?\s*[(:\-]?\s*(?:at\s+)?(?:b2|c1|c2)\b"),
         re.compile(rf"\b(?:knowledge|command|fluency|proficiency)\s+(?:of|in)\s+(?:the\s+)?"
                    rf"{english}\b"),
-        re.compile(rf"\b{english}\s+(?:and|&)\s+english\b|\benglish\s+(?:and|&)\s+{english}\b"),
+        re.compile(rf"\b{_ASKS}\s+(?:\w+\s+){{0,2}}(?:{english}\s+(?:and|&)\s+english|english\s+"
+                   rf"(?:and|&)\s+{english})\b|\b(?:{english}\s+(?:and|&)\s+english|english\s+"
+                   rf"(?:and|&)\s+{english})\b\W{{0,3}}(?:\w+\s+){{0,2}}{_ASKS}\b"),
         *(re.compile(p) for p in own),
     ]
 
@@ -92,15 +104,40 @@ _TITLE_WORDS = {
 }
 
 
+def _counts(text: str | None) -> dict[str, int]:
+    words = canon(text).split()
+    return {lang: sum(w in stop for w in words) for lang, stop in _STOPWORDS.items()}
+
+
+# SCREEN-07 (14 Dec, Schuberg Philis): an advert written in Dutch ended with two English
+# diversity paragraphs, so its common words were 54 Dutch against 35 English and it was not
+# "written in Dutch". Line by line it was clear: 9 Dutch lines, 3 English ones.
+LINE_WORDS = 2  # a line with fewer common words says nothing about its language
+MIN_LINES = 3
+
+
+def _lines_in(text: str, lang: str) -> bool:
+    """Most lines of a text with line breaks are written in `lang`."""
+    mine = english = 0
+    for line in text.splitlines():
+        counts = _counts(line)
+        if counts[lang] >= LINE_WORDS and counts[lang] > counts["English"]:
+            mine += 1
+        elif counts["English"] >= LINE_WORDS and counts["English"] > counts[lang]:
+            english += 1
+    return mine >= MIN_LINES and mine >= 2 * english
+
+
 def written_in(text: str | None) -> str | None:
     """"Polish" or "Dutch" when the text is clearly written in it, else None."""
-    words = canon(text).split()
-    counts = {lang: sum(w in stop for w in words) for lang, stop in _STOPWORDS.items()}
+    counts = _counts(text)
     for lang in ("Polish", "Dutch"):
         if counts[lang] >= MIN_WORDS and counts[lang] >= 2 * counts["English"]:
             return lang
         if counts[lang] >= MIN_WORDS_SHORT and counts[lang] >= SHORT_LEAD * max(
                 counts["English"], 1):
+            return lang
+        if counts[lang] >= MIN_WORDS and _lines_in(str(text), lang):
             return lang
     return None
 
@@ -114,7 +151,8 @@ def title_written_in(title: str | None) -> str | None:
 
 
 def _required_segments(text: str) -> list[str]:
-    return [seg for seg in segments(text) if not _OPTIONAL.search(seg)]
+    return [seg for seg in segments(text)
+            if not _OPTIONAL.search(seg) and not _OFFERED.search(seg)]
 
 
 def title_language(title: str | None) -> str | None:
@@ -178,6 +216,20 @@ _NO_SPONSORSHIP = re.compile(
     rf"|\b{_EU}\s+(?:citizenship|nationality)\s+(?:is\s+)?(?:required|mandatory|needed|a must)"
     rf"|\b(?:only\s+(?:open\s+to\s+)?{_EU}\s+(?:citizens|nationals)"
     rf"|{_EU}\s+(?:citizens|nationals)\s+only)\b"
+    # SCREEN-02 (9 Dec, Schuberg Philis): "not able to consider candidates who are not living
+    # and working in the Netherlands. At this moment we are not providing relocation
+    # sponsorships" was Apply low: residents only is no sponsorship for you.
+    r"|\b(?:not\s+able\s+to|unable\s+to|cannot|can\s*not|can't|do\s+not|don't|will\s+not|"
+    r"won't)\s+consider\s+(?:candidates|applicants|applications)\s+(?:who|that)\s+"
+    r"(?:are|do)\s+not\s+(?:currently\s+|already\s+)?(?:living|live|residing|reside|based|"
+    r"located)\b"
+    r"|\b(?:only|exclusively)\s+(?:consider|accept|open\s+to)\s+(?:candidates|applicants|"
+    r"applications)\s+(?:who\s+are\s+)?(?:currently\s+|already\s+)?(?:living|residing|based|"
+    r"located)\s+in\b"
+    r"|\b(?:candidates|applicants|you)\s+(?:must|need\s+to)\s+(?:already|currently)\s+"
+    r"(?:live|reside|be\s+(?:based|living|residing|located))\s+in\b"
+    r"|\bnot\s+(?:providing|offering|able\s+to\s+(?:offer|provide))\s+(?:any\s+)?"
+    r"relocation\s+(?:sponsorships?|support|assistance|packages?)\b"
 )
 
 
@@ -213,6 +265,92 @@ def fully_remote(description: str | None) -> bool:
 NO_SPONSORSHIP = "No visa sponsorship"
 B2B_ONLY = "B2B only"
 FULLY_REMOTE = "Fully remote"
+LOCATION = "Location"  # SCREEN-02: the job is on site in another country
+
+# SCREEN-02 (9 Dec, Air Apps): the row said Amsterdam (the LinkedIn alert) and the description
+# "fully onsite position, based at our office in Lisbon". On-site places outside your
+# countries, as the description names them.
+ABROAD_PLACES: dict[str, tuple[str, ...]] = {
+    "Portugal": ("portugal", "lisbon", "lisboa", "porto"),
+    "Spain": ("spain", "madrid", "barcelona", "valencia", "malaga"),
+    "Germany": ("germany", "berlin", "munich", "hamburg", "frankfurt", "cologne"),
+    "France": ("france", "paris", "lyon"),
+    "United Kingdom": ("united kingdom", "london", "manchester", "edinburgh"),
+    "Belgium": ("belgium", "brussels", "antwerp"),
+    "Czechia": ("czechia", "czech republic", "prague", "brno"),
+    "Romania": ("romania", "bucharest", "cluj"),
+    "Italy": ("italy", "milan", "rome", "turin"),
+    "Switzerland": ("switzerland", "zurich", "geneva", "basel"),
+    "Austria": ("austria", "vienna"),
+    "Sweden": ("sweden", "stockholm"),
+    "Denmark": ("denmark", "copenhagen"),
+    "Norway": ("norway", "oslo"),
+    "Finland": ("finland", "helsinki"),
+    "Hungary": ("hungary", "budapest"),
+    "Greece": ("greece", "athens"),
+    "Bulgaria": ("bulgaria", "sofia"),
+    "Serbia": ("serbia", "belgrade"),
+    "Lithuania": ("lithuania", "vilnius"),
+    "Estonia": ("estonia", "tallinn"),
+    "Latvia": ("latvia", "riga"),
+    "India": ("india", "bangalore", "bengaluru", "pune", "hyderabad", "chennai", "mumbai"),
+    "United States": ("united states", "new york", "san francisco", "seattle", "austin"),
+}
+_ONSITE_WORDS = re.compile(r"\b(?:fully\s+)?on[\s-]?site\b|\boffice[\s-]based\b"
+                           r"|\bin[\s-]office\b|\bat\s+our\s+office\b")
+_ONSITE_AT = re.compile(
+    r"\b(?:based\s+(?:at|in|out\s+of)|located\s+(?:at|in)|work(?:ing)?\s+from|"
+    r"on[\s-]?site\s+(?:at|in)|offices?\s+in)\s+(?:our\s+|the\s+)?"
+    r"(?:(?:main\s+)?office\s+in\s+|offices\s+in\s+|hq\s+in\s+|headquarters\s+in\s+)?"
+    r"([a-z][a-z .'-]{1,40})")
+
+
+def onsite_abroad(description: str | None, country: str | None,
+                  city: str | None = None) -> str | None:
+    """The other country an on-site posting places the job in ("based at our office in
+    Lisbon" -> Portugal), or None. Only when the description says on site and does not name
+    the row's own city or country."""
+    if not description or not country:
+        return None
+    text = " ".join(description.lower().split())
+    if not _ONSITE_WORDS.search(text):
+        return None
+    own = [w for w in (city, country) if w and w.lower() not in ("remote", "")]
+    if any(re.search(rf"\b{re.escape(w.lower())}\b", text) for w in own):
+        return None  # "Lisbon or Amsterdam": your place is named too
+    for match in _ONSITE_AT.finditer(text):
+        phrase = f" {match.group(1)} "
+        for place, names in ABROAD_PLACES.items():
+            if place != country and any(f" {name} " in phrase or phrase.startswith(f" {name}")
+                                        for name in names):
+                return place
+    return None
+
+
+# SCREEN-07 (14 Dec, Schuberg Philis "Freelance Windows DevOps Engineer", "Contract: Freelance /
+# ZZP"): a freelance-only job was Apply normal. On a work permit you are employed, so a job
+# offered only as freelance (ZZP, contractor, interim) cannot be taken.
+FREELANCE_ONLY = "Freelance only"
+_FREELANCE_WORD = r"(?:freelance(?:r)?|zzp(?:'?er)?|self[- ]employed|interim|contractor)"
+_FREELANCE_TITLE = re.compile(rf"\b{_FREELANCE_WORD}\b")
+# Read on canon() text, where "Contract: Freelance / ZZP" is "contract freelance zzp".
+_FREELANCE_TERMS = re.compile(
+    rf"\b(?:contract(?:\s+type)?|type of contract|employment type|dienstverband|contractvorm"
+    rf"|soort contract)\s+{_FREELANCE_WORD}\b")
+# Employment offered too. Not "employment" alone: "equal employment opportunity" is in many
+# footers.
+_ALSO_EMPLOYED = re.compile(
+    r"\b(?:permanent|employment contract|contract of employment|full[- ]time employment"
+    r"|loondienst|vast(?:e)?\s+(?:dienstverband|contract|baan)|in dienst|payroll"
+    r"|fixed[- ]term)\b")
+
+
+def freelance_only(description: str | None, title: str | None = None) -> bool:
+    """The job is offered only as freelance work: its title or its contract line says so,
+    and the text names no employment as well ("freelance or permanent")."""
+    text = canon(description)
+    named = bool(_FREELANCE_TITLE.search(canon(title))) or bool(_FREELANCE_TERMS.search(text))
+    return named and not _ALSO_EMPLOYED.search(text)
 
 
 def cannot_take(country: str | None, description: str | None, salary: str | None = None,
@@ -225,6 +363,8 @@ def cannot_take(country: str | None, description: str | None, salary: str | None
         return f"{lang} required"
     if b2b_only(country, description, salary):
         return B2B_ONLY
+    if freelance_only(description, title):
+        return FREELANCE_ONLY
     if no_sponsorship(description):
         return NO_SPONSORSHIP
     if not remote_ok and fully_remote(description):
@@ -241,4 +381,5 @@ def skip_reason(label: str) -> str:
     changed here: the "No sponsorship" option is added to the column by hand)."""
     if label == NO_SPONSORSHIP:
         return NO_SPONSORSHIP_REASON
-    return label if label in (*LANGUAGE_REASONS, B2B_ONLY) else "Other"
+    # SCREEN-02 (9 Dec, Dot Collective): a remote job's Skip reason was "Other".
+    return label if label in (*LANGUAGE_REASONS, B2B_ONLY, FULLY_REMOTE, LOCATION) else "Other"

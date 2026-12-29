@@ -55,6 +55,10 @@ class Worker:
         """Run a job on the worker thread and wait for its result (or its exception)."""
         return self.submit(job).result(timeout=timeout)
 
+    def busy(self) -> bool:
+        """A job is running or waiting (FETCH-05: the instance must stay up meanwhile)."""
+        return self._queue.unfinished_tasks > 0
+
     def join(self) -> None:
         """Wait until every queued job is done (tests)."""
         self._queue.join()

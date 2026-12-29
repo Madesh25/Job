@@ -120,8 +120,10 @@ def _country_of(question: str) -> tuple[str, str | None]:
 def _same_names(question: str, country: str | None) -> list[str]:
     """The names a starter question saves together ("Expected salary", "Salary
     expectations", "Desired salary"), else the question alone."""
-    from jobengine.apply.starter import QUESTIONS
+    from jobengine.apply.starter import QUESTIONS, SALARY
 
+    if country and any(_key(n) == _key(question) for n in SALARY):  # /answer since SMALL-01
+        return list(SALARY)
     for q in QUESTIONS:
         if q.country == country and any(_key(n) == _key(question) for n in q.saves):
             return list(q.saves)
@@ -194,6 +196,17 @@ def saved_salary(state: Any, country: str | None) -> str | None:
                  if _key(r.get("q") or "") in names and r.get("a")), None)
 
 
+INTERVIEWS = ("Interview availability", "When are you available for interviews?")
+
+
+def saved_interviews(state: Any, country: str | None) -> str | None:
+    """Your saved interview availability (F25-02, 3 Dec: the pack said "Any time" from the
+    built-in answer while your /answer said weekdays 09:00 to 17:00 CET)."""
+    names = {_key(n) for n in INTERVIEWS}
+    return next((r["a"] for r in for_country(items(state), country)
+                 if _key(r.get("q") or "") in names and r.get("a")), None)
+
+
 def pack_lines(state: Any, country: str | None = None) -> list[str]:
     """The Apply pack part: your saved answers for a job in `country`, or a one-line hint
     how to add one."""
@@ -202,5 +215,26 @@ def pack_lines(state: Any, country: str | None = None) -> list[str]:
         return ["", "Your saved answers", "- none yet: a new form question? Save it once with "
                 "/answer <question> = <answer>"]
     lines = ["", "Your saved answers (/answers)"]
-    lines += [f"- {r['q']}{_place(r)} {r['a']}" for r in rows[-MAX_IN_PACK:]]
+    lines += [f"- {' / '.join(qs)}{_place(r)} {r['a']}" for qs, r in _merged(rows[-MAX_IN_PACK:])]
     return lines
+
+
+# F26-13 (7 Dec, Full test 1 D-02): the pack listed "Driving licence" and "Driver license",
+# "Current employer" and "Current company", each with the same answer.
+_SAME_WORDS = {"licence": "license", "driving": "driver", "company": "employer",
+               "organisation": "employer", "organization": "employer"}
+
+
+def _merged(rows: list[dict[str, str]]) -> list[tuple[list[str], dict[str, str]]]:
+    """Questions that ask the same with the same answer, as one line."""
+    out: list[tuple[list[str], dict[str, str]]] = []
+    seen: dict[tuple[str, str, str], int] = {}
+    for row in rows:
+        words = " ".join(_SAME_WORDS.get(w, w) for w in _key(row["q"]).split())
+        key = (words, (row.get("a") or "").strip().casefold(), row.get("country") or "")
+        if key in seen:
+            out[seen[key]][0].append(row["q"])
+            continue
+        seen[key] = len(out)
+        out.append(([row["q"]], row))
+    return out

@@ -134,11 +134,12 @@ careers site that links to no known ATS).
 
 | Source | Needs | Notes |
 |---|---|---|
-| Gmail alerts | `GMAIL_ALERTS_TOKEN_JSON_m02` and `GMAIL_ALERTS_TOKEN_JSON_mm` (madeshwaranm02 and madeshwaran.manikam, `gmail.readonly`; the old `GMAIL_ALERTS_TOKEN_JSON` is read as m02) | Both mailboxes are read; one failing is a note and the other is still read. Emails with the label `sweep.gmail.label` ("Job Alerts") or from a sender in `sweep.gmail.sender_boards`, last `sweep.gmail.days` (2) days, Spam included (23 Oct: Gmail put LinkedIn alerts in Spam; only labelled or known-sender emails are read there, and `/alertcheck` says which emails sit in Spam so you can add a "Never send it to Spam" filter). Board from the sender domain. Non-LinkedIn job links are followed to the real job page for its link and full description; LinkedIn links are never requested. `/alertcheck` shows each email. |
+| Gmail alerts | `GMAIL_ALERTS_TOKEN_JSON_m02` and `GMAIL_ALERTS_TOKEN_JSON_mm` (madeshwaranm02 and madeshwaran.manikam, `gmail.readonly`; the old `GMAIL_ALERTS_TOKEN_JSON` is read as m02) | Both mailboxes are read; one failing is a note and the other is still read. Emails with the label `sweep.gmail.label` ("Job Alerts") or from a sender in `sweep.gmail.sender_boards`, last `sweep.gmail.days` (3, the same window as `max_posted_age_days` 2: today and the 2 days before; 23 Nov: 2 days missed the alerts of 21 Nov morning after a weekend) days, Spam included (23 Oct: Gmail put LinkedIn alerts in Spam; only labelled or known-sender emails are read there, and `/alertcheck` says which emails sit in Spam so you can add a "Never send it to Spam" filter). Board from the sender domain. Non-LinkedIn job links are followed to the real job page for its link and full description; LinkedIn links are never requested. `/alertcheck` shows each email. |
 | Adzuna | `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | `pl` and `nl` only (Adzuna has no Ireland), at most `sweep.adzuna.max_calls_per_run` calls, split evenly between the countries (12 calls, 6 pages of 50 each by default) so every country is searched. The feed gives a snippet; the full text is read from the job page for jobs that may be saved. Predicted salaries are ignored. |
 | Jooble | `JOOBLE_API_KEY` (free, https://jooble.org/api/about) | Job search over many job boards, Ireland included. One call per country and term in `sweep.jooble` (3 x 4 = 12 calls). Board is the site Jooble found the job on when it is a known board (IrishJobs.ie, Indeed and so on, from `sweep.gmail.sender_boards`), else `Other`. The feed gives a snippet; the full text is read from the job page. Skipped without the key. |
 | NoFluffJobs | none | FETCH 4 (5 Oct): the public search page (`sweep.nofluffjobs`, newest first, `pages` pages per term, one request a second, robots.txt respected) carries its jobs as page data (`serverApp-state`): title, company, cities, posted date, salary. Poland. The description is read from the job page. A 403 or a changed page stops it quietly with a note in the summary. |
 | IamExpat | none | FETCH 7 (5 Oct): the IT and technology jobs page (`sweep.iamexpat`), because the site search ignores the search word. One request a sweep, robots.txt respected; the page data (Next.js `initialJobAds`) gives the newest 20 IT jobs with title, company, city, posted date, salary and a short description. Netherlands. Most titles are dropped by the title filter (on 5 Oct, 1 of 20 was a target role). A 403 or a changed page stops it quietly with a note. EURES was probed too and is not used: its search matches any one word and ignores the date filter (2 of 50 results were relevant). |
+| freehire.me | none | FETCH-29 (24 Dec, your approval): the public API of freehire.me (`sweep.freehire`, sweep/sources/freehire.py), its documented `GET /api/v1/agent/jobs/search` only, never its web pages; no key, no account, a generic User-Agent. One request per search term for Poland, the Netherlands and Ireland at once, the jobs of the last `posted_within_days` (3), newest first, 100 a page, a second page only when the first was full. Every job comes with its whole description ("found on freehire.me (Lever)"). Left out: a source in `skip_sources` (LinkedIn, JustJoin IT, pracuj.pl and the other blocked boards), a link on a blocked host, a closed job, no company name. Board Other; the URL is the freehire page, never opened (the page guard refuses it) and never applied through: the company's own page is looked up like for an alert job. A job already saved from a LinkedIn alert gets the text and no second row. Below 50 requests a minute; on HTTP 429 no more requests that /fetch; a failure never stops /fetch. Live on 24 Dec: 38 of 100 hits for "site reliability engineer" kept after the blocked sources, 5 after the title and place rules. |
 | ATS feeds | nothing | Every active Target Company on Greenhouse, Lever, SmartRecruiters, Workday, Ashby, Workable, Recruitee, Personio, Teamtailor (23 Oct), Avature, amazon.jobs, a SAP SuccessFactors job feed (Careers URL `https://<site>/services/rss/job/?locale=en_US`), a Phenom search page (`https://<site>/global/en/search-results`) or an Oracle Cloud HCM site (`https://<tenant>.fa.<region>.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_<n>`, or on the company's own domain, like Dell's `enterpriseplatform.dell.com/.../sites/careers`, whose host must be on `safety.allowed_hosts`). A Workday job listed without a place (Accenture) is placed by its detail call instead of being dropped. Companies in `sweep.ats.own_site_companies` (own job site, no public list: Google, Meta, Infosys, TCS, IBM, Microsoft and others; your choice C of 5 Oct) stay in Target Companies for contacts and referrals, are covered by your alerts, and are neither looked up nor listed under "No job board found": the summary shows one count line. An Oracle site whose location filter lists only its biggest places (JPMorgan: 40, all in the US) is asked for each country by name to find that country's filter id. Workday searches use the site's own country filter (Poland, the Netherlands, Ireland) when it has one: big sites otherwise filled the first page with jobs elsewhere (Accenture, HPE, Shell: 0 of 148, 91 and 40 on 5 Oct). The board comes from `Careers URL`, from the careers page it links to, from the company name on Greenhouse, Lever, SmartRecruiters or Ashby, or from `sweep.ats_boards`. A company whose Careers URL changed is checked again at the next `/fetch` (the weekly cache notes the link). A Workday search word the site refuses (Dell answered HTTP 422) only loses that word. Board is `Company site`. |
 
 A source whose secret is missing is skipped with a line in the summary; the run continues.
@@ -152,12 +153,25 @@ A source whose secret is missing is skipped with a line in the summary; the run 
 - SmartRecruiters: `api.smartrecruiters.com/v1/companies/{token}/postings`, then one detail call
   per posting that passed the filters, at most `sweep.ats.max_detail_calls` per run.
 - Workday (`<tenant>.<wdN>.myworkdayjobs.com/<site>`): the JSON search the career site itself
-  uses (`POST /wday/cxs/<tenant>/<site>/jobs`), once per `sweep.ats.search_terms` term, 20
+  uses (`POST /wday/cxs/<tenant>/<site>/jobs`), once per `sweep.ats.workday_search_terms` term, 20
   results each (`workday_pages_per_term` pages). Then one detail call per kept posting, at
   most `sweep.ats.workday_detail_calls` per run: full description, start date and location.
   A posting listed as "3 Locations" is kept only when its detail places it in an active
   country. Posting ID `workday-<tenant>-<last path part>`. Any `myworkdayjobs.com` subdomain is
   allowed through `safety.allowed_host_suffixes`.
+  Workday counts every company's site as one visitor (17 Nov): Workday is asked one request
+  at a time, a "too many requests" pauses it 30 s, and when that does not help twice it is
+  left alone for an hour. Since 19 Nov that hour covers job pages too (the job-link lookup
+  and the closed-job check), and a job page refused with HTTP 429 starts it.
+  LOG-08 (24 Nov): Workday still refused this PC on every `/fetch` (27 to 32 sites a day), so
+  it is asked far less. 3 search words per site (`workday_search_terms`, not the 8 of
+  `search_terms`); only `workday_sites_per_run` sites (10) per `/fetch`, the ones read longest
+  ago, each at most once in `workday_read_every_hours` (20; their jobs are saved for 20 days,
+  so nothing is lost); requests 3 s apart (was 0.5 s); and a refusal leaves Workday alone for
+  6 hours (was 1). That time is kept in Bot State (`workday.turns`, with when each site was
+  read), so the next `/fetch`, even after a restart, does not ask Workday again before then.
+  A site left for later is not listed as "Blocked us"; the `/fetch` message has one line,
+  "🏢 Workday: 10 of 35 sites read; 25 in the next runs", and the Error Log one row a day.
 - Workable (23 Oct): `apply.workable.com/api/v1/widget/accounts/{account}?details=true`, the
   public career widget (`apply.workable.com/<account>` or `<account>.workable.com` links).
 - Recruitee: `<company>.recruitee.com/api/offers/`, published offers only; a job both remote
@@ -313,6 +327,11 @@ row already in Notion, or as a better ranked new job in the same sweep, are not 
 so they do not use the daily 30. The summary counts them: `Same job in another city (not saved
 again): 7`.
 
+LOG-10 (24 Nov): a job left out for a reason (title, place, ...) is merged the same way. 19 Sii
+"Senior Technical Product Owner" postings in 19 cities were 19 "title not DevOps-type"; now they
+are 1 "title not DevOps-type" and 18 "same job in another city" (same company and title, same
+reason). The total left out stays the same.
+
 ## Restarting the bot during /fetch
 
 Telegram hands a message to the bot again when the bot stopped before it finished (Ctrl+C in
@@ -448,8 +467,13 @@ site (`src/jobengine/sweep/job_links.py`), newest first:
    the browser /dryrun uses; plain GETs only, never a site that refuses the bot). Opened
    there: short pages (little text or few links) and, since 4 Nov, any careers page that
    shows no job list (YachtCloud: big menus, the jobs come later by JavaScript); a long page
-   that already lists jobs is not. At most 2 per job and `max_rendered` (40, DEV 80) per
-   sweep: on 30 Oct CGI's long pages used 5 of 15 and the rest of the sweep had none. A jobs
+   that already lists jobs is not. At most 6 per job and `max_rendered` (150) per
+   sweep: on 30 Oct CGI's long pages used 5 of 15 and the rest of the sweep had none.
+   `browsers` (3) pages are open at the same time, each in its own browser (17 Nov,
+   measured: 26 pages in 15 s instead of 46 s, about 170 MB more memory per browser). A page
+   gets 60 s in all; a browser still busy then (20 Nov: Fortray's page never answered and
+   /fetch, and /end, waited for it) is left for the rest of the sweep, the others go on, and
+   closing waits at most 10 s per browser. A jobs
    box from another site inside the page (an iframe: Recruitee, Homerun, Personio ...) is
    read too, with its links made whole with the box's own site. A Workday link without its
    server part (`armacell.myworkdayjobs.com`, an address that does not exist) or with a
@@ -468,7 +492,10 @@ site (`src/jobengine/sweep/job_links.py`), newest first:
    it carries a job number of 5 digits or more), the text is at least as
    long as a full description and names the role; the description says "found by Google's copy of
    the company page". Never for a job whose job list was read without it (a ghost job).
-   One search from `max_searches`.
+   One search from `max_searches`. **Off since 20 Nov** (`sweep.job_links.google_copy:
+   false`, AI cost): Gemini gives "0 result links" for these searches, so Google's copy
+   found 0 of 26 jobs on 19 and 20 Nov while it was about half of each /fetch's Google
+   searches. Turn it on again when the /fetch log shows result links.
 3. Only when no careers page was found: one AI web search for the job itself (on 30 Oct it
    found nothing the careers page had missed, so the searches go to more companies).
 
@@ -482,8 +509,9 @@ for the same job never puts the LinkedIn link back. Only the exact title counts.
 no result is tried again after 14 days; a form behind a login or a captcha is still sent by
 you (the autopilot stops there and says so).
 
-- `sweep.job_links.max_rows` (40): rows looked at per sweep; `max_searches` (40): AI web
-  searches per sweep (a careers page or a job). The rows waiting are worked through over a
+- `sweep.job_links.max_rows` (80): rows looked at per sweep; `max_searches` (60): AI web
+  searches per sweep (a careers page or a job). Prod has the same limits as DEV since 28 Dec
+  (40 and 40 before), only `workers` stays 3 there. The rows waiting are worked through over a
   few fetches. A company without a job board found by its name, or without a careers page
   found, is not asked again for 14 days.
 - A careers page's job number and button text are not part of the title (2 Nov): "DevOps /
@@ -535,6 +563,211 @@ you (the autopilot stops there and says so).
   Adzuna's "(unknown)") gets a note once: its company's site cannot be checked. An
   Unscreened row is skipped; a screened row keeps its verdict. The summary lists them the
   first time ("Alert jobs without a company name"); /add brings one back with its link.
+
+## Jobs stay without a description although it is public (FETCH-18, 23 Dec)
+
+The testing chat found most new jobs without a description although the job is public on
+the company's site. What the look-up does now:
+
+1. Oracle job pages are read from the page's own data (they show no text without it).
+2. A row with only an alert snippet is looked up like a row with no description.
+3. A job list that refused the bot (403, 429) is tried again at the next two sweeps, and a
+   refused list is never a check, so the job is never called a ghost job for it.
+4. A careers page is followed further: up to 15 links, its next pages, and the homepage's
+   careers link when the saved one is a dead end. The best page found is kept.
+5. Eightfold job systems are read through their own job search.
+6. A careers page with a search box is searched for the role in the browser: the bot types
+   the role and presses Enter, never Submit or Apply.
+7. A job that is on no own site gets a copy from an allowed job board
+   (`sweep.job_links.copy_boards`, for reading only, never LinkedIn). The page says
+   "copy on {board}, for reading only", and the autopilot does not apply through it; a
+   likely ghost job keeps its warning on the desk card. Since FETCH-27 (24 Dec, your
+   approval) the boards are NoFluffJobs and freehire.me. freehire.me is asked through its
+   documented API only (`GET /api/v1/agent/jobs/search`, `description_format=text`, the
+   company and role in the row's country; sweep/freehire.py), never its web pages, with no
+   key or account and a generic User-Agent. A hit counts only with the same company, the
+   same title, the row's country and no other city, open, posted at most 60 days before the
+   job was found and from a source not in `sweep.freehire.skip_sources` (LinkedIn, JustJoin
+   IT, pracuj.pl and the other blocked boards); one from the company's job system (ats)
+   comes first, and two different jobs that fit leave it for /jd. The page says "copy on
+   freehire.me (Workday), for reading only (<freehire link>)". At most 50 requests a minute;
+   on HTTP 429 no more requests that /fetch; a failure never stops /fetch. Its own switch:
+   `sweep.freehire.enabled`.
+   FETCH-30 (24 Dec): freehire.me is asked first, for every waiting job of the last 14 days
+   (Unscreened, open, one of your countries, no full description yet; Adzuna, NoFluffJobs and
+   LinkedIn rows alike), right after the new jobs are saved and before the slow look-up
+   (sweep/freehire_pass.py): newest first, at most 80 requests and 120 seconds a /fetch, a
+   job without a result asked again after 2 days, never a row with its own job number
+   (`ats:` in Posting IDs). Still open counts: a hit from the company's own job system or site
+   (source_type ats or company) that freehire.me saw open in the last 14 days is taken
+   whatever its posting date; copies from other boards keep the 60 days. Names as job systems
+   write them count for an ats hit ("inetum2" is Inetum, "Soprasteria1" Sopra Steria;
+   "mobility" is Mobility Global only with the exact title and the row's city in its
+   location), and a "| 1" or "/ 1" title ending is left out, in the Dedupe key too.
+8. When the look-up gets better (`LOOKUP_VERSION`), the jobs still waiting are looked up
+   once more. The /fetch summary says "Full description for X of Y new jobs" and lists each
+   new job without one with its reason (up to 30; the Run Log page has them all).
+
+## The 90% description rate (FETCH-26, 24 Dec)
+
+Your go-live rule: at least 90% of the new jobs get a correct description. Every /fetch (the
+afternoon check too) ends with "Descriptions: X of Y new jobs. Last 7 days: Z% (A of B).
+Go-live needs 90%." and how many more are needed (sweep/jd_rate.py). The count is the new
+jobs each /fetch saved (they passed every scope rule), by the day they were found, kept in
+Bot State key `jd_rate`. The ones without a description are read again at the next /fetch
+(at most 60 pages), because the look-up, a copy board or your /jd can fill them later; a job
+deleted from Notion, Declined, Expired or skipped before it got one leaves the count. A
+description saved with /jd counts at once. /jd shows as many waiting jobs of those 7 days as
+are needed to reach 90% (at most 30, else the usual 5), best match first, each with its link,
+so you can answer with /jd <company link> (FETCH-21).
+
+## The job's own saved text and link (FETCH-22 part A, 24 Dec)
+
+- A full description from a later source (a NoFluffJobs copy, a company board, freehire.me)
+  is kept on a row seen so far only through alerts and snippet boards (gmail, Adzuna,
+  Jooble) whenever its page holds no full description yet. Before, it was kept only on an
+  empty page, so a snippet or a "Company site check" note made the bot drop it (Devire, Sii,
+  Reply Polska). A snippet still only fills an empty page.
+- The saved jobs that still wait are read newest first (sweep/backfill.py), so this week's
+  saved links (NoFluffJobs, Workable, a company page) are read before the old pile uses up
+  the pass.
+- "Its page could not be read" now says why: "(HTTP 403)", "(no answer)" or "(no job text
+  found on the page)".
+- LOOKUP_VERSION 12: the jobs still waiting are looked up once more.
+
+FETCH-22 part B (24 Dec): before any AI search for a company's careers page, the usual
+addresses are tried, free: careers.<name>.com, jobs.<name>.com and www.<name>.<pl|nl|ie>/careers.
+A guessed page counts only when it is a careers page and names the company in its text (a
+domain may belong to another firm with the same short name). A careers page that lists no
+jobs or not this one is no proof any more: the job itself is searched for, as long as the job
+has not used a search yet (one search a job, inside the AI money cap; 30 Oct had stopped
+this because it found 0 of 20, the November research found Nordea, Wageningen University and
+EPAM this way). LOOKUP_VERSION 13.
+
+FETCH-22 part C (24 Dec): the company is searched for as people name it: no region tag, legal
+form or branch words ("TOYOTA MOTOR EUROPE NV/SA ODDZIAŁ W POLSCE" is "TOYOTA MOTOR EUROPE",
+"Nordea Bank Abp" is "Nordea"); the same name is used for guessed addresses and for "its own
+domain". A careers site found by a search or a guess counts only when its own text names the
+company ("Capgemini Polska" is named "Capgemini"), because a site found by a short name may
+belong to another firm ('Link Group', 'TGS', 'Global Payments'; Robin AI is not Robin Radar).
+LOOKUP_VERSION 14.
+
+## Titles Adzuna rewrote (FETCH-23 part A, 24 Dec)
+
+Adzuna changes job titles, mostly in the Netherlands ("Azure Cloud Platform Engineer | Digital
+Transformation" for the ICC's "Cloud Platform Engineer (P-3)"). For an Adzuna row only, when no
+exact or close title fits, the main words are compared: the text after " - ", " | " or ": " and
+words in brackets are left out; one title's words must hold the other's with at most two more,
+none a level word, at least two in common, and the same level words ("Senior" never fits a
+plain title). It needs a second proof, the row's city in the job's place (job board) or on the
+job's page (careers page), and exactly one job may fit; two give nothing. Every other board
+keeps the exact title rule. LOOKUP_VERSION 15.
+
+FETCH-23 part B (24 Dec), board names guessed from the company (sweep/sources/ats.guess_slugs):
+the full name first ("Deloitte Netherlands" is deloittenetherlands), then the name with its
+noise words cut, then the cut name with the row's country ("Deloitte" in the Netherlands: also
+deloittenetherlands), at most 4 names. A slogan after a spaced dash ("MO4 - Setting New
+Offshore Standards") and the words Careers, Jobs, SE, AG and AB are no part of the name. A job
+system that answers HTTP 429, a server error or nothing makes the guess "not known": the
+company is not marked "no job board" for 14 days. LOOKUP_VERSION 16 (the old marks go).
+
+FETCH-23 part C (24 Dec), one job, two rows: a new posting joins an existing row in the same
+place that has a near spelling of the company ("Groupe SII" and "Sii"; one typing mistake in a
+name of six letters or more, "Rado Bank" for "Rabobank") and the same title words, in any order
+and with other signs ("Platform & DevOps Engineer" and "DevOps / Platform Engineer"), only when
+exactly one row fits. A title with other words ("Cloud Engineer - AWS" and "- Azure") stays its
+own row (sweep/runner.py, normalize.near_company).
+
+## Following a job list further (FETCH-24, 24 Dec)
+
+When the careers page opened but does not link the job, two cheap ways come before more pages
+and before the browser, once per job:
+
+1. The site's `sitemap.xml` (read once per site in a /fetch) and at most 3 child sitemaps named
+   for jobs; a small site without one (at most 3 children, atps.nl) is read whole. A page whose
+   address holds the row's title ("/jobs/2026/8102-platform-engineer") is opened and checked
+   like any job page: title, company, country, full text.
+2. The careers address with the title as its end ("/vacatures/platform-engineer-managed-
+   services"), checked the same way. Not from a homepage.
+
+A site that refused the bot (401, 403, 429) is asked nothing more. The browser no longer reads
+a list as soon as the page is quiet: it waits until at least three job titles are shown, at
+most 12 seconds after the page loaded (cyclad.eu, careers.telekom.com).
+
+The "Company site check" note now ends with what was read: "Pages read: <address>: HTTP 403;
+<address>: opened, 0 job titles; <address> (browser): opened, 12 job titles." So a wrong list
+can be told from a missing job.
+
+An address the bot only guessed (a sitemap, careers.<name>.com, the title as an address) that
+does not answer says nothing about the company's job list. From FETCH-22 B until this fix,
+a company without a careers.<name>.com was noted as "its job list did not answer the bot" and
+its jobs were looked up up to two more times. LOOKUP_VERSION 17.
+
+## More job systems (FETCH-25, 24 Dec)
+
+- Teamtailor and Recruitee on a company's own domain (Knauf IT `careerit.knauf.com`, Swisscom
+  `rotterdam.swisscom.com`): the address says nothing, so the page does (Teamtailor's career
+  site code; Recruitee's files together with `/o/<job>` links). The same public list is then
+  read on that domain: `/jobs.rss` and `/api/offers/`. Both sites' robots.txt allow it.
+- Uber (FETCH-37 C, 28 Dec): jobs.uber.com shows the jobs of an Oracle site, which is set in
+  `sweep.ats_boards`; Uber left `own_site_companies`. A name there without a country tag counts
+  for its "(NL)" and "(IE)" rows too.
+- Traffit (Nexio, Pekao CoNext, Square One): the careers page links to
+  `<company>.traffit.com/public/an/<id>`. Its public list for career pages
+  (`/public/job_posts/published`, documented by Traffit, no key) gives the newest 100 adverts
+  with their full text.
+- SuccessFactors career pages (Atos): no reader needed. FETCH-24 finds the job in the site's
+  `sitemap.xml` and opens its page; the feed address (`/services/`) is not allowed by that
+  site's robots.txt and is not used there.
+
+## What counts as a description (FETCH-33 A, 28 Dec)
+
+One rule everywhere, screening's own (`description()` in screen/runner.py): the text after the
+newest "Description source:" line, up to the bot's next note, at least
+`screening.full_min_chars`. Before, /fetch also counted its "Company site check" note, so a
+teaser of 424 characters was "full" (62% was really 47%). The first /fetch with this change
+counts the saved days of the last week again and reads the jobs marked as described
+(FETCH-28) once more.
+
+## Another address of the same company (FETCH-36, 28 Dec)
+
+- When the careers page found for a company does not open, `careers.<name>.com` and
+  `jobs.<name>.com` are tried once each (www.acuityinc.ie refused; the jobs are on
+  careers.acuityinc.com). A site that refused the bot is left alone as a whole: after a
+  refusal only another domain is tried. The page must name the company.
+- A short name in brackets is used for the guesses: "Energie Data Services Nederland (EDSN)"
+  gives vacatures.edsn.nl, werkenbij.edsn.nl, careers.edsn.com, jobs.edsn.com, and the
+  Recruitee list edsn.recruitee.com when its jobs state the same company.
+- Job cards: a link that holds the whole card (brunel.net) counts as its heading, else its
+  first line.
+- freehire.me is asked once more for every waiting job when the matching rules change
+  (`RULES` in sweep/freehire_pass.py).
+
+## The city in a title (FETCH-39, 28 Dec)
+
+When titles are compared, the job's own city is left out of both in every spelling
+`sweep.locations` knows ("Warsaw" for Warszawa, "The Hague" for Den Haag). Before, "DevOps
+Engineer - Warsaw" in Warszawa did not even match itself. The waiting jobs are looked up and
+asked at freehire.me once more.
+
+## FETCH-18 on real sites (FETCH-19, 23 Dec)
+
+The retest after FETCH-18 found 227 jobs still waiting. What changed:
+
+1. The page reader accepts JSON from the job systems' own calls (Oracle's detail call,
+   Eightfold's search). Oracle answered HTTP 406 without it.
+2. A careers page counts as the job's list only when it links at least one job of your kind
+   (`sweep.title_include`). A list of other jobs (Picnic's Dutch delivery and warehouse
+   pages) makes the job "could not be checked", never a ghost job. English lists are tried
+   first, and a careers page is saved only when it is such a list. The earlier ghost notes
+   are taken back once, and those jobs are looked up again.
+3. Jobs inside a careers page's own data (Next.js: `__NEXT_DATA__`, `self.__next_f`) are
+   read with the same title and place rules (Ubique Systems).
+4. When the look-up gets better, the saved jobs tried in the last 7 days are read again once.
+5. The new jobs of a /fetch are looked up first. The afternoon check (also `/runnow check`)
+   may go on with the jobs still waiting for `sweep.job_links.backlog_seconds` (450; a /fetch
+   keeps `max_seconds`, 150). The summary says "Own job link found: 2 of 13 looked up, 67
+   wait for the next /fetch".
 
 ## Closed jobs leave the list in every /fetch (10 Nov)
 
@@ -648,7 +881,8 @@ send weekly digests unless set to daily).
 
 ### Each source's results (13 Nov, fetch idea 4)
 
-/fetchreport ends with one line per source (the Board of every job in Notion): found >
+`/fetchreport sources` (or the button "Each source, all time"; until 23 Nov the end of
+/fetchreport) gives one line per source (the Board of every job in Notion): found >
 approved > applied > answered (a reply or a rejection), and interviews. Sources with fewer
 than 3 jobs are added up as "others". A source with many found and none approved is a
 candidate to drop, decided in FETCH 11 with live numbers.
@@ -686,9 +920,10 @@ to what each source read and nothing is dropped without a trace:
 
 The `/fetch` summary ends with one line per source ("Where the postings went"). Bot State
 `sweep.last_report` keeps the counts and up to 25 dropped jobs per source and reason (so every
-reason has examples); `/fetchreport` shows them by reason with the complete counts (5 jobs per
-reason), and `/fetchreport <word>` shows up to 40 jobs of the reasons or
-sources containing that word, for example `/fetchreport skill` or `/fetchreport adzuna`; the four biggest reasons also come as buttons under `/fetchreport`. The `/fetch` summary and the report count postings the same way (a job seen on two sites counts twice). Long answers arrive as several Telegram messages instead of being cut off. A job already in Notion whose company is an agency gets the agency flag on its next `/fetch` (its other flags stay).
+reason has examples). `/fetchreport` (23 Nov, your ask: short) gives the totals (read, new,
+seen before, left out), the new jobs per source and up to 8 reasons with their counts, no
+jobs; `/fetchreport <word>` shows up to 40 jobs of the reasons or
+sources containing that word, for example `/fetchreport skill` or `/fetchreport adzuna`; the four biggest reasons also come as buttons under `/fetchreport`. LOG-09 (24 Nov): with a word, the top block lists only the sources that match it; two words both have to match (`/fetchreport title adzuna`: Adzuna's title reason, all its kept jobs); and the last line says what is shown ("up to 40 jobs per reason, taken in turn from each source"; the report keeps 25 per source and reason, the counts are complete). The `/fetch` summary and the report count postings the same way (a job seen on two sites counts twice). Long answers arrive as several Telegram messages instead of being cut off. A job already in Notion whose company is an agency gets the agency flag on its next `/fetch` (its other flags stay).
 
 **Pracuj.pl cards (5 Oct).** A Pracuj.pl alert card reads "!" (badge), title, a badge
 line ("Najlepiej dopasowana", "Nowosc!", "Hit!", "Spiesz sie!", "Wyprzedz innych
@@ -731,6 +966,10 @@ Poland"); other card lines are searched too. Boards that only list one country
 (`sweep.gmail.board_country`: JustJoin IT, NoFluffJobs, Pracuj.pl, theprotocol.it, Bulldogjob
 for Poland; IrishJobs.ie, Jobs.ie, JobsIreland for Ireland; IamExpat and Nationale
 Vacaturebank for the Netherlands) give that country when a card names only a city or none.
+When no city of yours is found and the title or place names another country ("in Pune,
+IN", "Bangalore", ", US"), the job is left out as "country not active" (20 Nov: a JustJoin
+IT job in Pune, India was saved as Poland). A city of yours wins: "Dublin or London, UK" stays
+a Dublin job.
 23 Oct, more alert boards: Glassdoor (glassdoor.com, .nl, .ie, .co.uk), Solid.Jobs and
 RocketJobs (Poland), Welcome to the Jungle, Monsterboard (the Netherlands) and Recruit Ireland
 (Ireland). Their sites are on `sweep.fulltext.blocked_hosts` until their terms are checked
@@ -767,9 +1006,21 @@ in the /fetch summary.
 
 ## Scope and normalising
 
+- FETCH-26 parts C and D (24 Dec): titles with "Marketing" or "No Experience Required" are left
+  out; `sweep.title_exclude_at` leaves out a title at one company only (Arup, a building firm:
+  "site infrastructure"); `sweep.job_sites` names job boards that alerts give as the company
+  (Arbeitnow, DOU Polska ...): a new job of theirs is not saved, saved rows stay. A plural title
+  counts like the singular ("AKS Engineers").
+- A posting of the freehire.me source shorter than `screening.full_min_chars` is a teaser, not
+  a job (FETCH-33 B, 28 Dec: of 283 postings for one search term 101 were WhatJobs teasers).
+  The full advert of the same company, country and job is saved instead, as it is; without one
+  the teaser is left out: "Short teasers left out: N", names with `/fetchreport teaser`.
 - Titles must contain a `sweep.title_include` term and no `sweep.title_exclude` term, matched as
   whole words on the canonical title (so "Internal" does not match "intern"). Lead, Principal,
-  Staff, Manager and similar are dropped.
+  Staff, Manager and similar are dropped. LOG-07 (24 Nov): `ci cd`, `cicd`, `deployment
+  engineer`, `cloud security` and `mlops` were added, so CI/CD Engineer, AI Platform &
+  Deployment Engineer, Cloud Security Engineer and MLOps Engineer are kept (screening judges
+  each on its description); Security Engineer alone and Product Owner stay out.
 - Seniority: Junior (`junior`, `jr`), Mid (`mid`, `regular`, `medior`), Senior (`senior`, `sr`),
   else Unknown.
 - Years required: as posted, from the largest requirement in the description (`2-3 years`,
@@ -795,6 +1046,10 @@ in the /fetch summary.
 ## Dedupe and writing
 
 - Dedupe key: `company|title|city` (or country when there is no city), all canonical.
+  Adzuna's "@ Company" ending of a title, and the company's name at the end of the title
+  part, are left out (20 Nov audit: Sopra Steria's and Netflix's jobs from Adzuna were saved
+  a second time next to the LinkedIn and NoFluffJobs rows); rows saved before keep it in
+  their stored key and are found by the index all the same.
 - `Posting IDs` holds `source:id` values, comma separated, last 50 kept.
 - New key: a row with Company, Role, City, Country, Board, URL, Posted date, Salary, Seniority,
   Years required, Dedupe key, Posting IDs, First seen, Swept date, Times seen 1, Status New,
@@ -892,15 +1147,56 @@ reposts). With a daily cap set, jobs below the cut are not saved and the summary
 many, for example `Kept the best 30 of 142 new jobs (daily limit 30, 0 already added today).
 112 weaker matches were not saved.`
 
+### One job from several postings (FETCH-33 C, 28 Dec)
+
+When several postings of one /fetch are one job, the first names the row and the longest full
+description goes on its page, with the source it came from. A full text that comes after a
+teaser is also written to a job already saved.
+
 ### Reposting sites (4 Nov, your decision)
 
 Sites that post other companies' jobs as their own (Jobgether, JobLeads, Lensa,
-Talent.com, Jooble, WhatJobs ...; `sweep.reposters` in the config replaces the list) are not
+Talent.com, Jooble, WhatJobs, Txo PL ...; `sweep.reposters` in the config replaces the list) are not
 the employer. A job from one is never saved ("reposting site, not the employer" in the
 skipped counts), and one already in Notion with Status New or Screened is deleted (Notion
 keeps it in its trash for 30 days). One you approved or built a resume for stays. The
 /fetch summary lists them: "Deleted from Notion, posted by a site that reposts other
 companies' jobs".
+
+### A short name in brackets (FETCH-34, 28 Dec)
+
+"Energie Data Services Nederland (EDSN) B.V." and "Energie Data Services Nederland" are one
+company: a short name in brackets made of the first letters of the other words is left out
+when names are compared. Other text in brackets stays part of the name.
+
+### A freehire.me posting without a place (FETCH-41 A, 28 Dec)
+
+Some postings have no place in freehire.me's fields (SoftwareOne, Devops/Github consultant), and
+the country filter leaves them out. The one request a job gets now also asks for those
+(`regions=none`, 40 results). Such a posting counts only when its text has its own location line
+("Location: Netherlands, Amsterdam", also Office, Based in, Locatie, Lokalizacja) and that line
+names the row's city in any spelling, or its country when the row has no city. A place named for
+a visa, a language or another office proves nothing. A posting with any place field is judged by
+its fields, as before.
+
+### Workable's limit, and jobs that are open again (FETCH-40, 28 Dec)
+
+- The boards that are known (Careers URL, `sweep.ats_boards`, learned or found before) are read
+  first; names are guessed on the job systems after that. Workday's turn comes last, as before.
+- `apply.workable.com` gets one request every 1.2 seconds (`http.POLITE_HOSTS`), whoever asks.
+  After an HTTP 429 nothing is sent there before the time it asked for (Retry-After, at least
+  30 seconds: Workable also refuses with 0), and no name is guessed there any more in this
+  /fetch. A known board that was refused is asked once more at the end of the company sites; still refused, or a wait of more
+  than a minute: "Job boards that were busy ... read at the next /fetch", not "Blocked us".
+- "No board found" without Workable's answer is checked again after a day, not after a week.
+- An Expired job that the company's own board lists under exactly the row's title comes back:
+  Screened with a verdict, else New, with the board's link (sweep/reopen.py). Never one you
+  declined, applied to or marked "Skip as expired", nor one screened Skip. The clean-up of old
+  jobs leaves it while the board still lists it (7 days after the last time).
+- The bot's own Expired has the Skip reason Expired. A row without one stays Expired (it may be
+  your choice), except when its URL held several links: no check could open that.
+- A URL field holds one link. Of several in a saved row the first that opens stays, the others
+  go on the job's page.
 
 ### When the lookup gets better (4 Nov)
 
@@ -931,8 +1227,8 @@ words, even when they show only part of it (on 4 Nov the copy-only rule gave "no
 - `sweep.job_links.copy_model`: another Gemini for Google's copy; empty (the default) uses
   the fetch model. Tried on 4 Nov with `gemini-3.8-flash`: it made 20 to 78 Google searches
   a call (Gemini cannot be told a maximum), timed out or answered no JSON, and found no
-  more, so it is off again. Google's copy never falls back to Claude. `max_searches` in DEV is 150: a company can take three
-  searches now (careers page, job system, Google's copy).
+  more, so it is off again. Google's copy never falls back to Claude. `max_searches` in DEV was 150 (a company could
+  take three searches: careers page, job system, Google's copy); 60 since 20 Nov.
 - LOOKUP_VERSION 3: the next /fetch looks up again, once, the jobs not found before.
 
 ### Round 4 (4 Nov evening)

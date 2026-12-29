@@ -176,7 +176,10 @@ def test_the_leftover_run_spends_prospeo_credits_before_the_renewal():
 
     d.contacts.request = request
     [reply] = d.leftover_tick()
-    assert reply.text.startswith("Prospeo: 2 of your LinkedIn connections looked up (5 credits "
-                                 "left, new credits on")
+    assert reply.text.startswith("Leftover credits, Prospeo: 5 left before renewal, 2 used: 2 "
+                                 "connection(s) filled. New credits on")
+    from jobengine.contacts import leftover  # one line per account in the evening report
+
+    assert leftover.report_lines(d.state, d.today()) == [reply.text]
     assert d.leftover_tick() == []  # the balances are asked once a day
     assert [c for c in calls if "enrich" in c[1]] == [("prospeo", lookup.PROSPEO_ENRICH)] * 2

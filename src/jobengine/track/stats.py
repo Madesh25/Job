@@ -234,6 +234,6 @@ def board_text(jobs: Iterable[dict[str, Any]]) -> str:
         if r.interview:
             line += f", {r.interview} interview{'s' if r.interview != 1 else ''}"
         lines.append(line)
-    lines.append("A source with many found and none approved is a candidate to drop "
-                 "(decide in FETCH 11).")
+    lines.append("A source with many found and none approved is a candidate to drop: "
+                 "tell Claude Code which one to turn off.")
     return "\n".join(lines)

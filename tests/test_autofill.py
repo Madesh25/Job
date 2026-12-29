@@ -108,3 +108,12 @@ def test_autofill_in_the_bot_and_the_apply_pack(desk):  # noqa: F811
     code = next(text for text in sent if autofill.CODE_PREFIX in text)
     assert code.startswith("[LOCAL] " + autofill.HOW) or autofill.HOW in code
     assert autofill.decode(code)["fields"]["email"]
+
+
+def test_every_code_carries_the_bookmark_version():
+    """FEAT-03 (a) (8 Dec)."""
+    data = autofill.decode(autofill.code(S, ConfigStore.fake(), FakeBotState(), JOB))
+    assert data["v"] == autofill.BOOKMARK_VERSION
+    js = autofill.script()
+    assert "__VERSION__" not in js and "__OLD_BOOKMARK__" not in js
+    assert f"const VERSION = {autofill.BOOKMARK_VERSION};" in js

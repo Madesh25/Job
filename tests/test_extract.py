@@ -165,3 +165,19 @@ def test_relocation_support_alone_is_not_sponsorship():
         raw(sponsorship={"value": "stated_yes",
                          "quote": "Visa sponsorship is available for this role"}), jd)
     assert visa.sponsorship_value == "stated_yes" and "sponsorship" not in dropped
+
+
+def test_a_requirement_cut_mid_phrase_is_completed_from_the_description():
+    """AI-MIX-07 (8 Dec): MongoDB's gap "Kubernetes Operators or extending the"."""
+    from jobengine.screen.extract import phrase_text
+
+    jd = ("Nice to have: experience with Kubernetes Operators or extending the Kubernetes "
+          "API. We use Go.")
+    assert phrase_text("experience with Kubernetes Operators or extending the", jd) == \
+        "experience with Kubernetes Operators or extending the Kubernetes API"
+    assert phrase_text("Kubernetes in production", "Kubernetes in production and Terraform") \
+        == "Kubernetes in production"  # complete: kept as it is
+    assert phrase_text("cloud providers (AWS,", "cloud providers (AWS, GCP, Azure) a plus") == \
+        "cloud providers (AWS, GCP, Azure)"
+    assert phrase_text("Kubernetes Operators or extending the", "not in the text") == \
+        "Kubernetes Operators or extending"

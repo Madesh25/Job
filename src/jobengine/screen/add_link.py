@@ -9,6 +9,7 @@ Pure parts here; the desk (screen/desk.py) does the reads and writes.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -18,9 +19,11 @@ from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from jobengine.sweep import fulltext
+from jobengine.sweep import fulltext, page_data
 from jobengine.sweep.normalize import without_region
 from jobengine.sweep.sources.ats import Board, board_from_url, canon_name
+
+log = logging.getLogger("jobengine.screen")
 
 COUNTRIES = ("Poland", "Netherlands", "Ireland")
 # The ATS platform options of Target Companies; any other board is "Custom".
@@ -99,6 +102,29 @@ def greenhouse_api(url: str) -> str | None:
     return GREENHOUSE_JOB_API.format(token=match.group(1), job=match.group(2))
 
 
+GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
+GREENHOUSE_BOARD = re.compile(r"greenhouse\.io/([\w-]+)", re.I)
+HOST_NOISE = ("www", "careers", "career", "jobs", "job", "apply", "work", "join")
+
+
+def gh_jid_apis(url: str, careers_urls: list[tuple[str, str]]) -> list[str]:
+    """F26-07 (7 Dec, Full test 1 B-08): a company's own page for a Greenhouse job
+    (mongodb.com/careers/job/?gh_jid=8349259) names the job but not the Greenhouse board.
+    The API addresses to try, best first: the board of a Target Company (name, Careers URL)
+    named like the link's site, then the site's own name ("mongodb"). [] without gh_jid."""
+    match = GH_JID.search(url)
+    if not match:
+        return []
+    parts = [p for p in (urlsplit(url).hostname or "").lower().split(".")
+             if p not in HOST_NOISE]
+    label = parts[-2] if len(parts) >= 2 else (parts[0] if parts else "")
+    tokens = [board.group(1).lower() for name, careers in careers_urls
+              if label and re.sub(r"[^a-z0-9]", "", name.lower()).startswith(label)
+              for board in [GREENHOUSE_BOARD.search(careers or "")] if board]
+    tokens = list(dict.fromkeys([*tokens, label] if label else tokens))
+    return [GREENHOUSE_JOB_API.format(token=token, job=match.group(1)) for token in tokens]
+
+
 def closed_board_page(final_url: str) -> bool:
     """True when a job link ended on a Greenhouse board page with error=true: Greenhouse
     sends a closed job's link there (6-01, 11 Nov)."""
@@ -133,10 +159,65 @@ def textblocks_text(html_text: str) -> str:
     return textblocks.tidy(textblocks.text_of(BeautifulSoup(html_text, "html.parser")))
 
 
+def _stated_place(soup: BeautifulSoup) -> str:
+    """The place in the page's own fields when it has no JobPosting data: itemprop
+    addressLocality, SuccessFactors' jobGeoLocation ("Utrecht, NL") or itemprop streetAddress.
+    FETCH-39 B (28 Dec, careers.capgemini.com): "place not given" for a job in Utrecht."""
+    fields: tuple[dict[str, str], ...] = (
+        {"itemprop": "addressLocality"}, {"class": "jobGeoLocation"},
+        {"itemprop": "streetAddress"})
+    for attrs in fields:
+        found = []
+        for node in soup.find_all(attrs=attrs):
+            text = str(node.get("content") or "") or node.get_text(" ", strip=True)
+            found.append(" ".join(text.split()))
+        places = list(dict.fromkeys(t for t in found if t))
+        if places:
+            return " / ".join(places)
+    return ""
+
+
+def _itemprop_company(soup: BeautifulSoup) -> str:
+    """The employer in the page's schema.org attributes (SuccessFactors: <meta
+    itemprop="hiringOrganization" content="Acuity Inc.">), "" without one."""
+    node = soup.find(attrs={"itemprop": "hiringOrganization"})
+    if node is None:
+        return ""
+    name = node.get("content") or ""
+    if not name and node.get("itemscope") is None:
+        name = node.get_text(" ", strip=True)
+    return " ".join(str(name).split())
+
+
+_TITLE_PARTS = re.compile(r"\s*\|\s*|\s+[-\u2013\u2014]\s+")
+
+
+def title_without_company(title: str, company: str) -> str:
+    """The job title in a page title: its first part, after the company's name when that
+    comes first.
+    FETCH-35 B (28 Dec, EDSN): "Energie Data Services Nederland - Full stack DevOps engineer
+    (medior)" gave the company as the title. "" when nothing else is there."""
+    from jobengine.sweep.normalize import dedupe_company
+
+    own = dedupe_company(company)
+
+    def is_company(text: str) -> bool:
+        return bool(own) and dedupe_company(text) == own
+
+    text = " ".join((title or "").split())
+    while (cut := _TITLE_PARTS.search(text)) and is_company(text[:cut.start()]):
+        text = text[cut.end():]
+    text = text.split("|")[0].split(" - ")[0].strip()
+    return "" if is_company(text) else text
+
+
 def read_page(url: str, page: str) -> PageJob:
     """Title, company, place and description of a job page; empty fields when unknown."""
     soup = BeautifulSoup(page, "html.parser")
     job = PageJob(url=url, description=fulltext.extract(page))
+    title = page_data.drop_other_job(soup)  # FETCH-41 C: the data is about another job
+    if title:
+        job.title = title
     posting = _posting(soup)
     if posting:
         job.title = _text(posting.get("title"))
@@ -145,11 +226,16 @@ def read_page(url: str, page: str) -> PageJob:
         if posting.get("jobLocationType") == "TELECOMMUTE":
             job.location = f"{job.location} (Remote)".strip()
         job.valid_through = _text(posting.get("validThrough"))
+    if not job.location:
+        job.location = _stated_place(soup)
+    if not job.company:
+        job.company = _itemprop_company(soup) or _meta(soup, "og:site_name")
     if not job.title:
         title = _meta(soup, "og:title") or (soup.title.get_text() if soup.title else "")
-        job.title = title.split("|")[0].split(" - ")[0].strip()
-    if not job.company:
-        job.company = _meta(soup, "og:site_name")
+        job.title = title_without_company(title, job.company or company_from_host(url))
+    if not job.title:  # FETCH-35 B: only the company's name in the title: the page's heading
+        heads = [h.get_text(" ", strip=True) for h in soup.find_all("h1")]
+        job.title = heads[0] if len(heads) == 1 else ""
     if not job.company:
         job.company = company_from_host(url)
         job.company_from_link = bool(job.company)
@@ -204,13 +290,19 @@ def company_from_host(url: str) -> str:
     name = labels[-1] if labels else ""
     if not name or name in HOST_WORDS or name.isdigit():
         return ""
+    if len(name) <= 2:  # P8 / F25-21 (4 Dec): careers.ey.com gave "Ey": a two-letter name is EY
+        return name.upper()
     return name[:1].upper() + name[1:]
 
 
 # Legal forms the page's company name may carry (PwC: "PwC Advisory spółka z ograniczoną
 # odpowiedzialnością sp.k."); the Company cell keeps the name people use.
+# P27 / F25-33 (5 Dec): also the Polish forms "prosta spółka akcyjna" (ASTRAL FOREST PROSTA
+# SPÓŁKA AKCYJNA), "spółka jawna", "spółka partnerska" and their short forms.
 LEGAL_FORMS = re.compile(
     r"[\s,]+(?:sp\.?\s*z\s*o\.?\s*o\.?|spółka z ograniczoną odpowiedzialnością|"
+    r"prosta spółka akcyjna|spółka komandytowo-akcyjna|spółka jawna|spółka partnerska|"
+    r"p\.\s*s\.\s*a\.?|s\.\s*k\.\s*a\.?|"
     r"spółka komandytowa|spółka akcyjna|sp\.?\s*k\.?|sp\.?\s*j\.?|s\.\s*a\.?|"
     r"b\.\s*v\.?|n\.\s*v\.?|ltd\.?|limited|gmbh|inc\.?|plc|llc|dac|uc)\s*$", re.I)
 
@@ -237,6 +329,7 @@ def board_link(board: Board) -> str:
         "recruitee": f"https://{board.token}.recruitee.com/",
         "personio": f"https://{board.token}.jobs.personio.{board.site or 'de'}/",
         "teamtailor": f"https://{board.token}.teamtailor.com/jobs",
+        "traffit": f"https://{board.token}.traffit.com/career/",
         "eightfold": f"https://{board.host}/careers?domain={board.token}",
     }
     return links.get(board.ats, "")

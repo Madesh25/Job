@@ -280,12 +280,17 @@ def test_deploy_workflow_uses_wif_and_never_turns_dry_run_off():
     assert "--set-env-vars" not in text and "--update-env-vars" in text
     assert "workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}" in text
     assert "secrets." not in text  # nothing sensitive is needed by the workflow
-    assert flow["permissions"] == {"contents": "read", "id-token": "write"}
+    # DEPLOY-01: "actions: read" lists the CI runs, to find the newest commit that passed.
+    assert flow["permissions"] == {"contents": "read", "actions": "read", "id-token": "write"}
     # "on" is parsed as True by YAML 1.1.
     trigger = flow.get("on") or flow.get(True)
     assert trigger["workflow_run"]["workflows"] == ["CI"]
     condition = flow["jobs"]["deploy"]["if"]
     assert "vars.GCP_WIF_PROVIDER != ''" in condition and "'success'" in condition
+    # P29 (F25-35): a skipped pull-request run must never replace a waiting push deploy.
+    assert flow["concurrency"]["group"] == ("deploy-${{ github.event.workflow_run.event }}-"
+                                            "${{ github.event.workflow_run.head_branch }}")
+    assert flow["concurrency"]["cancel-in-progress"] is False
     # Every action is pinned to a full commit SHA.
     uses = re.findall(r"uses:\s*([^\s#]+)", text)
     assert uses and all(re.search(r"@[0-9a-f]{40}$", u) for u in uses), uses
@@ -313,9 +318,26 @@ def test_optional_secrets_are_mounted_only_when_they_exist():
     assert "JOOBLE_API_KEY=jooble-api-key" in dev
     for prod_only in ("prospeo", "tomba", "lusha"):
         assert prod_only not in dev, prod_only
+    # Gemini on Vertex AI (3 Dec): without the key Cloud Run has no Gemini at all.
+    assert "VERTEX_API_KEY=vertex-api-key" in prod and "VERTEX_API_KEY=vertex-api-key" in dev
     example = (ROOT / ".env.example").read_text(encoding="utf-8")
     for key in ("JOOBLE_API_KEY=", "GITHUB_TOKEN=", "LUSHA_API_KEY=", "PROSPEO_API_KEY="):
         assert key in example, key
+
+
+def test_every_optional_secret_is_in_terraform_and_the_docs():
+    """8 Dec: healthcheck-url was mounted by the prod deploy but missing from secrets.tf and
+    docs/deploy.md, so a Terraform apply or a new setup would not keep its access (as
+    gmail-mm-token before F27-06)."""
+    deploy = (ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+    names = {pair.split("=", 1)[1] for line in deploy.splitlines() if "OPTIONAL=" in line
+             for pair in line.split('"')[1].split()}
+    secrets_tf = (ROOT / "infra" / "terraform" / "secrets.tf").read_text(encoding="utf-8")
+    docs = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    assert "healthcheck-url" in names and "deepseek-api-key" in names
+    for name in sorted(names):
+        assert f'"{name}"' in secrets_tf, name
+        assert f"`{name}`" in docs, name
 
 
 def test_only_the_checked_sender_sends_drafts():
@@ -355,12 +377,23 @@ def test_only_the_form_bot_drives_a_browser():
 
 
 def test_the_page_reader_only_reads():
-    # self._thread.submit( hands a page to the browser thread; it is not a form submit.
-    text = (ROOT / PAGE_READER).read_text(encoding="utf-8").replace("self._thread.submit(", "")
+    # self._threads[n].submit( and thread.submit( hand a page to a browser thread (17 Nov,
+    # FEAT-01: one thread per browser); they are not a form submit.
+    text = (ROOT / PAGE_READER).read_text(encoding="utf-8")
+    text = text.replace("self._threads[n].submit(", "").replace("thread.submit(", "")
     assert FORM_BOT_FORBIDDEN.findall(text) == []
     assert re.findall(r"\.(?:fill|check|select_option|set_input_files)\(", text) == []
     assert 'page.route("**/*", form_bot._guard(self.s, refused))' in text  # no Sending
     assert "assert_page_fetch_allowed(url" in text
+    # FETCH-18 step 1.4 (the user's yes, 23 Dec): the one exception, SEARCH_JS, types only the
+    # role into a careers page's one visible job search box and sends Enter; never on a page
+    # with a password box or a captcha, never with two or more search boxes.
+    start = text.index('SEARCH_JS = r"""')
+    search = text[start:text.index('"""', start + len('SEARCH_JS = r"""')) + 3]
+    assert "setter.call(box, role);" in search and search.count("setter.call(") == 1
+    assert "input[type=password]" in search and "captcha" in search
+    assert "if (boxes.length !== 1)" in search
+    assert "page.evaluate(SEARCH_JS, role)" in text
 
 
 def test_the_form_bot_never_presses_a_button_or_submits():
@@ -371,10 +404,61 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     start = text.index('CHOOSE_JS = r"""')
     end = text.index('"""', start + len('CHOOSE_JS = r"""')) + 3
     choose, rest = text[start:end], text[:start] + text[end:]
+    # APPLY-06 (16 Dec, your OK): the second exception, STEP_JS, presses the one Next button of
+    # a form on several pages, never a button that says submit (or apply, send, finish,
+    # confirm), and nothing when such a button is on the page.
+    start = rest.index('STEP_JS = r"""')
+    end = rest.index('"""', start + len('STEP_JS = r"""')) + 3
+    step, rest = rest[start:end], rest[:start] + rest[end:]
+    # APPLY-15 (your decision, 21 Dec 19:55 IST): the third exception, OPEN_JS, on justjoin.it
+    # only: "Decline all" on the cookie banner and the job page's own "Apply" button (outside
+    # any form or dialog), which opens JustJoin IT's form dialog. Nothing else.
+    # APPLY-06 (your rule APPLY-16, 21 Dec): the fourth, ACCEPT_JS, presses the one Accept or
+    # I agree button of a notice page with no field to type in (Egnyte), on a residence step.
+    start = rest.index('ACCEPT_JS = r"""')
+    end = rest.index('"""', start + len('ACCEPT_JS = r"""')) + 3
+    accept, rest = rest[start:end], rest[:start] + rest[end:]
+    assert re.findall(r"\.click\(", accept) == [".click("]
+    assert "if (typed.length) { return ''; }" in accept
+    assert "if (hits.length !== 1) { return ''; }" in accept
+    assert "/^(i accept|accept|i agree|agree|accept and continue)$/i" in accept
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", accept)
+    start = rest.index('OPEN_JS = r"""')
+    end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
+    opener, rest = rest[start:end], rest[:start] + rest[end:]
     assert FORM_BOT_FORBIDDEN.findall(rest) == []
-    assert re.findall(r"\.click\(", choose) == [".click("]
+    # APPLY-15 retest (21 Dec): and inside the opened dialog, "Attach a message for the
+    # employer", which only shows the message box.
+    # APPLY-15 fourth retest (22 Dec): when the label press left the switch off, its own
+    # input (the label's control) is pressed once; never one that is on.
+    assert re.findall(r"\.click\(", opener) == [".click(", ".click(", ".click(", ".click("]
+    assert "knob.click();" in opener and "switched === 1 && knob && knob !== message" in opener
+    assert "if (on) {" in opener
+    assert "if (decline) { decline.click(); done.push('cookies declined'); }" in opener
+    assert "apply.click();" in opener and "if (pressed) {" in opener  # the page's Apply once
+    assert "message.click();" in opener and "b.type !== 'submit'" in opener
+    # APPLY-15 third retest (21 Dec 22:32 IST): the message switch is a label around a hidden
+    # input; it is pressed only while it is off, and only with exactly these words.
+    assert "/^attach a message( for the employer)?$/i" in opener
+    assert "if (!message) {" in opener
+    assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in opener
+    assert "!b.form && !b.closest('form, [role=dialog], dialog')" in opener
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent|checkbox",
+                         opener)
+    # APPLY-07 third retest (21 Dec, Workable): the dropdown box itself is clicked to open its
+    # list, only when it is an input with role combobox; then one of its options is clicked.
+    assert re.findall(r"\.click\(", choose) == [".click(", ".click("]
     assert "opts[i].click()" in choose and "role') === 'option'" in choose
-    assert not re.search(r"button|submit|Enter|\.press|keydown", choose, re.I)
+    assert ("if (el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox') "
+            "{ el.click(); }") in choose
+    assert not re.search(r"button|submit|Enter|\.press|keydown|dispatchEvent\(new MouseEvent",
+                         choose, re.I)
+    assert re.findall(r"\.click\(", step) == [".click("]
+    assert "if (press) { next[0].click(); }" in step
+    assert "!SUBMIT.test(words(b))" in step and "if (submit ||" in step
+    for word in ("submit", "apply", "send", "finish", "confirm"):
+        assert word in step.split("const SUBMIT", 1)[1].split(";", 1)[0]
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", step)
     assert 'context.route("**/*", _guard(' in text  # every request goes through the guard
     assert ".on = True" not in text  # only form_submit opens Sending
 

@@ -1,0 +1,28 @@
+Ben jij een ervaren Windows Engineer die liever automatiseert dan handmatig beheert? Krijg je energie van complexe infrastructuur, slimme automation en samenwerken met engineers die technisch de diepte ingaan? Voor een van onze klanten zoeken we een freelance Windows DevOps Engineer die helpt bij het bouwen, automatiseren en verbeteren van mission-critical infrastructuur.
+Je werkt in een team dat verantwoordelijk is voor zowel Windows als Linux. Met Ansible, PowerShell en GitLab automatiseer je infrastructuur, verbeter je deployments en bouw je aan betrouwbare, veilige en toekomstbestendige oplossingen.
+/ Wat ga je doen?
+• Windows Server-infrastructuur bouwen, beheren en verbeteren.
+• Windows-omgevingen automatiseren met Ansible en PowerShell.
+• DevOps- en GitOps-principes toepassen met GitLab.
+• Werken aan Active Directory en Identity & Access Management (IAM).
+• Samen met het team complexe infrastructuurvraagstukken oplossen en automatisering verder ontwikkelen.
+/ Wat breng je mee?
+We're looking for someone who has been there, built that, and knows how to make complex infrastructure work in production.
+Must-haves:
+• Sterke hands-on ervaring met Windows Server.
+• Gedegen kennis van Active Directory en IAM.
+• Ervaring met DevOps, GitOps en GitLab.
+• Aantoonbare ervaring met Ansible voor Windows-automatisering in combinatie met PowerShell.
+• Basiskennis van Linux.
+Mooi meegenomen:
+• Keycloak, OIDC, PKI en RDS.
+• Software packaging, deployment en Packer.
+• HA Clustering en SQL Server.
+• Networking, firewalls, Elasticsearch en Kubernetes.
+/ Praktische informatie
+• Contract: Freelance / ZZP
+• Inzet: Fulltime
+• Locatie: 2 dagen op ons kantoor in Best en 2 dagen bij onze klant in Zwolle.
+Everyone we work with and consider working with has a right to equal treatment. The hiring and appraisal process at Schuberg Philis is designed to be thorough and equitable, implementing fair payment, benefits, and opportunities across all demographics.
+
+It is our desire to be a company that brings together multiple nationalities, cultures, religions, genders, abilities, and talents within and across our teams. We welcome colleagues from diverse backgrounds to join Schuberg Philis and actively support diversity and inclusion in the tech industry.

@@ -72,8 +72,9 @@ def message(update_id, text, chat=CHAT):
     return {"update_id": update_id, "message": {"chat": {"id": int(chat)}, "text": text}}
 
 
-def test_healthz_says_only_ok():
-    r = Harness().http.get("/healthz")
+@pytest.mark.parametrize("path", ["/health", "/healthz"])
+def test_health_says_only_ok(path):
+    r = Harness().http.get(path)
     assert r.status_code == 200 and r.text == "ok"
 
 
@@ -200,7 +201,7 @@ def test_daily_task_sends_the_report(real_tasks_harness):
     http, telegram, _, _ = real_tasks_harness
     r = http.post("/tasks/daily", headers={"Authorization": "Bearer good"})
     assert r.status_code == 200 and r.json()["ok"] is True
-    assert telegram.sent[0].startswith("[LOCAL] Daily check 2026-10-15")
+    assert telegram.sent[0].startswith("[LOCAL] 📬 Daily check Thu 15 Oct")  # S10: short
     r = http.post("/tasks/digest", headers={"Authorization": "Bearer good"})
     assert telegram.sent[-1].startswith("[LOCAL] Weekly digest")
 

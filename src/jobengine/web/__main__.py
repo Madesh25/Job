@@ -7,13 +7,14 @@ import os
 
 import uvicorn
 
+from jobengine import logsetup
 from jobengine.main import banner
 from jobengine.settings import get_settings, use_local_time
 from jobengine.web.app import build_app
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logsetup.setup(logging.INFO)  # P17: JSON with a severity on Cloud Run
     s = get_settings()
     use_local_time(s)  # dates by your clock, not Cloud Run's UTC (Phase 23 2-05)
     print(banner(s), flush=True)

@@ -99,6 +99,7 @@ def test_jd_lists_every_board():
     waiting.note(d.state, ["pl-clean"], TODAY)
     d.repo.rows["pl-clean"]["Screen verdict"] = "Unscreened"
     d.repo.rows["pl-clean"]["Board"] = "Pracuj.pl"
+    d.repo.rows["pl-clean"]["Status"] = "New"  # LOG-03: only a New row waits for /jd
     text = d.waiting_list().text
     assert "(1 LinkedIn, " in text and "1 Pracuj.pl" in text
     assert "\nPracuj.pl:\n- " in text
@@ -109,7 +110,11 @@ def test_collect_counts_the_real_waiting_rows():
     assert summary.text().endswith("skipped).")
     d = make_desk()
     text = d._summary_text(ScreenSummary(waiting_for_jd=None))
-    assert "need the JD" in text and "0 waiting for JD" not in text
+    # F26-02: every /screen shows the one shared count (all days), as /next and /jd do.
+    from jobengine.screen.runner import waiting_for_jd
+
+    real = len(waiting_for_jd(d.repo, d.state))
+    assert real and f"{real} waiting for JD (all days)" in text and "0 waiting" not in text
 
 
 def test_screen_with_a_word_shows_the_forms():

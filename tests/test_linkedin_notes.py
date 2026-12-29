@@ -19,11 +19,16 @@ def test_notes_per_type_within_300_characters():
     assert "info@x.example" not in text  # no note for a mailbox
 
 
-def test_long_link_is_dropped_then_cut_at_a_word():
+def test_no_link_in_a_note_and_cut_at_a_word():
+    """P11 / F25-23 (4 Dec, your choice Y-6): no link in a connection note (you send it after
+    they accept), and no "(on your careers page)" left behind."""
     note = ln.note(ln.DEFAULTS["peer"], name="Kasia", role="Senior Platform Engineer",
                    company="Vistula Cloud", link="https://x.example/" + "a" * 250,
                    me="Madeshwaran")
-    assert "on your careers page" in note and len(note) <= ln.NOTE_LIMIT
+    assert "http" not in note and "careers page" not in note and "()" not in note
+    assert note.startswith("Hi Kasia, I am applying for the Senior Platform Engineer role at "
+                           "Vistula Cloud. I work")
+    assert len(note) <= ln.NOTE_LIMIT
     cut = ln.note("{first} " + "word " * 100, name="K", role="", company="", link="", me="")
     assert len(cut) <= ln.NOTE_LIMIT and not cut.endswith(" ")
 
@@ -49,10 +54,8 @@ def test_applied_only_when_the_job_is_applied_and_links_are_clean():
     applied = ln.note(ln.DEFAULTS["peer"], name="Kasia", role="SRE", company="Vistula",
                       link="https://careers.vistula.example/jobs/1?utm_source=x&id=7",
                       me="M", status="Applied")
-    assert applied.startswith("Hi Kasia, I applied for the SRE role at Vistula "
-                              "(https://careers.vistula.example/jobs/1?id=7).")
+    assert applied.startswith("Hi Kasia, I applied for the SRE role at Vistula. I work")
     approved = ln.note(ln.DEFAULTS["peer"], name="Kasia", role="SRE", company="Vistula",
                        link="https://www.adzuna.pl/details/123?utm_medium=api", me="M",
                        status="Approved")
-    assert approved.startswith("Hi Kasia, I am applying for the SRE role at Vistula "
-                               "(on your careers page).")
+    assert approved.startswith("Hi Kasia, I am applying for the SRE role at Vistula. I work")
