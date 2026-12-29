@@ -201,6 +201,10 @@ _NO_SPONSORSHIP = re.compile(
     r"|\b(?:visa\s+)?sponsorship\s+(?:is\s+)?(?:not|un)\s*(?:available|provided|offered|possible)"
     r"|\b(?:unable|not able|cannot|can\s*not|can't|do not|don't|will not|won't|does not|"
     r"doesn't)\s+(?:to\s+)?(?:offer\s+|provide\s+|support\s+)?(?:visa\s+)?sponsor"
+    # SCREEN-19 (29 Dec, EY Dublin: "Available for Work Visa Sponsorship: NO"): a label with
+    # the answer no. Never "Not stated", "No problem" or a yes after another no.
+    r"|\bsponsorship(?:\s+(?!no\b|not\b)[a-z]+){0,2}[\s*_]*(?::|=|\s[-\u2013]\s)[\s*_]*"
+    r"(?:(?:no|none)[\s*_]*(?=[.,;|)\]/\n]|$)|not\s+(?:available|provided|offered|possible)\b)"
     r"|\bwithout\s+(?:the\s+need\s+for\s+|requiring\s+)?(?:visa\s+|employer\s+)?sponsorship"
     rf"|\bmust\s+(?:already\s+)?(?:have|hold|possess|be)\s+(?:\w+\s+){{0,4}}{_WORK_RIGHT}"
     rf"|\b(?:eu|eea|eu/eea|eu\s+eea|european)\s+{_WORK_RIGHT}\s+(?:is\s+)?(?:required|mandatory|"
