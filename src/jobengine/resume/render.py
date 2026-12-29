@@ -187,6 +187,7 @@ def fit(
     *,
     restored: dict[str, list[str]] | None = None,
     needed: Iterable[str] = (),
+    full_labels: bool = False,
 ) -> FitResult:
     """Render and adjust until the page fits. Raises FitError when it cannot.
 
@@ -256,9 +257,33 @@ def fit(
         if m.fill < fill_min:
             raise FitError(f"the resume fills only {m.fill}% of the page (minimum "
                            f"{fill_min:g}%)", m.fill)
+    if full_labels:  # RESUME-13: last, so a long label never costs a row or a skill
+        for row in plan.skills_main + plan.skills_also:
+            short = row.label
+            for tail in _full_words(short):
+                row.label = f"{short} ({tail})"
+                html, m = run()
+                if not _overflow(m, fill_max):
+                    steps.append(f"full words: {row.label}")
+                    break
+                row.label = short
+                html, m = run()
     for step in steps:
         log.info("fit: %s", step)
     return FitResult(plan=plan, measure=m, html=html, steps=steps)
+
+
+def _full_words(label: str) -> tuple[str, ...]:
+    """The full words for a skills row, the best first, () when it needs none."""
+    text = label.casefold()
+    if "(" in text:
+        return ()
+    if "infrastructure as code" in text:
+        return ("IaC",)
+    if "ci/cd" in text:
+        return ("Continuous Integration / Continuous Delivery",
+                "Continuous Integration & Delivery")
+    return ()
 
 
 # ---------------------------------------------------------------- filename

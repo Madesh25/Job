@@ -50,8 +50,9 @@ def test_kind_words_go_next_to_their_skills_with_the_term_map_rows_too():
 def test_data_tools_go_to_the_databases_row():
     p = plan()
     place_keywords(p, REF, ["Dremio", "Hadoop", "Kafka", "Airflow", "MariaDB"])
-    assert rows(p)["Databases"] == ["PostgreSQL", "MySQL", "Dremio", "Hadoop", "Kafka",
-                                    "Airflow", "MariaDB"]
+    assert rows(p)["Databases"] == ["PostgreSQL", "MySQL", "Dremio", "Hadoop", "MariaDB"]
+    # RESUME-13 (29 Dec, Kaizo): Kafka and Airflow are Data skills, but no databases
+    assert rows(p)["Systems & Scripting"][-2:] == ["Kafka", "Airflow"]
 
 
 def test_a_cloud_never_goes_into_another_clouds_row():
