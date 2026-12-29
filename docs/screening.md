@@ -278,6 +278,10 @@ asks for more),
 `Visa flags`
 (merged, never removed), `Tech stack`, `Gaps`, and a body section:
 
+A list under "Języki" or "Languages" (SCREEN-21) counts too: a language without a level is asked for
+(`Language required` = Polish) and makes the job Needs review, with a line on the card; with B2 or
+more the job is skipped.
+
 ```
 Screening (V16, 2026-10-01)
 Strong | Kubernetes in production | Kubernetes

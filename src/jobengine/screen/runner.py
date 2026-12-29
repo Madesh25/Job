@@ -48,6 +48,7 @@ from jobengine.screen.gates import (
 from jobengine.screen.models import (
     Extraction,
     JobRow,
+    Language,
     ScreenResult,
     ScreenSummary,
     clean_gaps,
@@ -58,7 +59,7 @@ from jobengine.screen.tiering import build_matrix, contract_type, tier
 from jobengine.settings import ROOT_DIR, Settings
 from jobengine.sweep import fit
 from jobengine.sweep.dedupe import parse_posting_ids
-from jobengine.sweep.normalize import experience, years_low, years_required
+from jobengine.sweep.normalize import canon, experience, years_low, years_required
 from jobengine.track import day_ledger
 
 log = logging.getLogger("jobengine.screen")
@@ -219,10 +220,35 @@ def description(blocks: list[str], full_min: int = FULL_MIN_CHARS) -> tuple[str,
 # ---------------------------------------------------------------- what gets written
 
 
+# SCREEN-21 (29 Dec): a language the advert only lists ("Języki: Polski, Angielski"), without a
+# level: asked for, but no reason to skip the job; you read it yourself.
+LISTED = "listed"
+LISTED_NOTE = "the advert lists {} among its languages, without a level: read it yourself"
+
+
+def add_listed_languages(ext: Extraction, jd: str) -> str:
+    """Put the languages of the advert's own list in `ext`. Returns the note for a language
+    you do not speak ("" when there is none)."""
+    asked = []
+    for name, (level, line) in fit.listed_languages(jd).items():
+        mine = [x for x in ext.languages if x.language.strip().lower() == name.lower()]
+        if level == "":
+            for x in mine:  # the AI's "mandatory" from the bare line says no more than the line
+                if x.level == "mandatory" and canon(x.quote) == canon(line):
+                    x.level = LISTED
+        if not mine:
+            ext.languages.append(Language(language=name, quote=line, level={
+                "optional": "preferred", "strong": "mandatory"}.get(level, LISTED)))
+        if name != "English" and any(
+                x.level == LISTED for x in ext.languages if x.language.lower() == name.lower()):
+            asked.append(name)
+    return LISTED_NOTE.format(" and ".join(asked)) if asked else ""
+
+
 def language_required(ext: Extraction) -> str:
     langs = [(lang.language.strip().lower(), lang.level) for lang in ext.languages]
     for name, label in (("polish", "Polish"), ("dutch", "Dutch")):
-        if (name, "mandatory") in langs:
+        if (name, "mandatory") in langs or (name, LISTED) in langs:
             return label
     for name, label in (("polish", "Polish preferred"), ("dutch", "Dutch preferred")):
         if (name, "preferred") in langs:
@@ -494,6 +520,7 @@ class _Run:
         if dropped:
             log.info("%s: dropped %d unquoted values: %s", row.page_id, len(dropped),
                      ", ".join(dropped))
+        listed = add_listed_languages(ext, prepared.jd)
         matrix = build_matrix(ext, self.ref)
         result = ScreenResult(page_id=row.page_id, verdict="Skip", matrix=matrix,
                               extraction=ext, description_kind=prepared.kind,
@@ -522,6 +549,9 @@ class _Run:
             result.gaps.extend(missing)  # required tools you do not have: gaps, not a skip
             result.notes.extend(checks.notes)
             result.notes.extend(tiering.notes)
+            if listed:  # SCREEN-21
+                result.verdict = "Needs review"
+                result.notes.append(listed)
         if self.deps.write:
             found = contacts_to_find(self.config, self.s, result.verdict, row,
                                      self.deps.connections_at)
