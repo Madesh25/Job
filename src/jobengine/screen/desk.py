@@ -720,6 +720,9 @@ class Desk:
         # note says where it came from (for /health).
         self._permits: tuple[date, Any] | None = None
         self.permits_note = ""
+        # FETCH-42 B: one more round of the company look-up (sweep/runner.py look_up_waiting);
+        # None: not available here.
+        self.look_up: Callable[[Callable[[str], None]], Any] | None = None
         self.out_dir = ROOT_DIR / "out"
         # Cloud Run has no out/ folder (it lives on your PC): the copy kept in the repo,
         # config/ie_permits.xlsx, is read when out/ has none (Phase 24, 3 Dec).
@@ -6324,7 +6327,10 @@ def real_desk(s: Settings) -> Desk | None:
 
     desk.screen_check_table = screen_check_table(s, client)  # S3, 23 Nov
     from jobengine.sweep import boards
+    from jobengine.sweep import runner as sweep_runner
 
+    desk.look_up = lambda progress: sweep_runner.look_up_waiting(
+        s, sweep_runner.real_deps(s), state, date.today(), progress)
     desk.board_reader = lambda today, folder: boards.read_all(s, today, folder)
     from jobengine.sweep import sponsors
 

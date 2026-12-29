@@ -35,6 +35,8 @@ STEPS: dict[str, tuple[str, str]] = {
               "per run on Cloud Run, up to 3 on your laptop; dry run unless apply.submit is "
               "on)"),
     "check": ("Afternoon check", "/fetch and /screen of the new jobs"),
+    "lookup": ("Company look-up", "one more round for the jobs that wait for a description, "
+               "without a new search"),
     "daily": ("Daily check", "sent mails, replies, Applied from thank-you mails, follow-ups"),
     "report": ("Daily report", "the evening report, Telegram and email"),
     "nudge": ("Apply nudge", "the 22:00 message with the jobs ready to apply"),
@@ -43,7 +45,8 @@ ALIASES = {"health": "morning", "autoapply": "apply", "queue": "apply",
            "afternoon": "check", "today": "daily", "tracking": "daily", "evening": "report"}
 # The Notion Config switch of each step (off: the step runs now anyway).
 SWITCHES = {"morning": "schedule.health", "autopilot": schedule.SWITCH_KEY,
-            "apply": "apply.auto", "check": check.SWITCH_KEY, "daily": "schedule.tracking",
+            "apply": "apply.auto", "check": check.SWITCH_KEY, "lookup": check.SWITCH_KEY,
+            "daily": "schedule.tracking",
             "report": "schedule.report", "nudge": "schedule.nudge"}
 # What a step that ran and had nothing to send means.
 QUIET = {
@@ -54,6 +57,8 @@ QUIET = {
               "by hand)."),
     "check": ("Not run: a /fetch, /screen or /autopilot is running (try again when it ends), "
               "or /fetch is not available here."),
+    "lookup": ("No waiting job is left to look up, or a /fetch, /screen or /autopilot is "
+               "running."),
     "daily": "A quiet check: nothing new. Its Run Log row keeps what it looked at.",
     "report": "The report had nothing to send.",
     "nudge": "No job with a built resume waits to be applied (or /pause is on): no nudge.",
@@ -68,7 +73,8 @@ def step_of(args: str) -> str | None:
 
 
 def _on(config: Any, word: str) -> bool:
-    default = "false" if word in ("autopilot", "apply", "check") else "true"
+    default = "false" if word in ("autopilot", "apply", "check",
+                                         "lookup") else "true"
     value = str(config.get(SWITCHES[word]) or default).strip().lower()
     return value not in ("false", "off", "no")
 
@@ -88,6 +94,7 @@ def times(desk: Desk) -> dict[str, str]:
         "apply": (f"card {at(apply_today.TIME_KEY, apply_today.DEFAULT_TIME)}, "
                   "queue every 15 minutes"),
         "check": ", ".join(f"{t:%H:%M}" for t in check.times(desk)),
+        "lookup": "after the afternoon check",
         "daily": " and ".join(f"{t:%H:%M}" for t in timed.times(config)),
         "report": at(daily_report.TIME_KEY, daily_report.DEFAULT_TIME),
         "nudge": at(nudge.TIME_KEY, nudge.DEFAULT_TIME),
@@ -135,6 +142,8 @@ def run(desk: Desk, word: str, fetch: Fetch | None,
         return [*card, *desk.autoapply_tick(progress=progress)]
     if word == "check":
         return check.scheduled(desk, fetch, progress, force=True) or []
+    if word == "lookup":
+        return check.look_up(desk, progress, force=True) or []
     if word == "daily":
         return desk.tracking_tick(force=True)
     if word == "report":

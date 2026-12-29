@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any
 
@@ -255,6 +255,56 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
     finally:
         if browser is not None:
             browser.close()
+
+
+def _link_boards(s: Settings) -> tuple[str, ...]:
+    """The boards whose rows are looked up on the company's own site."""
+    boards = crossmatch.waiting_boards(
+        (s.sweep.get("gmail") or {}).get("sender_boards") or {},
+        fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
+    if freehire.enabled(s):  # FETCH-29: its rows link to freehire, never applied there
+        boards += (freehire_source.BOARD,)
+    return boards
+
+
+@dataclass
+class LookUp:
+    """One more round of the company look-up (FETCH-42 B)."""
+
+    looked_up: int = 0
+    found: list[str] = field(default_factory=list)
+    left: int = 0  # jobs of this round its time, searches or browser pages did not reach
+    more: bool = False  # another round has something to do
+
+
+def look_up_waiting(s: Settings, deps: SweepDeps, state: Any, today: date,
+                    progress: Progress | None = None) -> LookUp:
+    """FETCH-42 B (29 Dec): the jobs that wait for their company's page are looked up without
+    a new job search. On a day with 113 new jobs the /fetch reached 8 of 65. Each job once:
+    job_links remembers the ones it looked up. The jobs that got their description are listed
+    for the next /screen, and the 7-day rate counts them."""
+    out = LookUp()
+    say = progress or (lambda text: None)
+    if deps.repo is None or deps.links is None or not job_links.enabled(s):
+        return out
+    config = deps.config()
+    with_body: set[str] = set()
+    found = deps.links(deps.repo, config, state, today, _link_boards(s), with_body, say,
+                       deps.companies(), None)
+    out.found, out.left = list(found.labels), int(getattr(found, "again", 0))
+    out.looked_up = max(0, found.tried - out.left)
+    full_rows = found.tried >= int(job_links.settings(s).get(
+        "max_rows", job_links.DEFAULT_MAX_ROWS))
+    # A round that reached nothing would end the same way again.
+    out.more = out.looked_up > 0 and (out.left > 0 or full_rows)
+    if state is not None:
+        full_min = fulltext.Config.from_settings(s).full_min
+        try:
+            _find_described(deps.repo, state, with_body, today, full_min)
+            _description_rate(SweepSummary(), deps.repo, state, today, full_min)
+        except Exception:  # never lose the look-up over the counters
+            log.exception("the jobs of the look-up not counted")
+    return out
 
 
 NEW_READS = 80  # new jobs whose page is read at the end of /fetch (FETCH-18 step 3)
@@ -1164,11 +1214,7 @@ def run_sweep(
     waiting_why: dict[str, str] = {}  # FETCH-18 step 3: page id -> why it has no description
     if repo and deps.links is not None and job_links.enabled(s):
         try:
-            boards = crossmatch.waiting_boards(
-                (s.sweep.get("gmail") or {}).get("sender_boards") or {},
-                fulltext.blocked_hosts(s)) + crossmatch.SNIPPET_BOARDS
-            if freehire.enabled(s):  # FETCH-29: its rows link to freehire, never applied there
-                boards += (freehire_source.BOARD,)
+            boards = _link_boards(s)
             found = deps.links(repo, config, state, today, boards, with_body, say,
                                companies or deps.companies(), set(new_rows))
             summary.direct_links = found.labels
