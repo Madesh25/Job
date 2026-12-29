@@ -1774,6 +1774,75 @@ OPEN_JS = r"""
 """
 
 
+# APPLY-23 A (29 Dec, MORO on Workable): a cookie window with a dark layer lay over the form,
+# every click landed on the layer, and two required choice questions stayed empty ("the form did
+# not take the answer"). The fifth exception to "no click" (tests/test_repo_rules.py): the one
+# Decline or Reject button of a window that speaks of cookies. Never Accept, never "settings";
+# with no decline button nothing is pressed and the report says so.
+COOKIE_JS = r"""
+() => {
+  const words = n => (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+  const shown = n => !!(n.offsetWidth || n.offsetHeight || n.getClientRects().length);
+  const found = [], roots = [document];
+  while (roots.length) {
+    const root = roots.pop();
+    found.push(...root.querySelectorAll('button, [role=button]'));
+    root.querySelectorAll('*').forEach(n => { if (n.shadowRoot) { roots.push(n.shadowRoot); } });
+  }
+  /* the window of a button: the nearest box around it that speaks of cookies and holds no box
+     to type in (that would be the form) */
+  const cookies = b => {
+    for (let p = b.parentElement, d = 0; p && p !== document.body && d < 8;
+         p = p.parentElement, d++) {
+      if (p.querySelector('input[type=text], input[type=email], input[type=tel], ' +
+          'input[type=file], input:not([type]), textarea, select')) { return false; }
+      if (/cookie|ciasteczk/i.test(p.textContent || '')) { return true; }
+    }
+    return false;
+  };
+  const near = found.filter(b => shown(b) && cookies(b));
+  const DECLINE = new RegExp('^((decline|reject|deny|refuse)( all)?( cookies)?|' +
+    'odrzu[cć]( wszystkie)?|(alles |alle )?(weigeren|afwijzen))$', 'i');
+  const hits = near.filter(b => DECLINE.test(words(b)));
+  if (hits.length) { hits[0].click(); return 'declined'; }
+  const ACCEPT = /^(accept|allow|agree|zaakceptuj|akceptuj|accepteer|accepteren)\b/i;
+  return near.some(b => ACCEPT.test(words(b))) ? 'accept only' : '';
+}
+"""
+COOKIE_WAITS = 6  # looks after the press, STEP_MS apart, until the window is gone
+ACCEPT_ONLY = ("a cookie window with no Decline button lies over the form: nothing was pressed on "
+               "it, so choice questions may stay empty")
+
+
+def _decline_cookies(page: Any) -> str:
+    """"declined", "accept only" or "" (no cookie window)."""
+    try:
+        done = str(page.evaluate(COOKIE_JS) or "")
+        for _ in range(COOKIE_WAITS if done == "declined" else 0):
+            page.wait_for_timeout(COOKIE_WAIT_MS)
+            if not page.evaluate(LAYER_JS):
+                break
+        return done
+    except Exception as exc:  # the page went away: read as it is
+        log.info("dry run: cookie window not looked for: %s", exc)
+        return ""
+
+
+COOKIE_WAIT_MS = 300
+# A window that speaks of cookies still lies over the middle of the page (reads only).
+LAYER_JS = r"""
+() => {
+  for (let n = document.elementFromPoint(innerWidth / 2, innerHeight / 2), d = 0; n && d < 8;
+       n = n.parentElement, d++) {
+    if (n === document.body || n === document.documentElement) { return false; }
+    const st = getComputedStyle(n);
+    if (st.position === 'fixed') { return true; }
+  }
+  return false;
+}
+"""
+
+
 # APPLY-06 (your rule APPLY-16, 21 Dec 21:10 IST: accept a consent only when it is mandatory):
 # after the residence choice, Egnyte shows its data-processing notice with one "I Accept"
 # button and loads the form only once it is accepted. The fourth exception to "no click"
@@ -2517,6 +2586,14 @@ def _run(s: Settings, url: str, values: Mapping[str, str], saved: Sequence[Mappi
                     fields, blockers, result.title = _read_settled(page)
                 except Exception as exc:  # the page went away: read as it is
                     log.info("dry run: JustJoin IT form not opened: %s", exc)
+            if fields and not blockers:  # APPLY-23 A
+                cookie = _decline_cookies(page)
+                if cookie == "declined":
+                    step("cookies declined")
+                    result.first_step.append("cookies declined")
+                    fields, blockers, result.title = _read_settled(page)
+                elif cookie:
+                    result.first_step.append(ACCEPT_ONLY)
             first: list[Answer] = []  # APPLY-06: a step before the form (Jobvite)
             for _ in range(MAX_PAGES):
                 if blockers or not fields or application_form(fields):

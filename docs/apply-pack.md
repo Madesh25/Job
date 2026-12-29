@@ -119,6 +119,8 @@ message and is not stopped by /end.
 - **Never opened:** LinkedIn, http, IP addresses and private hosts
   (`safety.assert_page_fetch_allowed`, checked for every request of the page too).
 - **Captcha or login:** the dry run stops and says so; the bot does not go past it.
+- **Cookie window** (APPLY-23): the Decline or Reject button of a cookie window over the form is
+  pressed, never Accept. With no such button nothing is pressed and the report says so.
 - **Screenshots:** `out/dryrun/`, deleted 3 days after you approve the run, 7 days when you
   do not review it, never saved in Notion.
 - **Your review (step 3, `apply/form_review.py`):** under each report, **✅ Answers OK** and

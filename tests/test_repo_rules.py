@@ -423,6 +423,17 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     assert "if (hits.length !== 1) { return ''; }" in accept
     assert "/^(i accept|accept|i agree|agree|accept and continue)$/i" in accept
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", accept)
+    # APPLY-23 A (29 Dec): the fifth, COOKIE_JS, presses the Decline or Reject button of a window
+    # that speaks of cookies and holds no box to type in. No Accept button is ever pressed.
+    start = rest.index('COOKIE_JS = r"""')
+    end = rest.index('"""', start + len('COOKIE_JS = r"""')) + 3
+    cookie, rest = rest[start:end], rest[:start] + rest[end:]
+    assert re.findall(r"\.click\(", cookie) == [".click("]
+    assert "const hits = near.filter(b => DECLINE.test(words(b)));" in cookie
+    assert "if (hits.length) { hits[0].click(); return 'declined'; }" in cookie
+    pressed = cookie.split("const DECLINE", 1)[1].split(";", 1)[0]
+    assert not re.search(r"accept|allow|agree|ok\b|akcept|settings|save", pressed)
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", cookie)
     start = rest.index('OPEN_JS = r"""')
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]
