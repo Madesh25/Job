@@ -79,6 +79,8 @@ def privacy_box(a: Answer, allowed: bool) -> bool:
     """A required privacy consent box the bot may tick (with Config apply.tick_privacy), or
     JustJoin IT's Rocket ID box (APPLY-15)."""
     label = norm(a.field.label)
+    if a.source == "consent" and a.field.kind != "checkbox":
+        return allowed  # APPLY-23 C: a mandatory consent in a dropdown
     if a.field.kind != "checkbox":
         return False
     if ROCKET_ID.search(label):
