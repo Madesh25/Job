@@ -89,6 +89,7 @@ class AuditInput:
     boards: Mapping[str, Any] | None = None  # sweep/board_watch.py, the last board check
     # F26-13: Error Log rows of the week by Level (None: no Error Log here)
     error_rows: Mapping[str, int] | None = None
+    ways: Mapping[str, int] = field(default_factory=dict)  # APPLY-25: "Autopilot" -> jobs
 
 
 @dataclass
@@ -229,6 +230,24 @@ def settled(jobs: Iterable[dict[str, Any]], today: date) -> Funnel:
     return funnel
 
 
+def way_lines(ways: Mapping[str, int], week: Mapping[str, float]) -> list[str]:
+    """APPLY-25: who fills the forms of this week's jobs, and how the bot's forms went."""
+    from jobengine.apply.form_finder import AUTOPILOT, WAYS
+
+    out = []
+    total = sum(ways.values())
+    if total:
+        out.append("- Who fills the form (this week's jobs to review): "
+                   + ", ".join(f"{w} {ways.get(w, 0)}" for w in WAYS)
+                   + f"; the autopilot share is {pct(ways.get(AUTOPILOT, 0) / total)}")
+    done, partly, blocked = (int(week.get(f"autopilot.{k}", 0))
+                             for k in ("complete", "partly", "blocked"))
+    if done + partly + blocked:
+        out.append(f"- Autopilot forms filled completely: {done} of {done + partly + blocked} "
+                   f"({partly} partly, {blocked} blocked). The goal is 8 to 9 of 10.")
+    return out
+
+
 def scorecard(data: AuditInput, monday: date, sunday: date) -> tuple[list[str], dict[str, Any]]:
     week = _ledger_sum(data.ledger, monday, sunday)
     applied = sum(1 for v in data.jobs if _between(v.get("Applied date"), monday, sunday))
@@ -253,6 +272,7 @@ def scorecard(data: AuditInput, monday: date, sunday: date) -> tuple[list[str], 
         f"{_n(week.get('mails_sent', 0))} mails sent, {_n(week.get('replies', 0))} replies, "
         f"AI about ${week.get('cost', 0):.2f}",
     ]
+    lines += way_lines(data.ways, week)
     props = {"Applied": applied, "Replies": int(week.get("replies", 0)),
              "Interviews": interviews, "Reply rate": round(group.rate, 4),
              "Mails sent": int(week.get("mails_sent", 0)), "AI cost": round(week.get("cost", 0), 2)}

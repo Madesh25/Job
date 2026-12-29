@@ -121,7 +121,8 @@ def test_the_choice_is_read_from_notion_once():
     d._choice = None
     count = Counter(d)
     d.pending()
-    assert count.calls.count("get") <= 2  # the choice, and the jobs noted without a page
+    # the choice, the jobs noted without a page, and who fills the forms (APPLY-25)
+    assert count.calls.count("get") <= 3
 
 
 def test_more_uses_the_list_too():

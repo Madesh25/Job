@@ -450,7 +450,8 @@ def test_pending_shows_one_card_in_rank_order(desk):
     # S11: the short card; More shows the full one.
     assert ("Apply high\nTulip Data B.V., Cloud Engineer\n📍 Utrecht, Netherlands\n"
             "Gaps: Java services\nWhy: strong on AWS, Terraform and Kubernetes; "
-            "sponsorship stated\nhttps://jobs.example.com/nl-sponsor-yes") in text
+            "sponsorship stated\n✋ By hand: company site, form not tested yet\n"
+            "https://jobs.example.com/nl-sponsor-yes") in text
     assert "Match: " not in text
     assert ("2 jobs need the JD, all days (1 LinkedIn, 1 Company site); 1 of the last 3 days: "
             "/jd") in text  # LOG-03: the scope is named
