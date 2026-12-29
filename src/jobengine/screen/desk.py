@@ -72,6 +72,7 @@ from jobengine.screen.runner import (
     job_row,
     only_introduction,
     pending_rows,
+    says_more,
     scope_text,
     screen_one,
     screen_pending,
@@ -5262,15 +5263,21 @@ class Desk:
         assert self.repo is not None
         self.captures.clear()
         full_min = int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS))
-        _old, kind = description(self.repo.read_body(row.page_id), full_min)
+        body = self.repo.read_body(row.page_id)
+        _old, kind = description(body, full_min)
+        same_intro = not says_more(body, job.description)  # SCREEN-20
         values = self.repo.get_values(row.page_id) or {}
         name = f"{row.company}, {plain_role(row.role, row.company)}"
-        if kind == "full":  # the same link twice: nothing changes
+        if kind == "full" or same_intro:  # the same link twice: nothing changes
             second = self._second_copies(row, final, job, city)
             verdict = str(values.get("Screen verdict") or "Unscreened")
             if verdict != "Unscreened":
                 return [Reply(jd_link.HAS_IT.format(company=row.company, title=row.role,
                                                     chars=len(_old), verdict=verdict)), *second]
+            if same_intro:
+                return [Reply(f"{name}: this page shows the same introduction again, without any "
+                              "requirement. The job waits for a longer text: paste the full "
+                              "description after /jd. Nothing changed."), *second]
             return [Reply(f"{name} has its description already. Screening it now..."),
                     Reply(self.screen(row.page_id)), *self._card_for(row.page_id), *second]
         old_url = str(row.url or "")

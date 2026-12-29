@@ -111,3 +111,17 @@ def test_the_day_rate_moves_a_job_once():
     jd_rate.mark_without(state, "a", TODAY)
     jd_rate.mark_without(state, "a", TODAY)
     assert jd_rate.counts(state, TODAY) == (1, 3)
+
+
+def test_jd_with_the_same_link_does_not_write_the_introduction_again():
+    from test_jd_company_link import WORKABLE, WORKABLE_PAGE, desk_with, waiting_row
+
+    d = desk_with({WORKABLE: WORKABLE_PAGE})
+    d.jd(WORKABLE)  # the fake AI finds no requirement
+    row = waiting_row(d)
+    assert only_introduction(row["body"])
+    row["Screen verdict"] = "Unscreened"
+    body = list(row["body"])
+    [reply] = d.jd(WORKABLE)
+    assert "without any requirement" in reply.text and "Nothing changed." in reply.text
+    assert waiting_row(d)["body"] == body
