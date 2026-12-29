@@ -18,6 +18,7 @@ from jobengine.bot_state import BotState
 from jobengine.config_store import ConfigStore
 from jobengine.gmail_client import TrackGmail
 from jobengine.llm import LLMClient
+from jobengine.logsetup import mask_emails
 from jobengine.mail import send_guard
 from jobengine.mail import sender as mail_sender
 from jobengine.mail.compose import ComposeError
@@ -721,7 +722,7 @@ def draft_followups(run: Run, report: DailyReport) -> None:
         if all(run.jobs.get(j, {}).get("Status") in JOB_TERMINAL for j in jobs):
             continue  # I4: the job was rejected (or closed): no follow-up to its contacts
         if run.dry or not run.deps.write:
-            log.warning("DRY RUN: would draft a follow-up for %s", c.get("Email"))
+            log.warning("DRY RUN: would draft a follow-up for %s", mask_emails(c.get("Email")))
             report.followups_dry.append(name)
             continue
         templates = templates if templates is not None else run.deps.templates()

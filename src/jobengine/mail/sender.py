@@ -30,6 +30,7 @@ from typing import Any
 from jobengine.bot_state import BotState
 from jobengine.drive_client import DriveError
 from jobengine.gmail_client import GmailError
+from jobengine.logsetup import mask_emails
 from jobengine.mail import preflight, send_guard, timing, warmup
 from jobengine.mail.drafter import (
     DraftsResult,
@@ -270,12 +271,13 @@ def send_checked(deps: MailDeps, state: BotState | None, drafts: DraftsResult) -
                                  f"{attachment[0]}{size}" if attachment else "none",
                                  KIND.get(line.template, "mail"))
             if gmail is None:
-                log.warning("DRY RUN: would send the draft to %s", mail.to)
+                log.warning("DRY RUN: would send the draft to %s", mask_emails(mail.to))
                 result.sent.append(sent_line)
                 continue
             sent = gmail.send_draft(line.draft_id)
         except Exception as exc:  # Gmail refused this one: it stays a draft
-            log.warning("sending to %s failed: %s", line.email, exc)
+            log.warning("sending to %s failed: %s", mask_emails(line.email),
+                        mask_emails(exc))
             result.kept.append(f"{who}: Gmail refused it ({exc})")
             continue
         used += 1
@@ -474,7 +476,7 @@ def send_item(deps: MailDeps, state: BotState | None, config: Any, now: datetime
     try:
         sent = gmail.send_draft(item.draft_id)
     except Exception as exc:  # Gmail refused it: it stays a draft
-        log.warning("sending to %s failed: %s", item.to, exc)
+        log.warning("sending to %s failed: %s", mask_emails(item.to), mask_emails(exc))
         timing.remove(state, item.draft_id)
         return f"Not sent, kept as a draft: {item.name}: Gmail refused it ({exc})."
     timing.remove(state, item.draft_id)
