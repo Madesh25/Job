@@ -33,6 +33,7 @@ from jobengine.sweep import (
     fakes,
     filter_watch,
     fit,
+    form_employers,
     freehire,
     fulltext,
     inbox_tidy,
@@ -142,6 +143,9 @@ class SweepDeps:
     closed_json: Callable[[str], Any] | None = None
     # FETCH-43: the table "JD research" (the work list). None: not written here.
     research: Callable[[], Any] | None = None
+    # FETCH-44: (bot_state, keep, today) -> labels: the job lists of suggested companies on a
+    # form system the autopilot can fill. None: not looked for.
+    employers: Callable[..., list[str]] | None = None
 
 
 def fake_deps(s: Settings, repo: JobsRepo | None = None) -> SweepDeps:
@@ -193,6 +197,12 @@ def real_deps(s: Settings) -> SweepDeps:
         closed_page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
         closed_json=lambda url: http.get_json(url, s=s),
         research=lambda: jd_research_table(s, client),
+        employers=lambda state, keep, today: form_employers.look(job_links.Deps(
+            s=s, repo=None, page=fulltext.page_getter(s),  # type: ignore[arg-type]
+            get=lambda url, params: http.get_json(url, params=params or None, s=s),
+            feed=lambda url: http.get_page(url, s=s, accept_feed=True,
+                                           blocked=fulltext.blocked_hosts(s)),
+            state=state, today=today), keep),
     )
 
 
@@ -1181,6 +1191,12 @@ def run_sweep(
             summary.site_missed = found.missed[:discover.MAX_MISSED]
             job_links.note_incomplete(state, found.missed_companies, today)
             summary.new_companies = discover.record(state, found, today)
+            if deps.employers is not None:  # FETCH-44
+                say("Looking for companies with a form the autopilot can fill")
+                # keep() also counts what it drops, for the weekly audit: not wanted here
+                summary.form_employers = deps.employers(
+                    state, lambda title, location: not title_scope(title, rules)
+                    and place_allowed(*place(location, rules), active, rules), today)
         except Exception:  # never fail a sweep over the suggestions
             log.exception("company discovery failed")
     if auto_boards.enabled(s):

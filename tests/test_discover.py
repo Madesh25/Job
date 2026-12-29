@@ -97,8 +97,8 @@ def test_newcompanies_adds_or_turns_down_one_at_a_time():
         "\U0001F50E New company 1 of 2: Nova Systems",
         "Jobs seen (Poland, Netherlands): DevOps Engineer; Cloud Engineer",
         "Found through: Jooble, LinkedIn",
-        "Job board: Greenhouse, https://boards.greenhouse.io/novasystems (every /fetch can "
-        "read it)"]
+        "Form: Greenhouse, the autopilot can fill it. Its own job list: "
+        "https://boards.greenhouse.io/novasystems"]
     add, no, everyone = card.buttons
     assert add[0] == "Add to Target Companies" and no[0] == "Not interested"
     assert everyone == ("Add all 2", "da:all")

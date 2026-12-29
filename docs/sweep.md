@@ -1202,6 +1202,17 @@ waits for `/jd` is in the Notion table "JD research: why the description was not
   Unscreened, it waits for a longer text, and the 7-day rate does not count it.
 - The `/fetch` report counts all new jobs and gives every reason (before: the first 80 and 30).
 
+### Employers whose form the autopilot can fill (FETCH-44, 29 Dec)
+
+After a `/fetch` the companies behind job board copies (the open `/newcompanies` suggestions) are looked
+for on Greenhouse, Lever, Ashby, Recruitee, Teamtailor, Workable and Personio
+(`sweep/form_employers.py`). A list counts only when it has one of the jobs seen for the company, with
+the same title in the same country. `/newcompanies` names the form system and the open jobs that fit,
+and shows these companies first after the visa sponsors; adding stays your tap. At most 12 companies
+or 60 seconds a `/fetch`; a company without a list is asked again after 14 days. `/pending` shows an
+Autopilot job first inside the same verdict, and the weekly audit has the autopilot share of this week
+and of the week before.
+
 ### Workable's limit, and jobs that are open again (FETCH-40, 28 Dec)
 
 - The boards that are known (Careers URL, `sweep.ats_boards`, learned or found before) are read
