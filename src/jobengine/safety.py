@@ -179,6 +179,12 @@ def jd_research_write_target(s: Settings) -> str | None:
     return s.notion_read.get("jd_research") if s.app_env in ("dev", PROD) else None
 
 
+def bills_write_target(s: Settings) -> str | None:
+    """"Bills and expiry dates" (REMIND-01), your request of 29 Dec: one table for DEV and prod.
+    It holds dates and balances, never a key. The PC bot reads it only."""
+    return s.notion_read.get("bills") if s.app_env in ("dev", PROD) else None
+
+
 def llm_allowed(s: Settings) -> bool:
     """LLM calls need ANTHROPIC_API_KEY. DRY_RUN does not block them: they cost cents and
     nothing can be tested without them. DRY_RUN blocks Gmail writes, Drive writes and paid

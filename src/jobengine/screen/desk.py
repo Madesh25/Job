@@ -707,6 +707,7 @@ class Desk:
         self.form_rules_rows: Callable[[], list[dict[str, Any]]] | None = None
         self.autoapply_issues: Any = None
         self.open_card: tuple[str, datetime] | None = None  # APPLY-24: the job in the review
+        self.bills_table: Any = None  # REMIND-01
         self.research_table: Any = None  # FETCH-43: "JD research", None: not written here
         self.audit_table: Any = None  # Weekly Audit (27 Oct); None: the audit is Telegram only
         self.run_log_table: Any = None  # Run Log (18 Nov): one row per scheduled run
@@ -1279,6 +1280,8 @@ class Desk:
 
     def tap(self, data: str) -> list[Reply]:
         """A button press: ap:<id>, sk:<id> or nx:<index>."""
+        if data.startswith("bp:"):  # REMIND-01: Paid / renewed (needs no jobs table)
+            return self.bill_paid(data)
         if data.startswith("qa:"):  # APPLY-24: a quick answer (needs no jobs table)
             return self.quick_tap(data.removeprefix("qa:"))
         if self.repo is None:
@@ -4182,6 +4185,64 @@ class Desk:
         # S10: what needs you here, every check that passed in the Run Log page.
         return [Reply(run_log.brief(*self.health_report_texts())[:MAX_TEXT])]
 
+    # ------------------------------------------------- bills and expiry dates (REMIND-01)
+
+    def _bills_check(self) -> tuple[Any, list[Reply]]:
+        """Ask the services, and the warnings of today as one mail and one message."""
+        from jobengine.track import bills, daily_report
+
+        config = self.deps.config()
+        now = daily_report.local(self.tracking_now(), config).replace(tzinfo=None)
+        found = bills.check(self.bills_table, self.s, config, self.state, now,
+                            lambda row: bills.ask(row, self.s, config, self.state, now.date(),
+                                                  self._balance_request))
+        if not found.text:
+            return found, []
+        why = self.owner_mail(bills.subject(found), found.text)
+        note = f"\n\n(The mail could not be sent: {why})" if why else ""
+        return found, [Reply(found.text[:MAX_TEXT - 200] + note, bills.buttons(found),
+                             column=True)]
+
+    def _balance_request(self, provider: str) -> Any:
+        """The request function of a contact finder, for its free balance call only."""
+        from jobengine.contacts.providers.base import real_request
+
+        return real_request(self.s)
+
+    def bills_tick(self) -> list[Reply]:
+        """Once a day in prod: the check. At once when Anthropic refused a call for credit."""
+        from jobengine.track import bills, daily_report
+
+        if self.bills_table is None:
+            return []
+        now = daily_report.local(self.tracking_now(), self.deps.config()).replace(tzinfo=None)
+        if not bills.due_now(self.s, self.deps.config(), self.state, now):
+            return []
+        return self._bills_check()[1]
+
+    def bills_command(self, args: str) -> list[Reply]:
+        """/bills: the list, the next due first; /bills check: ask the services now."""
+        from jobengine.track import bills
+
+        if self.bills_table is None:
+            return [Reply("/bills needs the Notion table \"Bills and expiry dates\", which this "
+                          "bot does not write.")]
+        if args.strip().lower() in ("check", "now"):
+            _found, replies = self._bills_check()
+            return replies or [Reply("Checked: nothing is due and no balance is low. /bills "
+                                     "shows the list.")]
+        return [Reply(bills.listing(self.bills_table, self.tracking_now().date())[:MAX_TEXT])]
+
+    def bill_paid(self, data: str) -> list[Reply]:
+        from jobengine.track import bills
+
+        _bp, _, rest = data.partition(":")
+        page, _, due = rest.partition(":")
+        if self.bills_table is None:
+            return [Reply("The table of bills is not available in this bot.")]
+        return [Reply(bills.paid(self.bills_table, self.state, page, due,
+                                 self.tracking_now().date()))]
+
     def ai_cap_tick(self) -> list[Reply]:
         """Every few minutes (and the daily task): the AI cap message at 80% and at 100% of
         Config ai.monthly_cap, once a month each (Autopilot I6)."""
@@ -6483,9 +6544,10 @@ def real_desk(s: Settings) -> Desk | None:
     from jobengine.track import issue_log
 
     desk.audit_table = audit_table(s, client)
-    from jobengine.notion_repo import jd_research_table
+    from jobengine.notion_repo import bills_table, jd_research_table
 
     desk.research_table = jd_research_table(s, client)
+    desk.bills_table = bills_table(s, client)
     from jobengine.notion_repo import run_log_table
     from jobengine.track import run_log
 

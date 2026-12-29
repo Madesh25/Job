@@ -194,6 +194,7 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
 
     def replies() -> dict[str, Any]:
         """Ping new replies from contacts and employers (track/ping.py)."""
+        send(desk.bills_tick())  # REMIND-01: at once when Anthropic refuses for credit
         pings = desk.reply_ping_tick()
         if pings:
             send(pings)
@@ -212,6 +213,7 @@ def desk_tasks(s: Settings, desk: Desk, client: tb.TelegramClient,
         sent = desk.health_report_tick()
         if sent:
             send(sent)
+        send(desk.bills_tick())  # REMIND-01: once a day
         tb.refresh_todo(client, s, desk, force=True)
         return {"ok": True, "sent": bool(sent)}
 

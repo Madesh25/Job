@@ -19,7 +19,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from jobengine import http
-from jobengine.safety import SafetyError, jd_research_write_target, notion_write_target
+from jobengine.safety import (
+    SafetyError,
+    bills_write_target,
+    jd_research_write_target,
+    notion_write_target,
+)
 from jobengine.settings import Settings
 from jobengine.sweep.dedupe import IndexRow, parse_posting_ids
 from jobengine.sweep.models import TargetCompany
@@ -1423,6 +1428,16 @@ def jd_research_table(s: Settings, client: NotionClient) -> ProblemTable | None:
     not write it (your PC)."""
     target = jd_research_write_target(s)
     return ProblemTable(client, target, JD_RESEARCH_TYPES) if target else None
+
+
+# REMIND-01 (29 Dec): what the bot writes in "Bills and expiry dates".
+BILL_TYPES = {"Balance now": "rich_text", "Last checked": "date", "Status": "select",
+              "Next date": "date"}
+
+
+def bills_table(s: Settings, client: NotionClient) -> ProblemTable | None:
+    target = bills_write_target(s)
+    return ProblemTable(client, target, BILL_TYPES) if target else None
 
 
 def _same_value(have: Any, want: Any) -> bool:

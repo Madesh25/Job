@@ -600,3 +600,20 @@ python -m jobengine.track daily --fake --now 2026-10-15T08:00:00+05:30   # fixtu
 python -m jobengine.track digest --fake
 python -m jobengine.track daily --no-write      # real data, report only, nothing written
 ```
+
+## Bills and expiry dates (REMIND-01, 29 Dec, `track/bills.py`)
+
+The Notion table "Bills and expiry dates" lists every service you pay for or that can expire. Add a
+row for a new one, no code needed; never type a key, a password or a card number there.
+
+- Once a day (yaml `bills.daily`, on in prod only) the bot asks the services that can be asked:
+  DeepSeek, Hunter, Snov, Prospeo, Tomba and the Gmail tokens. It writes "Balance now", "Last checked"
+  and "Status". `/bills` lists all, the next due first; `/bills check` runs the check now, on DEV too.
+- Claude: Anthropic has no way to ask for the prepaid credit that is left. Type your last top-up in
+  "Balance now" ("20 USD, 5 Jan"); the bot takes off the cost it counts itself, and warns at once when
+  Anthropic refuses a call for credit.
+- Warnings: a date 7 days before, 2 days before, on the day, then weekly while late; a balance under
+  "Warn below" and again when it is empty; a refused key the same day; "date missing" once a month.
+  The date of a "Free plan credits" row only says when new credits come, so it moves on by itself.
+- All warnings of a day are one mail to you, also in dry run and mail mode draft, and one Telegram
+  message. "Paid / renewed" moves the date one period on. The bot never pays.
