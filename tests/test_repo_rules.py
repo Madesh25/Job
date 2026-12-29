@@ -434,6 +434,18 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     pressed = cookie.split("const DECLINE", 1)[1].split(";", 1)[0]
     assert not re.search(r"accept|allow|agree|ok\b|akcept|settings|save", pressed)
     assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", cookie)
+    # APPLY-21 (your yes, 29 Dec): the sixth, POPUP_JS, presses the one button with exactly an
+    # Apply phrase that opens a hidden application form of the same page: outside every form and
+    # dialog, no link, once.
+    start = rest.index('POPUP_JS = r"""')
+    end = rest.index('"""', start + len('POPUP_JS = r"""')) + 3
+    popup, rest = rest[start:end], rest[:start] + rest[end:]
+    assert re.findall(r"\.click\(", popup) == [".click("]
+    assert "if (forms.length !== 1) { return ''; }" in popup
+    assert "!b.form && !b.closest('form, [role=dialog], dialog')" in popup
+    assert "!b.closest('a[href]')" in popup and "if (known) { return ''; }" in popup
+    assert "const APPLY = /^(apply|" in popup
+    assert not re.search(r"requestSubmit|\.submit\(|Enter|keydown|dispatchEvent", popup)
     start = rest.index('OPEN_JS = r"""')
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]
