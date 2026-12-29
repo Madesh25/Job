@@ -33,7 +33,7 @@ from jobengine.mail import sender as mail_sender
 from jobengine.mail import timing as mail_timing
 from jobengine.mail.drafter import MailDeps
 from jobengine.notion_repo import FakeJobsRepo, JobsRepo, select_filter
-from jobengine.reference import GENERAL_WORDS, Reference, tool_name, tool_names
+from jobengine.reference import GENERAL_WORDS, SIMILAR, Reference, tool_name, tool_names
 from jobengine.resume import builder as resume_builder
 from jobengine.resume.builder import BuildOutcome, ResumeDeps
 from jobengine.safety import contact_lookups, paid_api_allowed
@@ -1531,7 +1531,8 @@ class Desk:
         if self.add_skill is not None:
             ref = self.reference()
             for term in terms:
-                if ref.lookup(term) is not None:
+                known = ref.lookup(term)
+                if known is not None and known.kind != SIMILAR:
                     continue
                 try:
                     self.add_skill(term, "Hands-on",
@@ -2389,7 +2390,9 @@ class Desk:
         from jobengine.apply import form_ai
 
         config = self.deps.config()
+        similar: list[str] = []
         try:
+            similar = self.reference().similar_names()  # RESUME-14
             skills = form_ai.skills_lines(self.reference().skills)
         except Exception as exc:  # the AI then has the resume only
             log.info("dry run: no Skills Inventory: %s", exc)
@@ -2398,7 +2401,8 @@ class Desk:
         ctx = form_ai.Context(facts=facts_mod.facts(self.s, config), profile=profile,
                               saved=saved, skills=skills, resume=self._master_text(),
                               company=values.get("Company") or "",
-                              role=values.get("Role") or "", jd=jd or "")
+                              role=values.get("Role") or "", jd=jd or "",
+                              similar=similar)
         gaps = split_gaps(values.get("Gaps"))
         return lambda found: form_ai.fill(self.deps.llm(config), found, ctx, gaps)
 
@@ -3628,7 +3632,8 @@ class Desk:
         level = {"h": "Hands-on", "p": "Production"}.get(code)
         if self.add_skill is None or not level or not name:
             return [Reply("That button is no longer valid. Send /gaps.")]
-        if self.reference().lookup(name) is not None:
+        known = self.reference().lookup(name)
+        if known is not None and known.kind != SIMILAR:  # RESUME-14: you may really have it
             return [Reply(f"{name} is already in your skills.")]
         try:
             self.add_skill(name, level, f"Added from /gaps on {self.today().isoformat()}.")

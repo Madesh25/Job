@@ -139,6 +139,7 @@ class Ranker:
             if row.backs:
                 owned.update(canon_term(t) for t in row.jd_terms)
                 owned.add(canon_term(row.truthful_equivalent))
+        owned.update(ref._similar)  # RESUME-14: a tool beside a skill of yours is no gap
         gaps = {canon_term(t) for row in ref.term_map if row.is_gap for t in row.jd_terms}
         self.owned = {t for t in owned if t}
         self.production = {t for t in production if t}
