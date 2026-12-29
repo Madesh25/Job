@@ -274,3 +274,19 @@ counts today's submits.
   for 2 hours in that tab.
 - The code is at most 3,600 characters (one Telegram message): when your saved answers are
   many, the oldest are left out first, then the cover letter (it is in its own message).
+
+## Quick answers (APPLY-24, 29 Dec, `apply/quick.py`)
+
+For a form you fill by hand: send one word and copy the answer with one tap.
+
+- `address`, `salary`, `phone`, `email`, `notice`, `visa`, `linkedin`, `github`, `experience`, `zip`,
+  `city` and more, with or without a slash; `/copy` shows them all as buttons. Only when the word is
+  the whole message; an open `/jd` paste keeps its text. While another question of the bot waits for
+  a plain answer, use the slash (`/city`).
+- The message holds only the value, also without the [DEV] label. Under it a copy button; a text
+  over 256 characters comes as a code block, which a tap copies.
+- `salary` and `visa` ask for the country (`salary poland` answers at once). The job open in the review
+  comes first with its own figure. Salary has buttons per year, per month and digits only.
+- Other words ("driving licence") are looked up in your saved answers.
+- The answers are the form bot's: `form_bot.plan` with your saved answers, profile, Apply pack and
+  Form rules. No AI, nothing is guessed, and no value is written to a log.

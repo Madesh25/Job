@@ -19,7 +19,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from jobengine import alerts, heartbeat, http, textblocks
-from jobengine.apply import answers, autofill, cover, form_rules, interview
+from jobengine.apply import answers, autofill, cover, form_rules, interview, quick
 from jobengine.apply import facts as apply_facts
 from jobengine.apply.form_review import ACCOUNT_SITES, account_site  # noqa: F401
 from jobengine.bot_state import BotState, FakeBotState
@@ -191,6 +191,9 @@ class Reply:
     document: tuple[str, bytes] | None = None  # (filename, PDF bytes); text is the caption
     edit: bool = False  # after a button tap: replace that message instead of sending one
     column: bool = False  # one button per row (a list to pick from)
+    copy: list[tuple[str, str]] = field(default_factory=list)  # APPLY-24: (label, text to copy)
+    raw: bool = False  # APPLY-24: only the value, without the [DEV] label
+    grid: int = 0  # so many buttons in a row
 
 
 # /screen takes the jobs today's /fetch found unless you say week or all (6 Nov).
@@ -334,6 +337,7 @@ def strong_names(requirement: str, skill: str) -> str:
     return ", ".join(kept) if kept else mine
 
 
+MAX_QUICK_WORDS = 3  # APPLY-24: a longer plain message is no question for a saved answer
 CARD_KEY = "pending.card"  # Notion Config (S11): "full" brings back the long /pending card
 TOP_GAPS = 3
 WHY_CHARS = 160
@@ -702,6 +706,7 @@ class Desk:
         # FORM-RULES (21 Dec): reads the Form rules table rows; None when this bot has none.
         self.form_rules_rows: Callable[[], list[dict[str, Any]]] | None = None
         self.autoapply_issues: Any = None
+        self.open_card: tuple[str, datetime] | None = None  # APPLY-24: the job in the review
         self.research_table: Any = None  # FETCH-43: "JD research", None: not written here
         self.audit_table: Any = None  # Weekly Audit (27 Oct); None: the audit is Telegram only
         self.run_log_table: Any = None  # Run Log (18 Nov): one row per scheduled run
@@ -1092,6 +1097,7 @@ class Desk:
             full = not self.short_cards()
         if body is None:
             body = self.repo.read_body(row.page_id)
+        self.open_card = (row.page_id, self.now())
         if not full:
             return self._short_card(row, index, total, body, buttons)
         counts = match_counts(body)
@@ -1273,6 +1279,8 @@ class Desk:
 
     def tap(self, data: str) -> list[Reply]:
         """A button press: ap:<id>, sk:<id> or nx:<index>."""
+        if data.startswith("qa:"):  # APPLY-24: a quick answer (needs no jobs table)
+            return self.quick_tap(data.removeprefix("qa:"))
         if self.repo is None:
             return [Reply(NO_TARGET)]
         action, _, arg = data.partition(":")
@@ -2446,6 +2454,95 @@ class Desk:
                               similar=similar)
         gaps = split_gaps(values.get("Gaps"))
         return lambda found: form_ai.fill(self.deps.llm(config), found, ctx, gaps)
+
+    # ------------------------------------------------------- quick answers (APPLY-24)
+
+    def _quick_source(self, values: dict[str, Any]) -> quick.Source:
+        from jobengine.apply import facts as facts_mod
+        from jobengine.apply import form_review, form_rules
+
+        config, country = self.deps.config(), values.get("Country")
+        permits = self.s.apply_pack.get("countries") or {}
+        return quick.Source(
+            profile=autofill.fields(self.s, config, values,
+                                    salary=answers.saved_salary(self.state, country)),
+            saved=answers.for_country([*form_review.bank_answers(self.answer_bank),
+                                       *answers.items(self.state)], country),
+            facts=facts_mod.facts(self.s, config), rules=form_rules.load(self.form_rules_rows),
+            permit=" ".join(str((permits.get(str(country)) or {}).get("permit") or "").split()))
+
+    @staticmethod
+    def _value_reply(value: quick.Value) -> Reply:
+        return Reply(value.text, copy=[(f"\U0001F4CB {a}", b) for a, b in value.copies], raw=True)
+
+    def quick_waits(self) -> bool:
+        """Another question of the bot waits for your plain text (the starter questions, a
+        Rebuild): a plain word is its answer; the word with a slash still works."""
+        from jobengine.apply import starter
+
+        if starter.waiting(self.state, self.now()) is not None:
+            return True
+        ask = self.state.get(REBUILD_KEY) or {}
+        try:
+            asked = datetime.fromisoformat(str(ask.get("at")))
+            return bool(ask.get("log")) and self.now() - asked <= timedelta(
+                minutes=REBUILD_ASK_MINUTES)
+        except (TypeError, ValueError):
+            return False
+
+    def quick_answer(self, key: str, country: str | None = None) -> list[Reply]:
+        """One word, one answer to copy. Salary and visa ask for the country first; the job
+        open in the review comes before that question, with its own figure."""
+        word = quick.WORDS[key]
+        if not word.by_country or country:
+            found = quick.answer(key, self._quick_source({"Country": country}))
+            return [self._value_reply(v) for v in found] or [Reply(quick.missing(
+                f"{word.label} ({country})" if country else word.label))]
+        out: list[Reply] = []
+        if self.open_card is not None and self.repo is not None \
+                and self.now() - self.open_card[1] < timedelta(seconds=LIST_TTL_SECONDS):
+            values = self.repo.get_values(self.open_card[0]) or {}
+            if values.get("Country"):
+                found = quick.answer(key, self._quick_source(values))
+                if found:
+                    out = [Reply(f"{word.label} for {values.get('Company')} "
+                                 f"({values.get('Country')}), the job open in the review:"),
+                           *(self._value_reply(v) for v in found)]
+        return [*out, Reply(f"{word.label}: which {'other ' if out else ''}country?",
+                            [(c, f"qa:{key}:{c}") for c in ("Poland", "Netherlands",
+                                                            "Ireland")])]
+
+    def copy_command(self) -> list[Reply]:
+        """/copy: every quick answer as a button."""
+        return [Reply("Tap one and copy the answer. You can also just send the word, for "
+                      "example \"address\" or \"salary poland\".",
+                      [(w.label, f"qa:{key}") for key, w in quick.WORDS.items()], grid=2)]
+
+    def quick_tap(self, arg: str) -> list[Reply]:
+        key, _, rest = arg.partition(":")
+        if key == "s":  # one of several saved answers
+            row = next((r for r in answers.items(self.state) if quick.ident(r) == rest), None)
+            return [self._value_reply(quick.value(row["a"]))] if row else [
+                Reply("That answer is no longer saved. /answers lists them.")]
+        if key not in quick.WORDS:
+            return [Reply("That button is no longer valid. Send /copy.")]
+        return self.quick_answer(key, rest or None)
+
+    def quick_words(self, text: str) -> list[Reply] | None:
+        """Other free words ("driving licence"), looked up in your saved answers. None when
+        the message is no short question for one."""
+        words = text.split()
+        if not 1 <= len(words) <= MAX_QUICK_WORDS or not re.fullmatch(r"[\w' ?/+#.-]+", text):
+            return None
+        name = text.strip(" ?.")
+        found = quick.search(answers.items(self.state), name)
+        if not found:
+            return None  # the usual answer says how to save one
+        if len(found) == 1:
+            return [self._value_reply(quick.value(found[0]["a"]))]
+        return [Reply(f"\"{name}\" is in {len(found)} saved answers. Which one?",
+                      [(f"{r['q']}{answers._place(dict(r))}"[:60], f"qa:s:{quick.ident(r)}")
+                       for r in found[:8]], column=True)]
 
     def answer_command(self, args: str) -> list[Reply]:
         """/answer <question> = <answer>: kept for every later Apply pack (feature 10)."""
