@@ -791,6 +791,25 @@ def justjoin_city(url: str | None, rules: Rules) -> tuple[str | None, str | None
     return None, None, " ".join(name)
 
 
+# FETCH-42 A (29 Dec): "Arbeitnow" was on the list and its jobs came as "Arbeitnow NL".
+SITE_COUNTRY_WORDS = frozenset({"nl", "pl", "ie", "nederland", "netherlands", "polska",
+                                "poland", "ireland"})
+
+
+def _site_name(company: str) -> str:
+    """A canonical name without the country words at its end; never empty."""
+    words = company.split()
+    while len(words) > 1 and words[-1] in SITE_COUNTRY_WORDS:
+        words.pop()
+    return " ".join(words)
+
+
+def is_job_site(company: str, rules: Rules) -> bool:
+    """The canonical company name is a job site of `sweep.job_sites`, with or without a country
+    at its end. The whole name counts: a company whose name only contains it stays."""
+    return _site_name(company) in {_site_name(site) for site in rules.job_sites}
+
+
 def normalize(
     raw: RawPosting, rules: Rules, active_countries: Iterable[str]
 ) -> Job | Skipped:
@@ -801,7 +820,7 @@ def normalize(
     if reposter(raw.company, rules):
         return Skipped(raw, REPOSTER)
     company = canon_company(raw.company or "")
-    if company and company in rules.job_sites:
+    if company and is_job_site(company, rules):
         return Skipped(raw, JOB_SITE)
     other_trade = _has_term(canon_title(raw.title), rules.exclude_at.get(company, ()))
     if other_trade:
