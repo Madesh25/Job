@@ -690,6 +690,7 @@ class Desk:
         # FORM-RULES (21 Dec): reads the Form rules table rows; None when this bot has none.
         self.form_rules_rows: Callable[[], list[dict[str, Any]]] | None = None
         self.autoapply_issues: Any = None
+        self.research_table: Any = None  # FETCH-43: "JD research", None: not written here
         self.audit_table: Any = None  # Weekly Audit (27 Oct); None: the audit is Telegram only
         self.run_log_table: Any = None  # Run Log (18 Nov): one row per scheduled run
         self.error_log_table: Any = None  # Error Log (18 Nov): one row per problem per day
@@ -4181,6 +4182,13 @@ class Desk:
                            not self.permits_note.startswith("NOT")))
         except Exception as exc:  # /health never fails over the permits list
             checks.append((f"Irish permits list: not checked ({type(exc).__name__})", False))
+        if self.research_table is not None:  # FETCH-43
+            try:
+                lacks = self.research_table.missing_columns()
+                checks.append((f"JD research table: lacks the column(s) {', '.join(lacks)}"
+                               if lacks else "JD research table: OK", not lacks))
+            except Exception as exc:  # /health names it, never fails
+                checks.append((f"JD research table: not readable ({exc})", False))
         try:  # Phase 19 A-00 (3 Nov): the AI money lines were only in the morning check
             from jobengine.track import balancer, costs
 
@@ -4977,9 +4985,16 @@ class Desk:
         except (ScreenError, LLMError) as exc:
             return self._screen_failed(exc), None
         # Rows with no description wait for /jd, whatever their board (8 Oct).
-        waiting.note(self.state, (r.page_id for r in summary.results
-                                  if r.verdict == "Unscreened"
-                                  and r.description_kind in ("none", "snippet")), self.today())
+        no_text = [r.page_id for r in summary.results if r.verdict == "Unscreened"
+                   and r.description_kind in ("none", "snippet")]
+        waiting.note(self.state, no_text, self.today())
+        if no_text and self.research_table is not None:  # FETCH-43: onto the work list
+            from jobengine.sweep import jd_research
+
+            jd_research.note_run(lambda: jd_research.sync(
+                self.research_table, self.repo, self.state, self.s.app_env, self.today(),
+                int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS)), {},
+                only=set(no_text)))
         return self._summary_text(summary), summary
 
     @staticmethod
@@ -6319,6 +6334,9 @@ def real_desk(s: Settings) -> Desk | None:
     from jobengine.track import issue_log
 
     desk.audit_table = audit_table(s, client)
+    from jobengine.notion_repo import jd_research_table
+
+    desk.research_table = jd_research_table(s, client)
     from jobengine.notion_repo import run_log_table
     from jobengine.track import run_log
 

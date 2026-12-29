@@ -14,6 +14,7 @@ from jobengine.notion_repo import (
     JobsRepo,
     NotionClient,
     NotionReader,
+    jd_research_table,
     jobs_repo_for,
     select_filter,
 )
@@ -35,6 +36,7 @@ from jobengine.sweep import (
     freehire,
     fulltext,
     inbox_tidy,
+    jd_research,
     job_links,
     reopen,
     tidy_bodies,
@@ -138,6 +140,8 @@ class SweepDeps:
     closed_page: fulltext.PageGetter | None = None
     # P19: SmartRecruiters jobs are checked through its postings API (its pages answer 400)
     closed_json: Callable[[str], Any] | None = None
+    # FETCH-43: the table "JD research" (the work list). None: not written here.
+    research: Callable[[], Any] | None = None
 
 
 def fake_deps(s: Settings, repo: JobsRepo | None = None) -> SweepDeps:
@@ -188,6 +192,7 @@ def real_deps(s: Settings) -> SweepDeps:
         details=lambda *args: _fill_details(s, client, *args),
         closed_page=lambda url: http.get_page(url, s=s, blocked=fulltext.blocked_hosts(s)),
         closed_json=lambda url: http.get_json(url, s=s),
+        research=lambda: jd_research_table(s, client),
     )
 
 
@@ -308,7 +313,9 @@ def _find_links(s: Settings, repo: JobsRepo, config: ConfigStore, state: Any, to
             browser.close()
 
 
-NEW_READS = 80  # new jobs whose page is read at the end of /fetch (FETCH-18 step 3)
+# New jobs whose page is read at the end of /fetch (FETCH-18 step 3). FETCH-43 (29 Dec): 80 left
+# 33 of 113 new jobs out of the rate; this is only a guard against a table gone wrong.
+NEW_READS = 400
 
 
 def _new_descriptions(summary: SweepSummary, repo: Any, new_rows: dict[str, str],
@@ -1216,6 +1223,8 @@ def run_sweep(
 
     # Pass 3b: alert rows get their own link on the company's site (28 Oct), so screening has
     # the description and the autopilot can open the form.
+    waiting_facts: dict[str, str] = {}  # FETCH-43: the pages read for it
+    unreached: list[str] = []
     waiting_why: dict[str, str] = {}  # FETCH-18 step 3: page id -> why it has no description
     if repo and deps.links is not None and job_links.enabled(s):
         try:
@@ -1234,6 +1243,8 @@ def run_sweep(
             summary.not_on_site_yet = getattr(found, "not_yet", 0)
             summary.site_unchecked = getattr(found, "unchecked", 0)
             waiting_why = dict(getattr(found, "waiting", {}) or {})
+            waiting_facts = dict(getattr(found, "facts", {}) or {})
+            unreached = list(getattr(found, "unreached", []) or [])
         except Exception:  # never fail a sweep over the link search
             log.exception("direct job links failed")
 
@@ -1309,6 +1320,13 @@ def run_sweep(
                             fulltext.Config.from_settings(s).full_min)
         except Exception:  # never fail a sweep over this list
             log.exception("jobs with a full description not listed")
+    if repo and deps.research is not None:  # FETCH-43: every waiting job on the work list
+        say("Writing the jobs without a description to the work list")
+        summary.research_line = jd_research.note_run(lambda: jd_research.sync(
+            deps.research(), repo, state, s.app_env, today,
+            fulltext.Config.from_settings(s).full_min,
+            {pid: f"{why}. {waiting_facts.get(pid, '')}".strip()
+             for pid, why in waiting_why.items()}, unreached))
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high

@@ -17,6 +17,9 @@ notion:
     # Form rules (21 Dec, FORM-RULES): one table for every env, written only by you; the dry
     # run reads it for each form (apply/form_rules.py).
     form_rules: "43d6edc2-b0d4-81f1-bd58-000b5597fb54"
+    # JD research (FETCH-43, 29 Dec): the work list of the jobs without a description, one table
+    # for DEV and prod. The bots write it (safety.jd_research_write_target), not the PC bot.
+    jd_research: "43f6edc2-b0d4-8139-8300-000b8ca7d752"
   pages:
     resume_build_spec: "3e46edc2-b0d4-812b-82ea-d1766061390d"
     cold_mail_templates: "3e46edc2-b0d4-8130-bdee-c62ac751d774"

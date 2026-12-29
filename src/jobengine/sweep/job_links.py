@@ -274,6 +274,9 @@ class Result:
     same: list[str] = field(default_factory=list)  # the link is another row's: skipped (16 Nov)
     copies: list[str] = field(default_factory=list)  # FETCH-18 step 2: read from a copy
     waiting: dict[str, str] = field(default_factory=dict)  # FETCH-18 step 3: page id -> why
+    # FETCH-43: page id -> the pages read for it and the closest titles, for the work list
+    facts: dict[str, str] = field(default_factory=dict)
+    unreached: list[str] = field(default_factory=list)  # the time or the searches ran out
 
 
 @dataclass
@@ -2618,6 +2621,10 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         """A note on the page: not on the company's job list (skipped at the second check),
         or the company's site could not be checked (waits for /jd)."""
         today = deps.today.isoformat()
+        near = closest()
+        with lock:
+            result.facts[page_id] = (pages_read() + (
+                f" Closest titles seen: {near}." if near != "none" else "")).strip()
         unscreened = str(values.get("Screen verdict") or "Unscreened") == "Unscreened"
         seen = getattr(_CHECK, "seen", False)
         unread = getattr(_CHECK, "unread", "")
@@ -2705,6 +2712,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 with lock:
                     tried.pop(page_id, None)
                     result.again += 1
+                    result.unreached.append(page_id)
                 continue
             _SHORT.hit = False
             _CHECK.read = False
@@ -2726,6 +2734,7 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 with lock:
                     tried.pop(page_id, None)
                     result.again += 1
+                    result.unreached.append(page_id)
         return labels
 
     def done(finished: int, total: int) -> None:
