@@ -428,12 +428,16 @@ def quality(data: AuditInput, monday: date, sunday: date) -> list[Finding]:
         out.append(Finding("high", f"You marked {len(notes)} resume(s) wrong in the spot "
                                    "check: " + "; ".join(f"{n.get('job')}: {n.get('note')}"
                                                          for n in notes[:5])))
-    forms = [i for i in data.form_issues if _between(i.get("Date"), monday, sunday)]
+    # APPLY-22: a row is one problem, seen again when `Last seen` is in this week.
+    forms = [i for i in data.form_issues if _between(i.get("Last seen"), monday, sunday)
+             or _between(i.get("Date"), monday, sunday)]
     if forms:
         kinds = Counter(str(i.get("Issue type") or "Other") for i in forms)
-        out.append(Finding("medium", f"{len(forms)} wrong answers in application forms (dry "
-                                     "runs): " + ", ".join(f"{k} {n}" for k, n in
-                                                          kinds.most_common())))
+        fixed = sum(1 for i in forms if i.get("Status") == "Fixed")
+        out.append(Finding("medium", f"{len(forms)} problem(s) on application forms (dry runs "
+                                     "and the queue), " + (f"{fixed} fixed: " if fixed else
+                                                           "none fixed yet: ")
+                           + ", ".join(f"{k} {n}" for k, n in kinds.most_common())))
     return out
 
 

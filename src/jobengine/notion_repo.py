@@ -1308,6 +1308,9 @@ ISSUE_TYPES = {
     "Issue": "title", "Job": "rich_text", "Form URL": "url", "Form type": "select",
     "Question": "rich_text", "Bot answer": "rich_text", "Correct answer": "rich_text",
     "Issue type": "select", "Status": "select", "Date": "date",
+    # APPLY-22 (29 Dec): the bot's own rows, one for each problem
+    "What the bot saw": "rich_text", "Job row": "url", "Jobs affected": "number",
+    "Last seen": "date", "Environment": "multi_select",
 }
 
 
@@ -1600,6 +1603,7 @@ def autoapply_tables(s: Settings, client: NotionClient) -> tuple[Any, Any]:
         target = notion_write_target(name, s)
         if target is None:
             log.warning("DRY RUN: would write to %s", name)
-        out.append(NotionTable(client, target, types) if target else None)
+        table = ProblemTable if name == "autoapply_issues" else NotionTable  # APPLY-22
+        out.append(table(client, target, types) if target else None)
     return out[0], out[1]
 

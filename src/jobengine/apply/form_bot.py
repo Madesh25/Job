@@ -215,6 +215,7 @@ class Result:
     sent_choice: str = ""  # APPLY-06: the one residence choice the page sent ("Poland")
     first_step: list[str] = field(default_factory=list)  # APPLY-06: what that step did
     rules_note: str = ""  # FORM-RULES: "Form rules not read ..." when Notion failed
+    not_reached: str = ""  # APPLY-22: a later page of the form that did not open
 
 
 @dataclass
@@ -2383,6 +2384,8 @@ def _later_pages(page: Any, fields: list[Field], values: Mapping[str, str],
                               f"{' and a '.join(blockers)}: the dry run stops there.")
             break
         if not moved or not found:
+            result.not_reached = (f"Page {number} of the form did not open after Next: a "
+                                  "required question may still be empty.")
             break
         answers = plan(found, values, saved,
                        None if attached else (resume_path.name if resume_path else None),
