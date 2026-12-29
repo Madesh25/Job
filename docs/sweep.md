@@ -1009,7 +1009,8 @@ in the /fetch summary.
 - FETCH-26 parts C and D (24 Dec): titles with "Marketing" or "No Experience Required" are left
   out; `sweep.title_exclude_at` leaves out a title at one company only (Arup, a building firm:
   "site infrastructure"); `sweep.job_sites` names job boards that alerts give as the company
-  (Arbeitnow, DOU Polska ...): a new job of theirs is not saved, saved rows stay. A plural title
+  (Arbeitnow, DOU Polska, Bulldogjob ...), with or without a country at the end ("Arbeitnow NL",
+  FETCH-42 A): a new job of theirs is not saved, saved rows stay. A plural title
   counts like the singular ("AKS Engineers").
 - A posting of the freehire.me source shorter than `screening.full_min_chars` is a teaser, not
   a job (FETCH-33 B, 28 Dec: of 283 postings for one search term 101 were WhatJobs teasers).

@@ -573,7 +573,11 @@ sweep:
   # FETCH-26 C (24 Dec): job boards that alerts name as the company. A new job of theirs is
   # not saved ("a job board, not the employer" in /fetchreport); saved rows stay.
   job_sites: [Consultancy, Arbeitnow, Global Roles, ROM Utrecht Region, DOU Polska, DOU,
-              OverheidZZP]
+              OverheidZZP,
+              # FETCH-42 A (29 Dec, checked in prod): Bulldogjob's row was a job of DXC Luxoft;
+              # JSON Resume and MexicoDev both copied LINKIT's advert. A country at the end of
+              # the name (Arbeitnow NL) does not matter.
+              Bulldogjob, JSON Resume, MexicoDev]
   # A title that is another trade at one company only: Arup is a building firm.
   title_exclude_at:
     Arup: [site infrastructure]
