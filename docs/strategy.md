@@ -144,3 +144,9 @@ python -m jobengine.strategy update --fake --today 2026-10-01   # fixture resear
 python -m jobengine.strategy ind --fake
 python -m jobengine.strategy remind --fake --today 2026-10-20
 ```
+
+## A closed /fetch gate says what it waits for (LOG-21, 29 Dec)
+
+With an open `/update` review, "/fetch is blocked ..." names how many tips wait for Adopt or Reject
+instead of "Run /update first". The progress message says "Job search not started" and the Run Log
+row is Failed.

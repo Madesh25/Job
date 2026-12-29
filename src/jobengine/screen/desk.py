@@ -4965,16 +4965,27 @@ class Desk:
                 summary = screen_pending(self.s, self.deps, self.today(), progress, limit,
                                          scope)
         except http.HttpError as exc:
-            if exc.status == 400 and word not in ("batch", "collect"):  # not a page id
+            # Not a page id: only for a job you named. LOG-21 C (29 Dec): a filter Notion
+            # refused in prod was shown as "No job found for ." with 113 new jobs there.
+            if (exc.status == 400 and args.strip() and word not in ("batch", "collect")
+                    and "/query" not in str(exc)):
                 return f"No job found for {args.strip()}.\n{SCREEN_USAGE}", None
-            return f"Screening could not run: {exc}", None
+            return self._screen_failed(exc), None
         except (ScreenError, LLMError) as exc:
-            return f"Screening could not run: {exc}", None
+            return self._screen_failed(exc), None
         # Rows with no description wait for /jd, whatever their board (8 Oct).
         waiting.note(self.state, (r.page_id for r in summary.results
                                   if r.verdict == "Unscreened"
                                   and r.description_kind in ("none", "snippet")), self.today())
         return self._summary_text(summary), summary
+
+    @staticmethod
+    def _screen_failed(exc: Exception) -> str:
+        """The answer of a /screen that could not run; its Run Log row says Failed."""
+        from jobengine.track import run_log
+
+        run_log.failed(f"screening could not run: {exc}")
+        return f"Screening could not run: {exc}"
 
     # ------------------------------------------------------------ /autopilot
 

@@ -91,6 +91,7 @@ SOURCE_LABELS = {"gmail": "Email alerts", "adzuna": "Adzuna", "jooble": "Jooble"
                  "nofluffjobs": "NoFluffJobs", "iamexpat": "IamExpat", "freehire": "freehire.me",
                  "ats": "Company career sites"}
 PROGRESS_EVERY = 25
+OPTIONAL_SOURCES = ("jooble",)  # works only with a key you may choose not to have
 # bot_state key read by /sources and /health (Module 07).
 LAST_SUMMARY = "sweep.last_summary"
 LAST_REPORT = "sweep.last_report"  # the loss report of the last sweep, for /fetchreport
@@ -860,7 +861,11 @@ def run_sweep(
         # were shown as 43 companies on 6 Oct).
         summary.own_site_count += len({ats.canon_name(n) for n in result.own_site})
         if result.skipped_reason:
-            log.warning("%s", result.skipped_reason)
+            # LOG-21 G: a source you never set up or switched off is no problem to look at
+            quiet = (name in OPTIONAL_SOURCES and "missing" in result.skipped_reason
+                     or "disabled in" in result.skipped_reason
+                     or "switched off" in result.skipped_reason)
+            log.log(logging.INFO if quiet else logging.WARNING, "%s", result.skipped_reason)
             summary.notes.append(result.skipped_reason)
             problem = ("not set up yet" if "missing" in result.skipped_reason
                        else "too slow this time" if "took longer" in result.skipped_reason

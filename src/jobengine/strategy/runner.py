@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
@@ -245,6 +245,8 @@ def run_update(deps: StrategyDeps, force: bool = False) -> UpdateResult:
                f"automatically, {checked.no_source} without a search source dropped, "
                f"{checked.duplicates} duplicates dropped.")
     lines = [summary]
+    if items:  # LOG-21 B: what /fetch waits for
+        lines.append(f"Decide all {len(items)} below. {OPEN_TIPS}")
     lines += [f"Auto-rejected: {tip.tip} ({reason})" for tip, reason in checked.rejected]
     cards = pending_cards(new_run) if items else [confirm_card(run_id)]
     messages = ["\n".join(lines)]
@@ -332,13 +334,20 @@ def decide(deps: StrategyDeps, page_hex: str, adopt: bool) -> list[str]:
     return [f"{status}: {item['tip']}", *_finish(deps, run)]
 
 
+def undecided(run: Mapping[str, Any]) -> int:
+    """The tips of a saved run that wait for Adopt or Reject; 0 once the review is closed."""
+    if not run or run.get("complete"):
+        return 0
+    decided = run.get("decided") or {}
+    return sum(1 for i in run.get("tips") or [] if i["id"] not in decided)
+
+
 def open_count(deps: StrategyDeps) -> tuple[str, int]:
     """(run id, tips still undecided) of the open review, or ("", 0)."""
     run = deps.state.get(RUN_KEY) or {}
     if not run or run.get("complete"):
         return "", 0
-    decided = run.get("decided") or {}
-    return run.get("run_id", ""), sum(1 for i in run.get("tips") or [] if i["id"] not in decided)
+    return run.get("run_id", ""), undecided(run)
 
 
 def reject_rest(deps: StrategyDeps, run_id: str) -> list[str]:

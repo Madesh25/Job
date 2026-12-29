@@ -442,6 +442,19 @@ beside Qualco Group), or a close title at the same company ("SecOps/DevOps Eng" 
 the described job's. The tapped job gets the text from the same link; nothing is filled without
 a tap, and the described job is not touched.
 
+## When Notion refuses a request (LOG-21, 29 Dec)
+
+The first `/screen` in prod answered "No job found for ." with 113 new jobs in the table: the new
+column Skip reason had no option "Fully remote", and Notion refuses (HTTP 400) a filter on an
+option it does not know.
+
+- `/screen` now says "Screening could not run" with the table and Notion's reason, and its Run Log
+  row is Failed. "No job found" is only said for a job link you sent.
+- The two one-time clean-ups before a screening (`remote_rescreen`, `clean_skip_reasons`) are left
+  out when they are refused, and tried again at the next `/screen`.
+- `/health` compares the select options the bot filters Job Opportunities on with the ones in
+  Notion ("Notion options: OK", else what is missing; `table_options.py`).
+
 ## /add <job link> (23 Oct, your request)
 
 When LinkedIn or another app sends you to the company's own job page, send that link with

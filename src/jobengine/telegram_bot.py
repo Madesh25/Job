@@ -40,6 +40,7 @@ from jobengine.screen import autopilot
 from jobengine.screen.desk import Desk, Reply, fake_desk, real_desk
 from jobengine.settings import ROOT_DIR, Settings, get_settings, use_local_time
 from jobengine.sweep import fakes
+from jobengine.sweep.gate import BLOCKED
 from jobengine.sweep.runner import fake_deps, real_deps, run_sweep
 from jobengine.track import reports
 
@@ -633,6 +634,9 @@ class ProgressMessage:
             self._edit(f"\u2705 {self.name} done in {self.elapsed()}. Summary below.")
         else:
             self._edit(f"\u274C {self.name} stopped after {self.elapsed()}: {self.status}")
+
+    def not_started(self) -> None:
+        self._edit(f"\u26d4 {self.name} not started. The reason is below.")
 
     def stopped(self) -> None:
         """Stopped by /end on purpose: no ❌, the message below says the rest."""
@@ -1405,9 +1409,15 @@ def _run_fetch(client: TelegramClient, s: Settings, chat_id: str, fetch: Fetcher
             progress.finish(ok=False)
             client.send_message(chat_id, telegram_text(f"/fetch failed: {exc}", s))
             return
+        blocked = summary.startswith(BLOCKED)
+        if blocked:  # LOG-21 A: it said "done ... Summary below", and the Run Log said OK
+            run.fail(summary.splitlines()[0])
         summary = with_report_line(summary, run, desk)
         run.note([summary.split(NEXT_STEP)[0]])
-    progress.finish(ok=True)
+    if blocked:
+        progress.not_started()
+    else:
+        progress.finish(ok=True)
     client.send_message(chat_id, telegram_text(summary, s))
 
 
@@ -1492,7 +1502,7 @@ def run_screen(
             client.send_message(chat_id, telegram_text(f"/screen failed: {exc}", s))
             return
         run.note(replies)
-    progress.finish(ok=True)
+    progress.finish(ok=not run.failure)
     send_replies(client, s, chat_id, with_next_step("/screen", replies))
 
 
