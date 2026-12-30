@@ -85,7 +85,7 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 20  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 21  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
 # 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
 # 14: FETCH-22 C (names without branch words; a site found by name must name the company);
@@ -94,7 +94,8 @@ LOOKUP_VERSION = 20  # 9: a list the browser could not open is no check; 10: FET
 # 17: FETCH-24 (job sitemaps, the title as an address, the browser waits for job titles);
 # 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain, Traffit);
 # 19: FETCH-36 (another address of the company, its short name, job cards);
-# 20: FETCH-39 (a title that names the city in another spelling)
+# 20: FETCH-39 (a title that names the city in another spelling);
+# 21: FETCH-46 ("Vacature" before the title, a row without a city, a longer title in the sitemap)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -336,11 +337,26 @@ _BUTTON_BEFORE = re.compile(
     r"(?: pracy)?(?: na)?|aplikuj na)\s*:?\s+", re.I)
 
 
+# FETCH-46 A (30 Dec): Limina's page is titled "Vacature DevOps Engineer". The word for a vacancy
+# is no part of the title. "Job" only with a colon or a dash behind it, or as the last word.
+_VACANCY_BEFORE = re.compile(
+    r"^\s*(?:(?:vacature|vacancy|job opening|oferta pracy|praca)\s*[:|\u2013\u2014-]?\s+(?=\w)"
+    r"|job\s*[:|\u2013\u2014-]\s*(?=\w))", re.I)
+_VACANCY_AFTER = re.compile(
+    r"(?<=[\w)])\s*[:|\u2013\u2014-]?\s+(?:vacature|vacancy|job opening|job|oferta pracy|praca)"
+    r"\s*$", re.I)
+
+
+def without_vacancy(text: str) -> str:
+    """The title without the word for "vacancy" before or after it."""
+    return _VACANCY_AFTER.sub("", _VACANCY_BEFORE.sub("", text)).strip()
+
+
 def card_title(text: str | None) -> str:
     """A job title as a careers page shows it, without its job number and button text."""
     value = _BUTTON_BEFORE.sub("", text or "")
     value = _JOB_NUMBER.sub("", value)
-    value = _BUTTON.sub("", value).strip()
+    value = without_vacancy(_BUTTON.sub("", value).strip())
     value = _RUNNING_NUMBER.sub("", _TEAM_CODE.sub("", value)).strip()
     return _ID_SUFFIX.sub("", value).strip()
 
@@ -424,7 +440,7 @@ def main_words(title: str | None, city: str | None = None,
     brackets, no work mode or place words."""
     from jobengine.sweep.crossmatch import plain_title
 
-    head = _TITLE_TAIL.split(plain_title(title or ""))[0]
+    head = _TITLE_TAIL.split(without_vacancy(plain_title(title or "")))[0]
     return set(title_key(_BRACKETS.sub(" ", head), city, country).split())
 
 
@@ -458,6 +474,54 @@ def loose_title(found: str | None, role: str | None, city: str | None = None,
     small, big = (want, got) if len(want) <= len(got) else (got, want)
     extra = big - small
     return small <= big and len(extra) <= MAX_EXTRA_WORDS and not extra & NEVER_EXTRA
+
+
+def tail_words(title: str | None) -> set[str]:
+    """The words behind the main title: "Ground Segment" in "Platform Engineer: Ground Segment"."""
+    from jobengine.sweep.crossmatch import plain_title
+
+    return set(canon(" ".join(_TITLE_TAIL.split(plain_title(title or ""))[1:])).split()) - {
+        "and", "for", "the", "of", "in", "en", "van", "voor", "i", "w"}
+
+
+def same_subject(found: str | None, role: str | None) -> bool:
+    """Two words behind the main title are the same: "Platform Software Engineer - Ground
+    Segment" and "Platform Engineer: Ground Segment & DevOps Champion" (Isispace)."""
+    return len(tail_words(found) & tail_words(role)) >= 2
+
+
+def second_proof(found: str | None, role: str | None, place: str | None, city: str | None,
+                 country: str | None) -> bool:
+    """What must hold besides the main words. The row's city is named. A row without a city
+    (FETCH-46 C, FSSC: only "Netherlands") had no proof at all, so no such job was ever found:
+    there the place must name the row's country or a city of it, and the titles may differ only
+    by platform words or must share the subject behind the title."""
+    if city:
+        return names_city(place, city)
+    if not names_country(place, country):
+        return False
+    return same_subject(found, role) or (
+        main_words(found, None, country) ^ main_words(role, None, country)) <= TECH_WORDS
+
+
+def names_country(text: str | None, country: str | None) -> bool:
+    """A place or a page text names the country, or a city of it that you search in. Never by
+    its two letters: "NL" is on every page with a language choice."""
+    from jobengine.settings import get_settings
+
+    if not country:
+        return False
+    words = {w for w in COUNTRY_WORDS.get(canon(country), (canon(country),)) if len(w) > 2}
+    try:
+        locations = get_settings().sweep.get("locations") or {}
+    except Exception:  # no settings (a script): the country's own names only
+        locations = {}
+    for name, spec in locations.items():
+        if canon(str(name)) == canon(country):
+            words |= {canon(str(a)) for shown, aliases in (spec.get("cities") or {}).items()
+                      for a in (shown, *(aliases or []))}
+    whole = f" {canon(text)} "
+    return any(f" {w} " in whole for w in words if len(w) > 2)
 
 
 def names_city(text: str | None, city: str | None) -> bool:
@@ -752,14 +816,18 @@ def _pick(deps: Deps, postings: list[Any], role: str, city: str | None,
     if loose_on() and not close:  # FETCH-23 A: an Adzuna title, by its main words
         loose = list({p.url: p for p in postings if p.url
                       and loose_title(p.title, role, city, country)
-                      and names_city(p.location_text, city)}.values())
+                      and in_place(p.location_text, city, country)
+                      and second_proof(p.title, role, p.location_text, city, country)
+                      }.values())
+        if len(loose) > 1:  # the one with the same words behind the title (Isispace)
+            loose = [p for p in loose if same_subject(p.title, role)] or loose
         if len(loose) == 1:
             p = loose[0]
             text = (p.description or "").strip()
             if p.description_is_snippet or len(text) < full_min:
                 text = _page_text(deps, p.url) or text
             if len(text) >= full_min:
-                log.info("Adzuna title %s is %s (main words, same city)", role, p.title)
+                log.info("Adzuna title %s is %s (main words, same place)", role, p.title)
                 return Found(p.url, text, how)
         elif len(loose) > 1:
             log.info("Adzuna title %s: %d jobs fit by their main words, none taken", role,
@@ -1149,9 +1217,12 @@ def search_url(base: str, html: str, role: str) -> str | None:
 
 def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
               country: str | None, how: str, reads: list[int], site: str,
-              loose: bool = False) -> Found | None:
+              loose: bool = False, close: str = "") -> Found | None:
     """A job page counts when it is an employer page with the title and a description.
-    `loose` (FETCH-23 A, an Adzuna title): the main words, with the row's city on the page."""
+    `loose` (FETCH-23 A, an Adzuna title): the main words, with a second proof on the page.
+    `close` (FETCH-46): the same title with at most two more words is enough, because the
+    company's own list links the page with the row's title ("linked"), or because the page
+    names the row's city ("city")."""
     from jobengine import http
 
     if reads[0] <= 0 or not employer_page(url, company):
@@ -1166,12 +1237,16 @@ def _job_page(deps: Deps, url: str, company: str, role: str, city: str | None,
     if not employer_page(final, company) or not names_company(final, html, company, site):
         return None
     titles = page_titles(html)
-    if not any(same_title(t, role, city, country) for t in titles) and not (
-            loose and any(loose_title(t, role, city, country) for t in titles)
-            # "DevOps Engineer | AWS": a cut title says less than the whole one
-            and not any(other_platform(t, role) for t in _whole_titles(html))
-            and names_city(BeautifulSoup(html, "html.parser").get_text(" "), city)):
-        return None
+    if not any(same_title(t, role, city, country) for t in titles):
+        shown = BeautifulSoup(html, "html.parser").get_text(" ")
+        near = (close and any(close_title(t, role, city, country) for t in titles)
+                and (close == "linked" or names_city(shown, city)))
+        by_words = loose and any(loose_title(t, role, city, country)
+                                 and second_proof(t, role, shown, city, country)
+                                 for t in titles)
+        # "DevOps Engineer | AWS": a cut title says less than the whole one
+        if not (near or by_words) or any(other_platform(t, role) for t in _whole_titles(html)):
+            return None
     if other_country(final, html, country):
         log.info("job page %s is in another country than %s", final, country)
         return None
@@ -1261,7 +1336,8 @@ def _on_page(deps: Deps, final: str, html: str, company: str, role: str, city: s
             return found
     links = title_links(final, html, role, city, country)
     for url in links[:MAX_JOB_LINKS]:
-        found = _job_page(deps, url, company, role, city, country, how, reads, site)
+        found = _job_page(deps, url, company, role, city, country, how, reads, site,
+                          close="linked")
         if found is not None:
             return found
     if loose_on() and not links:  # FETCH-23 A: one link with the Adzuna title's main words
@@ -1760,13 +1836,22 @@ def from_sitemap(deps: Deps, careers: str, company: str, role: str, city: str | 
     if parts.scheme != "https" or not parts.netloc or len(words) < 2:
         return None
     longest = max(words, key=len)  # a quick look first: a sitemap may list thousands of pages
-    hits = [u for u in _sitemap_urls(deps, f"https://{parts.netloc}", boards)
-            if longest in u.lower() and u.startswith("https://") and same_site(u, careers)
-            and same_title(address_title(u), role, city, country)]
+    pages = [u for u in _sitemap_urls(deps, f"https://{parts.netloc}", boards)
+             if longest in u.lower() and u.startswith("https://") and same_site(u, careers)]
+    hits = [u for u in pages if same_title(address_title(u), role, city, country)]
+    close = ""
+    if not hits and city:
+        # FETCH-46 C (Fortes): "operations-devops-engineer" for "DevOps Engineer", when it is the
+        # only such page and it names the row's city
+        near = list(dict.fromkeys(
+            u for u in pages if close_title(address_title(u), role, city, country)))
+        if len(near) == 1:
+            hits, close = near, "city"
     reads = [MAX_JOB_LINKS]
     for url in list(dict.fromkeys(hits))[:MAX_JOB_LINKS]:
         _CHECK.page_why = ""
-        found = _job_page(deps, url, company, role, city, country, "sitemap", reads, careers)
+        found = _job_page(deps, url, company, role, city, country, "sitemap", reads, careers,
+                          close=close)
         if found is not None:
             return found
         why = getattr(_CHECK, "page_why", "")

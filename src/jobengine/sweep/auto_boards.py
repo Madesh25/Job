@@ -55,7 +55,8 @@ def company_key(name: str | None) -> str:
 def _items(state: Any) -> dict[str, dict[str, Any]]:
     value = (state.get(KEY) if state is not None else None) or {}
     items = value.get("items") or {}
-    return {k: dict(v) for k, v in items.items() if isinstance(v, dict) and v.get("url")}
+    return {k: dict(v) for k, v in items.items() if isinstance(v, dict) and v.get("url")
+            and board_of(v["url"]) is not None}  # a board that is none any more is forgotten
 
 
 def board_of(url: str | None) -> ats.Board | None:

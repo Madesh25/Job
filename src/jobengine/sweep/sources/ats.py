@@ -92,7 +92,8 @@ TEAMTAILOR_URL = re.compile(r"//([\w-]+)\.teamtailor\.com", re.I)
 # so the page does: the site's own code from Teamtailor, or Recruitee's files together with
 # its /o/<job> links. Then the same public feed is read on that domain.
 TEAMTAILOR_SITE = re.compile(r"teamtailor-cdn\.com/assets/careersite", re.I)
-RECRUITEE_SITE = re.compile(r"careers\.recruiteecdn\.com/", re.I)
+RECRUITEE_SITE = re.compile(r"careers\.recruiteecdn\.com/|//careers-analytics\.recruitee\.com",
+                            re.I)
 RECRUITEE_JOB = re.compile(r"[\"'](?:https?://[^/\"']+)?/o/[\w-]+", re.I)
 RECRUITEE_OFFERS = "/api/offers/"
 # FETCH-25 (24 Dec: Nexio, Pekao CoNext, Square One): Traffit, a Polish job system. A careers
@@ -110,7 +111,10 @@ PAGE_URL = re.compile(r"(?:https?:)?//[^\s\"'<>\\]+", re.I)
 # Path parts that are never a board token.
 NOT_TOKENS = {"static", "js", "css", "assets", "embed", "wday", "api", "v1", "images"}
 # Subdomains that are no company (www.workable.com, app.recruitee.com, 23 Oct).
-NOT_ACCOUNTS = NOT_TOKENS | {"j", "www", "app", "apply", "help", "support", "career", "careers"}
+# careers-analytics.recruitee.com is Recruitee's own statistics server, named in the page code of
+# every Recruitee site (FETCH-46 B, 30 Dec: it was read as the job board of Isispace).
+NOT_ACCOUNTS = NOT_TOKENS | {"j", "www", "app", "apply", "help", "support", "career", "careers",
+                             "careers-analytics"}
 
 # SmartRecruiters reports ISO country codes; the feed states the country explicitly.
 SR_COUNTRIES = {"pl": "Poland", "nl": "Netherlands", "ie": "Ireland"}
@@ -1567,6 +1571,8 @@ class Detector:
         entry = self.cache.get(company.name)
         if entry and entry.get("url") != (company.careers_url or ""):
             entry = None  # the Careers URL changed since (or was never noted): check again
+        if entry and entry.get("ats") and str(entry.get("token")).lower() in NOT_ACCOUNTS:
+            entry = None  # FETCH-46 B: saved before we knew that this is no company
         checked = _iso_date(entry.get("checked")) if entry else None
         if entry and checked and not self._due(entry, checked):
             self._note(company, entry)
