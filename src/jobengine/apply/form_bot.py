@@ -2357,25 +2357,42 @@ def _read(page: Any, links: list[str] | None = None) -> tuple[list[Field], list[
     return best, sorted(blockers), title
 
 
+# APPLY-29 (30 Dec, MORO on Workable, checked on the page): Workable keeps the choice of its YES
+# / NO buttons in aria-checked of the box with role radio around the input; the hidden input's own
+# `checked` stays false. The state is read where the form keeps it, after a press for up to 0.4 s.
+IS_ON_JS = r"""
+async (el, looks) => {
+  const box = el.closest('[role=radio][aria-checked], [role=checkbox][aria-checked], ' +
+    '[role=switch][aria-checked]');
+  const on = () => box ? box.getAttribute('aria-checked') === 'true' : !!el.checked;
+  for (let n = 0; n < looks && !on(); n++) { await new Promise(r => setTimeout(r, 50)); }
+  return on();
+}
+"""
+UNTICKED = "the box stayed unticked"
+
+
 def _tick(box: Any) -> None:
     """Tick a radio button or a checkbox. 16 Nov, real Recruitee form: its real radio buttons
     are 1 px boxes clipped to nothing under styled ones, so a normal tick waits for a visible
     box that never comes. Its own label is ticked instead (the browser ticks the box the label
-    names), then the box itself without that wait. A tick, never a button."""
-    try:
-        box.check(timeout=3_000)
+    names), then the box itself without that wait. A tick, never a button. APPLY-29: after each
+    try the state is read, and the first one that worked is the last (a second press would
+    untick a checkbox); a box that is on already is left alone."""
+    if box.evaluate(IS_ON_JS, 0):
         return
-    except Exception:
-        pass
     ident = (box.get_attribute("id", timeout=3_000) or "").replace("'", "")
     label = box.locator(f"xpath=(ancestor::label | ancestor::*[last()]//label[@for='{ident}'])"
                         if ident else "xpath=ancestor::label").first
-    try:
-        label.check(timeout=3_000)
-    except Exception:
-        box.check(force=True, timeout=3_000)
-    if not box.is_checked():
-        raise RuntimeError("the box stayed unticked")
+    for press in (lambda: box.check(timeout=3_000), lambda: label.check(timeout=3_000),
+                  lambda: box.check(force=True, timeout=3_000)):
+        try:
+            press()
+        except Exception as exc:  # not visible, or its own `checked` did not move: read below
+            log.debug("dry run: tick: %s", type(exc).__name__)
+        if box.evaluate(IS_ON_JS, 8):
+            return
+    raise RuntimeError(UNTICKED)
 
 
 # Every field's value as the form holds it now (P3): a React form may clear what was typed.
@@ -2423,6 +2440,7 @@ def _read_back(page: Any, answers: Sequence[Answer]) -> None:
     for a in filled(answers):
         if a.field.kind not in TYPED:
             by_frame.setdefault(a.field.frame, []).append(a)
+    _ticks_kept(page, answers)
     for frame, group in by_frame.items():
         try:
             now = page.frames[frame].evaluate(READBACK_JS, [a.field.ref for a in group])
@@ -2437,6 +2455,21 @@ def _read_back(page: Any, answers: Sequence[Answer]) -> None:
                     a.note = "the form did not keep the choice: choose it yourself"
             elif not str(value).strip() and (a.value or "").strip():
                 a.note = CLEARED_NOTE
+
+
+def _ticks_kept(page: Any, answers: Sequence[Answer]) -> None:
+    """APPLY-29: the chosen radio buttons and boxes are read back too."""
+    for a in filled(answers):
+        f = a.field
+        if f.kind not in ("radio", "checkbox") or a.option is None:
+            continue
+        ref = f"{f.ref}-{a.option}" if f.kind == "radio" else f.ref
+        box = page.frames[f.frame].locator(f'[data-je-field="{ref}"]')
+        try:
+            if box.count() and not box.first.evaluate(IS_ON_JS, 0):
+                a.note = "the form did not keep the choice: choose it yourself"
+        except Exception as exc:  # the page changed: the count stays as it was
+            log.info("dry run: a choice was not read back: %s", type(exc).__name__)
 
 
 def show_form(page: Any, answers: Sequence[Answer]) -> None:

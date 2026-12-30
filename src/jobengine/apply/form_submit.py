@@ -40,6 +40,7 @@ from jobengine.apply.form_bot import (
     Answer,
     Result,
     Sending,
+    _tick,
     norm,
     words_of,
 )
@@ -206,7 +207,7 @@ def finisher(allowed_privacy: bool,
         frame = page.frames[result.answers[0].field.frame] if result.answers else page.main_frame
         for a in result.answers:
             if a.value is None and privacy_box(a, allowed_privacy):
-                frame.locator(f'[data-je-field="{a.field.ref}"]').check(timeout=3_000)
+                _tick(frame.locator(f'[data-je-field="{a.field.ref}"]'))  # APPLY-29
                 a.value, a.source, a.note = "ticked (privacy consent)", "profile", ""
         button = _submit_button(_form_of(frame, result.answers))
         if button is None:
