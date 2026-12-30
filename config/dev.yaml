@@ -38,6 +38,7 @@ llm:
     people: "gemini-3.5-flash-lite"
     fetch: "gemini-3.5-flash-lite"
 sweep:
+  jd_research_new_rows: false  # FETCH-45 D: DEV only joins rows that are there
   # 2 Nov: old DEV job pages get their descriptions tidied during /fetch, 150 a /fetch so
   # the ~700 old pages are done in about 5 runs (a few minutes each run).
   tidy_bodies:

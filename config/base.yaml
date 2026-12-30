@@ -458,6 +458,9 @@ mail:
     start: "08:00"
     end: "11:00"  # 5 Nov, the autopilot timetable (was 10:00): room for the daily cap
 sweep:
+  # FETCH-45 D (30 Dec): whether this bot adds rows to the shared table "JD research". DEV does
+  # not (dev.yaml): prod is live, and DEV's old waiting jobs are no work for anyone.
+  jd_research_new_rows: true
   # LinkedIn alert jobs have no description (LinkedIn is never read). After each sweep the
   # same company, title and country is looked up among the other sources' postings and its
   # description is written to the LinkedIn row (sweep/crossmatch.py). At most max_pages
