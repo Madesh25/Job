@@ -125,3 +125,20 @@ def test_the_ais_long_labels_are_short_while_the_page_is_fitted():
     p.skills_main[1].label, p.skills_main[2].label = "Infrastructure as Code (IaC)", LONG
     builder.short_labels(p)
     assert [r.label for r in p.skills_main] == [a for a, _items in MAIN]
+
+
+PAGE = "Cloud (AWS): EC2, IAM, ELB, Auto Scaling, Route 53\nCI/CD: Jenkins"
+
+
+@pytest.mark.parametrize("term, shown", [
+    ("AWS ELB / Auto Scaling", True), ("AWS IAM", True), ("CI/CD", True),
+    ("AWS Lambda", False), ("AWS ELB / Lambda", False),
+    ("Azure IAM", False)])  # the page names no Azure
+def test_a_long_name_is_on_the_page_when_its_parts_are(term, shown):
+    """Retest of 29 Dec: the card offered "Add 2 keywords" for the first two."""
+    from jobengine.apply import cover
+
+    have, left = cover.cover([term], PAGE)
+    assert (have, left) == (([term], []) if shown else ([], [term]))
+    line = cover.cover_line([term], PAGE)
+    assert ("not on it" in line) is not shown
