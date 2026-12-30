@@ -99,6 +99,25 @@ def test_runnow_lookup_runs_a_round_now(tmp_path):
         d.run_now_command("", None)[0].text)
 
 
+def test_runnow_lookup_in_the_bot_does_not_stop_itself(tmp_path):
+    """FETCH-45 A (prod, 29 Dec): the command held the job lock that the look-up waits for, so
+    it ended after 2 seconds while 70 jobs waited."""
+    from test_runnow_progress import run
+
+    d = check_desk(tmp_path, Clock(hour=23, minute=9), **{check.SWITCH_KEY: "false"})
+    d.look_up = Rounds(LookUp(5, [], 2, True), LookUp())
+    assert any("5 more waiting jobs looked up" in text for _kind, text in run(d, "lookup"))
+    assert CONTROL.running is None
+
+
+def test_runnow_lookup_says_what_is_running(tmp_path):
+    d = check_desk(tmp_path, Clock(hour=9, minute=0))
+    d.look_up = Rounds(LookUp(5, [], 2, True))
+    with CONTROL.job("/fetch"):
+        text = d.run_now_command("lookup", None)[1].text
+    assert text.startswith("Not started: /fetch is running.") and not d.look_up.jobs
+
+
 def result(tried, again, labels=()):
     return SimpleNamespace(tried=tried, again=again, labels=list(labels))
 
