@@ -28,9 +28,10 @@ KEY = "jd_rate"  # bot_state: {"days": {"2026-12-24": {"full": 3, "without": ["<
 GOAL = 0.9
 DAYS = 7
 # 2, FETCH-33 A: the bot's own notes are no part of a description (see recount). 3, SCREEN-20:
-# an introduction without requirements is not a full description.
-RULE = 3
-RECOUNT = 200  # pages read by that one count
+# an introduction without requirements is not a full description. 4, FETCH-45 B: each day is
+# counted from its own rows (see recount).
+RULE = 4
+RECOUNT = 200  # pages read by that count in one /fetch; the other days follow at the next
 RECHECK = 60  # pages read again per /fetch, the newest days first
 MAX_LIST = 30  # /jd never lists more than this many at once
 
@@ -49,8 +50,9 @@ def _window(days: dict[str, dict[str, Any]], today: date) -> dict[str, dict[str,
 def _save(state: Any, days: dict[str, dict[str, Any]], rule: int | None = None) -> None:
     if state is not None:
         saved = state.get(KEY) or {}
+        more = {k: saved[k] for k in ("recounting", "recounted") if k in saved and not rule}
         rule = rule or saved.get("rule")
-        state.set(KEY, {"days": days, **({"rule": rule} if rule else {})})
+        state.set(KEY, {"days": days, **({"rule": rule} if rule else {}), **more})
 
 
 def _same(a: str, b: str) -> bool:
@@ -97,36 +99,50 @@ def recheck(state: Any, today: date, has_full: Callable[[str], bool | None],
 
 
 def recount(state: Any, today: date, new_rows: Callable[[str], Iterable[str]],
-            has_full: Callable[[str], bool | None]) -> int:
-    """FETCH-33 A (28 Dec): once after RULE goes up, the saved days are counted again: 5 jobs
-    of 28 Dec with a teaser were stored as full. `new_rows(day)`: page ids of the jobs found
-    that day. One that is not in "without" and has no full description moves there. The
-    number moved; a page that does not answer keeps its count."""
-    if state is None or (state.get(KEY) or {}).get("rule") == RULE:
-        return 0
+            has_full: Callable[[str], bool | None]) -> set[str]:
+    """Once after RULE goes up, each saved day is counted again from its own rows, the newest
+    day first. `new_rows(day)`: page ids of the jobs found that day; `has_full` as in recheck.
+
+    FETCH-45 B (prod, 29 Dec: "9% (8 of 86)" while 34 had a description): the count before
+    took 1 from "full" for each row without a description, also for rows that were never in the
+    count. A day is never corrected by subtracting now. A day with a page that did not answer
+    keeps its numbers. Returns the days counted in this run: today's holds this run's new jobs
+    already, so they are not recorded once more."""
+    saved = (state.get(KEY) if state is not None else None) or {}
+    if state is None or saved.get("rule") == RULE:
+        return set()
     days = _window(_days(state), today)
-    moved = read = 0
+    done = set(saved.get("recounted") or []) if saved.get("recounting") == RULE else set()
+    counted: set[str] = set()
+    read = 0
     for day in sorted(days, reverse=True):
-        value = days[day]
-        if not value["full"]:
+        if day in done:
             continue
-        for page_id in new_rows(day):
-            if read >= RECOUNT or not value["full"]:
-                break
-            if any(_same(page_id, p) for p in value["without"]):
-                continue
-            read += 1
-            try:
+        rows = list(new_rows(day))
+        if read and read + len(rows) > RECOUNT:
+            break
+        read += len(rows)
+        done.add(day)
+        full, without = 0, []
+        try:
+            for page_id in rows:
                 now = has_full(page_id)
-            except Exception as exc:
-                log.info("description of %s not counted again: %s", page_id, exc)
-                continue
-            if now is False:
-                value["full"] -= 1
-                value["without"].append(page_id)
-                moved += 1
-    _save(state, days, RULE)
-    return moved
+                if now:
+                    full += 1
+                elif now is False:
+                    without.append(page_id)
+        except Exception as exc:
+            log.info("the jobs of %s were not counted again: %s", day, exc)
+            continue
+        if rows:
+            days[day] = {"full": full, "without": without}
+            counted.add(day)
+    if done >= set(days):
+        _save(state, days, RULE)
+    else:
+        state.set(KEY, {"days": days, "rule": saved.get("rule"), "recounting": RULE,
+                        "recounted": sorted(done)})
+    return counted
 
 
 def mark_without(state: Any, page_id: str, today: date) -> None:

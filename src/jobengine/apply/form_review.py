@@ -57,9 +57,21 @@ ACCOUNT_SITES = (("jobs.apple.com", "", "Apple"), ("amazon.jobs", "", "Amazon"),
                  ("oraclecloud.com", "/candidateexperience", "Oracle Cloud HCM"))
 
 
-def account_site(url: str) -> str:
+# APPLY-28 B (30 Dec): form systems on the company's own address, by their signs in the link.
+# careers.capgemini.com is SuccessFactors (its job feed adds utm_source=J2WRSS, its posting ids
+# start with sf-), careers.justeattakeaway.com/global/en/job/R_... is Phenom.
+SF_LINK = re.compile(r"[?&]utm_(?:source=J2WRSS|campaign=J2W_RSS)\b", re.I)
+SF_POSTING = re.compile(r"\bats:sf-", re.I)
+PHENOM_PATH = re.compile(r"^/(?:global|[a-z]{2})/[a-z]{2}/job/[A-Z]{1,6}[_-]?\d[\w-]*/[^/]+")
+
+
+def account_site(url: str, posting_ids: str = "") -> str:
     """The name of a job site whose form needs your own account, or ""."""
     parts = urlsplit(url)
+    if SF_LINK.search(url) or SF_POSTING.search(posting_ids or ""):
+        return "SuccessFactors"
+    if PHENOM_PATH.match(parts.path):
+        return "Phenom"
     host, path = (parts.hostname or "").lower(), parts.path.lower()
     return next((name for part, where, name in ACCOUNT_SITES
                  if (host == part or host.endswith("." + part)) and where in path), "")

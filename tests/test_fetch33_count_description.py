@@ -87,11 +87,11 @@ def test_the_saved_days_are_counted_again_once():
     assert (summary.rate_full, summary.rate_total) == (2, 4)
     saved = state.get(jd_rate.KEY)
     assert saved["rule"] == jd_rate.RULE
-    assert saved["days"][day.isoformat()]["without"] == ["known", "teaser"]
+    assert sorted(saved["days"][day.isoformat()]["without"]) == ["known", "teaser"]
     # not a second time, and the mark stays with the later saves
     jd_rate.record(state, FAKE_TODAY, 1, [])
     assert state.get(jd_rate.KEY)["rule"] == jd_rate.RULE
-    assert jd_rate.recount(state, FAKE_TODAY, lambda d: ["full-1"], lambda p: False) == 0
+    assert jd_rate.recount(state, FAKE_TODAY, lambda d: ["full-1"], lambda p: False) == set()
 
 
 def test_a_page_that_does_not_answer_keeps_its_count():
@@ -101,5 +101,5 @@ def test_a_page_that_does_not_answer_keeps_its_count():
     def broken(page_id):
         raise RuntimeError("Notion 502")
 
-    assert jd_rate.recount(state, FAKE_TODAY, lambda d: ["a", "b"], broken) == 0
+    assert jd_rate.recount(state, FAKE_TODAY, lambda d: ["a", "b"], broken) == set()
     assert jd_rate.counts(state, FAKE_TODAY) == (2, 2)

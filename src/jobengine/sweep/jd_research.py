@@ -15,7 +15,13 @@ are one row with Jobs affected 4.
   A job that expired or was skipped only leaves the count of the next runs: its problem is not
   solved.
 
-DEV and prod share the table; the PC bot does not write it. A failure never stops a /fetch.
+FETCH-45 C (30 Dec, your rule "no duplicates"): a job is on one open row only. Before a row is
+added, the job is looked for on the open rows of its company and its job site, also those a person
+made. "Not clear yet" joins the company's open row; a clearer cause replaces it; a cause that a
+person wrote stays. A job found on two open rows leaves the weaker one.
+
+DEV and prod share the table; the PC bot does not write it. DEV adds no rows (FETCH-45 D, settings
+sweep.jd_research_new_rows): it only joins rows that are there. A failure never stops a /fetch.
 """
 
 from __future__ import annotations
@@ -141,6 +147,53 @@ def problem_of(row: JobRow, reason: str) -> problem_rows.Problem:
     return problem_rows.Problem(f"{cause.root}|{place}", same, new)
 
 
+def _place(row: JobRow, values: Mapping[str, Any]) -> str:
+    """The company or job site a saved row is about, as in a problem's key."""
+    company = str(values.get("Company") or "")
+    if row.board and company.casefold() == str(row.board).casefold():
+        return f"site:{company.casefold()}"
+    return dedupe_company(company)
+
+
+def _on_rows(rows: problem_rows.Rows, row: JobRow, job: problem_rows.JobRef) -> list[str]:
+    """The open rows that have this job, among those of its company and its job site."""
+    name = dedupe_company(row.company)
+    near = rows.open_rows(lambda v: _place(row, v) in (
+        name, f"site:{str(row.board or '').casefold()}"))
+    known = {r for r in (rows.jobs.get(problem_rows.bare(row.page_id)) or {}).values()}
+    if len(near) == 1 and near[0] in known:
+        return near  # nothing to read: the bot put it there
+    return [r for r in near if rows.holds(r, job)]
+
+
+def _settle(rows: problem_rows.Rows, row: JobRow, job: problem_rows.JobRef,
+            problem: problem_rows.Problem, reason: str, on: list[str]) -> None:
+    """The job keeps one of the open rows it is on."""
+    new = str(problem.new["Root cause"])
+
+    def cause(r: str) -> str:
+        return str(rows.values[r][1].get("Root cause") or "") or UNCLEAR
+
+    def by_bot(r: str) -> bool:
+        return rows.values[r][1].get("Researcher") == RESEARCHER
+
+    keep = min(on, key=lambda r: (cause(r) == UNCLEAR, by_bot(r), cause(r) != new))
+    for other in on:
+        if other != keep:
+            rows.leave(other, job)
+    columns: dict[str, Any] = {}
+    if new not in (UNCLEAR, cause(keep)) and (cause(keep) == UNCLEAR or by_bot(keep)):
+        there = [r for r in rows.open_rows(problem.same) if r != keep]
+        if there or not (cause(keep) == UNCLEAR or rows.alone(keep, job)):
+            rows.leave(keep, job)  # its own cause has a row, or the others here keep theirs
+            rows.add(problem, job)
+            return
+        columns = {"Root cause": new, "What the bot wrote": reason}
+    root = columns.get("Root cause") or cause(keep)
+    rows.values[keep][1].update(columns)
+    rows.stay(keep, f"{root}|{_place(row, rows.values[keep][1])}", job, columns)
+
+
 def note_on_page(blocks: Iterable[str]) -> str:
     """The newest "Company site check (date): ..." of a job's page, "" when it has none."""
     from jobengine.screen.runner import only_introduction
@@ -174,7 +227,7 @@ def _found(values: Mapping[str, Any], lines: list[problem_rows.Line]) -> dict[st
 
 def sync(table: Any, repo: Any, state: Any, env: str, today: date, full_min: int,
          reasons: Mapping[str, str], unreached: Iterable[str] = (),
-         only: set[str] | None = None) -> problem_rows.Outcome | None:
+         only: set[str] | None = None, new_rows: bool = True) -> problem_rows.Outcome | None:
     """Bring the table up to date. `reasons`: page id -> what this run's look-up found out.
     `only`: just these jobs and nothing solved (after a /screen). None: nothing to do."""
     from jobengine.screen.runner import description, job_row, waiting_for_jd
@@ -189,14 +242,17 @@ def sync(table: Any, repo: Any, state: Any, env: str, today: date, full_min: int
             return None
     rows = problem_rows.Rows(
         table, state, KEY, env, today, STATUS, TO_DO, DONE,
-        on_close=_found)
+        on_close=_found, new_rows=new_rows)
     out_of_time = set(unreached)
     reads = 0
+    todo: list[tuple[JobRow, str, problem_rows.Problem]] = []
     for row in waiting[:MAX_JOBS]:
         reason = reasons.get(row.page_id, "")
+        job = job_ref(row)
         known = rows.saved_keys(row.page_id)
         unclear = {k for k in known if k.startswith(f"{UNCLEAR}|")}
-        if not reason and known and not unclear:
+        on = _on_rows(rows, row, job)
+        if not reason and known and not unclear and len(on) < 2:
             for key in known:  # nothing new about it: the same problem
                 rows.add(problem_rows.Problem(key, lambda values: False,
                                               problem_of(row, "").new), job_ref(row))
@@ -209,10 +265,25 @@ def sync(table: Any, repo: Any, state: Any, env: str, today: date, full_min: int
                 log.info("page of %s not read for the work list: %s", row.page_id, exc)
         if not reason:
             reason = NOT_REACHED if row.page_id in out_of_time else NO_REASON
-        problem = problem_of(row, reason)
-        for key in known - {problem.key}:  # it is clear now: one row for each job
+        todo.append((row, reason, problem_of(row, reason)))
+    # The clear ones first: a job that is not clear yet joins its company's row.
+    for row, reason, problem in sorted(todo, key=lambda t: t[2].new["Root cause"] == UNCLEAR):
+        job = job_ref(row)
+        on = _on_rows(rows, row, job)
+        if not on and problem.new["Root cause"] == UNCLEAR:
+            name = dedupe_company(row.company)
+            on = rows.open_rows(lambda v, name=name: dedupe_company(
+                str(v.get("Company") or "")) == name)[:1]
+            new = next((p for key, (p, _jobs) in rows.creates.items()
+                        if key.endswith(f"|{name}")), None)
+            if not on and new is not None:
+                problem = new
+        if on:
+            _settle(rows, row, job, problem, reason, on)
+            continue
+        for key in rows.saved_keys(row.page_id) - {problem.key}:  # one row for each job
             rows.drop(row.page_id, key)
-        rows.add(problem, job_ref(row))
+        rows.add(problem, job)
     if only is None:
         here = {problem_rows.bare(r.page_id) for r in waiting}
         for page_id in [p for p in rows.jobs if p not in here]:

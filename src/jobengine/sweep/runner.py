@@ -414,14 +414,17 @@ def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
         return [pid for pid, _ in repo.query_rows(
             {"property": "First seen", "date": {"equals": day}})]
 
+    counted: set[str] = set()
     try:
-        moved = jd_rate.recount(state, today, new_rows, has_full)
-        if moved:
-            log.info("%d jobs with a teaser only were counted as described: corrected", moved)
+        counted = jd_rate.recount(state, today, new_rows, has_full)
+        if counted:
+            log.info("description rate: %s counted again from their jobs",
+                     ", ".join(sorted(counted)))
     except Exception:  # Notion did not answer: counted again at the next /fetch
         log.exception("the saved days were not counted again")
     jd_rate.recheck(state, today, has_full)
-    jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
+    if today.isoformat() not in counted:  # else this run's new jobs are in the count already
+        jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
     summary.rate_full, summary.rate_total = jd_rate.counts(state, today)
 
 
@@ -623,8 +626,11 @@ def _count(summary: SweepSummary, reason: str, jobs: list[Job] | None = None) ->
 
 
 def _job_key(dedupe_key: str) -> str:
-    """company|title without the city: the same job offered in several cities."""
-    return "|".join(dedupe_key.split("|")[:2])
+    """company|title without the city: the same job offered in several cities. FETCH-45 E (30
+    Dec, prod: "Recruitment Loop" in Poland, "RecruitmentLoop" in Krakow): the company without
+    spaces, as when two keys are compared (FETCH-20)."""
+    company, title, _place = key_parts(dedupe_key)
+    return f"{company}|{title}"
 
 
 def _one_per_job(
@@ -1344,7 +1350,8 @@ def run_sweep(
             deps.research(), repo, state, s.app_env, today,
             fulltext.Config.from_settings(s).full_min,
             {pid: f"{why}. {waiting_facts.get(pid, '')}".strip()
-             for pid, why in waiting_why.items()}, unreached))
+             for pid, why in waiting_why.items()}, unreached,
+            new_rows=bool(s.sweep.get("jd_research_new_rows", True))))
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high

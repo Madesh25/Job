@@ -94,7 +94,7 @@ def salary_item(s: Any, config: Any) -> Item | None:
     from jobengine.apply import salary
 
     countries = list((getattr(s, "apply_pack", None) or {}).get("countries") or {})
-    missing = [c for c in countries if salary.missing_figure(config, c)]
+    missing = [c for c in countries if salary.missing_figure(config, c, s)]
     if not missing:
         return None
     keys = ", ".join(salary.CONFIG_KEY.format(country=c.lower()) for c in missing)

@@ -314,6 +314,7 @@ def create_app(
     ping: Callable[[], Any] | None = None,
 ) -> FastAPI:
     worker = worker or Worker()
+    quick = Worker()  # APPLY-27 A: quick answers while the worker has a job; they only read
     stop = threading.Event()
 
     @asynccontextmanager
@@ -328,6 +329,7 @@ def create_app(
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     recent = RecentUpdates(state or (desk.state if desk is not None else FakeBotState()))
     app.state.worker = worker
+    app.state.quick = quick
 
     def denied(exc: AuthError) -> JSONResponse:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
@@ -359,6 +361,10 @@ def create_app(
         if tb.end_now(client, s, update, desk):  # /end must not wait behind what it stops
             return JSONResponse({"ok": True})
         if tb.fetch_busy_now(client, s, update, fetch):  # P30: a second /fetch, at once
+            return JSONResponse({"ok": True})
+        beside = tb.quick_job(client, s, update, desk) if worker.busy() else None
+        if beside is not None:  # APPLY-27 A: a quick answer never waits behind a job
+            quick.submit(beside)
             return JSONResponse({"ok": True})
         tb.answer_tap_now(client, s, update)  # LOG-05: a button before it waits its turn
         tb.waiting_now(client, s, update)  # BOT-01: a command behind a running /fetch

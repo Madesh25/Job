@@ -129,9 +129,25 @@ def _names(term: str, text: str) -> bool:
     return _named(term, text) or any(_named(w, text) for w in main_words(term))
 
 
+PROVIDER = re.compile(r"^(aws|amazon|azure|microsoft|gcp|google cloud|google)\s+(?=\S)", re.I)
+
+
+def _by_parts(term: str, text: str) -> bool:
+    """RESUME-13 (30 Dec, Kaizo): "AWS ELB / Auto Scaling" and "AWS IAM" are on the page when
+    ELB, Auto Scaling and IAM are, next to AWS itself: "Add 2 keywords" would have brought the
+    doubles back."""
+    parts = [p.strip() for p in re.split(r"\s+/\s+", term) if p.strip()]
+    for part in parts:
+        cloud = PROVIDER.match(part)
+        if not (_names(part, text) or cloud and _named(cloud.group(1), text)
+                and _names(part[cloud.end():], text)):
+            return False
+    return bool(parts)
+
+
 def cover(terms: list[str], resume_text: str) -> tuple[list[str], list[str]]:
     """(shown, left out): the job's terms you have, split by whether the resume shows them."""
-    shown = [t for t in terms if _names(t, resume_text)]
+    shown = [t for t in terms if _names(t, resume_text) or _by_parts(t, resume_text)]
     return shown, [t for t in terms if t not in shown]
 
 

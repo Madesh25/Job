@@ -157,20 +157,19 @@ def test_an_expired_job_does_not_solve_the_problem():
     assert lines(w.table.pages[0])[0].startswith("Open ")
 
 
-def test_a_job_is_in_exactly_one_row_when_its_cause_gets_clear():
+def test_a_clearer_cause_replaces_not_clear_yet_on_the_same_row():
     w = World(job(1), job(2, role="SRE"))
     w.fetch({}, unreached=[pid(1), pid(2)])
     [row] = w.table.pages
     assert row["values"]["Root cause"] == "Not clear yet"
     assert "ran out before this job" in row["values"]["What the bot wrote"]
-    w.fetch({pid(1): NO_CAREERS}, unreached=[pid(2)])
-    unclear, clear = w.table.pages
-    assert (unclear["values"]["Jobs affected"], clear["values"]["Jobs affected"]) == (1, 1)
-    assert pid(1) not in str(lines(unclear)) and pid(1) in str(lines(clear))
-    w.fetch({pid(2): NO_CAREERS})
-    assert unclear["values"]["Research"] == "Done" and lines(unclear) == []
-    assert "What I found" not in unclear["values"]  # moved, not solved
-    assert clear["values"]["Jobs affected"] == 2
+    w.fetch({pid(1): NO_CAREERS}, unreached=[pid(2)])  # FETCH-45 C: no second row
+    assert w.table.pages == [row] and row["values"]["Jobs affected"] == 2
+    assert row["values"]["Root cause"] == "Careers page not found or wrong"
+    assert row["values"]["What the bot wrote"] == NO_CAREERS
+    before = list(w.table.calls)
+    w.fetch()  # nothing new: nothing written
+    assert w.table.calls == before
 
 
 def test_dev_and_prod_share_a_row_and_one_job_counts_once():

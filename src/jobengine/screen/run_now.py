@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from jobengine.jobctl import CONTROL
 from jobengine.screen import autopilot, check, schedule
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -57,8 +58,7 @@ QUIET = {
               "by hand)."),
     "check": ("Not run: a /fetch, /screen or /autopilot is running (try again when it ends), "
               "or /fetch is not available here."),
-    "lookup": ("No waiting job is left to look up, or a /fetch, /screen or /autopilot is "
-               "running."),
+    "lookup": "No waiting job is left to look up.",
     "daily": "A quiet check: nothing new. Its Run Log row keeps what it looked at.",
     "report": "The report had nothing to send.",
     "nudge": "No job with a built resume waits to be applied (or /pause is on): no nudge.",
@@ -131,6 +131,8 @@ def head(desk: Desk, word: str) -> str:
 def run(desk: Desk, word: str, fetch: Fetch | None,
         progress: Callable[[str], None]) -> list[Reply]:
     """The step's replies (the scheduled step's own, forced); [] when it had nothing."""
+    from jobengine.screen.desk import Reply
+
     if word == "morning":
         return desk.health_report_tick(force=True)
     if word == "autopilot":
@@ -143,6 +145,10 @@ def run(desk: Desk, word: str, fetch: Fetch | None,
     if word == "check":
         return check.scheduled(desk, fetch, progress, force=True) or []
     if word == "lookup":
+        busy = CONTROL.running
+        if busy is not None:  # FETCH-45 A: one clear reason, not two
+            return [Reply(f"Not started: {busy} is running. Send /runnow lookup again when it "
+                          "ends (/end stops it).")]
         return check.look_up(desk, progress, force=True) or []
     if word == "daily":
         return desk.tracking_tick(force=True)

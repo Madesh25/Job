@@ -265,6 +265,9 @@ Your decision: "If the bot can do it by itself, let it do it by itself. If it ca
   - Assisted: the form needs your own account or refuses the bot (Workday, SmartRecruiters ...);
   - By hand: no form found, or a company form that was never tried. The queue tries such a form once
     and the mark is right from then on.
+- Jobs that are Approved or have a resume are looked at first, and a job without a mark is looked at when
+  you press Approve or Approve resume (APPLY-28). SuccessFactors and Phenom on a company's own address
+  are known by their link or posting id: Assisted. An empty group says so and offers the other groups.
 - After Approve resume an Assisted or By hand job comes at once with its link and the PDF; `/copy` has
   the quick answers. The others go to the queue, as before.
 - `/pending autopilot`, `/pending assisted` and `/pending byhand` show one group.
