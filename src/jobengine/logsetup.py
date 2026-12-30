@@ -43,8 +43,26 @@ def on_cloud_run() -> bool:
     return bool(os.environ.get("K_SERVICE"))
 
 
+# LOG-22 (30 Dec): one resume wrote hundreds of lines of the PDF tools ("glyf pruned", "Closing
+# glyph list") into the Google Cloud log, 1,017 in 4 minutes. Their warnings and errors stay.
+PDF_TOOLS = ("fontTools", "weasyprint", "pdfminer")
+
+
+def _not_harfbuzz(record: logging.LogRecord) -> bool:
+    """WeasyPrint says for every font that it uses fontTools instead of HarfBuzz-Subset: a note
+    about a later version of itself, not about the resume."""
+    return "HarfBuzz-Subset" not in str(record.msg)
+
+
+def quiet_pdf_tools() -> None:
+    for name in PDF_TOOLS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+    logging.getLogger("weasyprint").addFilter(_not_harfbuzz)  # the same filter is added once
+
+
 def setup(level: int = logging.INFO, fmt: str = PLAIN) -> None:
     """basicConfig on your PC; JSON lines with a severity on Cloud Run."""
+    quiet_pdf_tools()
     if not on_cloud_run():
         logging.basicConfig(level=level, format=fmt)
         return
