@@ -1623,10 +1623,11 @@ def run_now(
                                first=f"{steps.STEPS[word][0]} started (run now)")
     with _command_run(name, desk) as run:
         try:
-            # The afternoon check takes the job lock itself (and says when another runs);
-            # every other step holds it, so /end stops it and a command sent meanwhile is
-            # told it waits for this one (BOT-01).
-            lock = nullcontext() if word == "check" else CONTROL.job(name)
+            # The afternoon check and the look-up take the job lock themselves and say when
+            # another job runs (FETCH-45 A: the look-up stopped itself here). Every other step
+            # holds it, so /end stops it and a command sent meanwhile is told it waits for
+            # this one (BOT-01).
+            lock = nullcontext() if word in ("check", "lookup") else CONTROL.job(name)
             with lock:
                 replies = desk.run_now_command(word, autopilot_fetch(fetch),
                                                progress.update if progress else None)
