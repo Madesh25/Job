@@ -798,6 +798,44 @@ def end_now(client: TelegramClient, s: Settings, update: dict[str, Any],
     return True
 
 
+def quick_job(client: TelegramClient, s: Settings, update: dict[str, Any],
+              desk: Desk | None) -> Callable[[], None] | None:
+    """APPLY-27 A (30 Dec): a quick word, /copy or one of its buttons, answered beside the
+    running job instead of behind it ("phone" waited 14 minutes for a /fetch). None when the
+    update is anything else. The answer only reads (saved answers, Config, the open job); the
+    job's thread stays the only one that writes. No value is logged."""
+    if desk is None:
+        return None
+    query = update.get("callback_query")
+    if isinstance(query, dict):
+        data = str(query.get("data") or "")
+        if not data.startswith("qa:") or str((query.get("from") or {}).get("id", "")) != str(
+                s.telegram_chat_id):
+            return None
+
+        def tapped() -> None:
+            try:
+                client.answer_callback(str(query.get("id", "")), TAP_TOASTS["qa"])
+            except TelegramError as exc:
+                log.warning("answerCallbackQuery failed: %s", exc)
+            send_replies(client, s, str(s.telegram_chat_id), _guarded(
+                "The quick answer", lambda: desk.quick_tap(data.removeprefix("qa:"))))
+
+        return tapped
+    message = update.get("message") or {}
+    text = message.get("text") or ""
+    if str((message.get("chat") or {}).get("id", "")) != str(s.telegram_chat_id) or not text:
+        return None
+    command = parse_command(text)
+    word = quick.asked(text)
+    if command != "copy" and (word is None or command is None and (
+            message.get("reply_to_message") or desk.quick_waits())):
+        return None  # a plain word can be the answer to a question of the bot
+    answer = desk.copy_command if command == "copy" else (lambda: desk.quick_answer(*word))
+    return lambda: send_replies(client, s, str(s.telegram_chat_id),
+                                _guarded("The quick answer", answer))
+
+
 def waiting_text(name: str, started: str = "") -> str:
     """A command that waits behind a running job (/fetch, a dry run)."""
     since = f", started {started}" if started else ""
@@ -907,6 +945,10 @@ def poll_once(
             continue
         if dispatch is not None:
             if fetch_busy_now(client, s, update, fetch):  # P30: not queued behind
+                continue
+            beside = quick_job(client, s, update, desk) if CONTROL.running else None
+            if beside is not None:  # APPLY-27 A: not behind the running job
+                threading.Thread(target=beside, name="jobengine-quick", daemon=True).start()
                 continue
             answer_tap_now(client, s, update)  # LOG-05: before it waits its turn
             dispatch(update)

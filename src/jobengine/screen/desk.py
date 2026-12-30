@@ -503,6 +503,7 @@ PENDING_DEFAULT = "today"
 # button (12 Nov, your rule) keeps its scope "week".
 PENDING_SCOPES = {"today": "today", "week": "days7", "all": "all", "whole": "all"}
 PENDING_WEEK_DAYS = 7
+QUICK_KEEP_MINUTES = 5
 WAY_WORDS = {"autopilot": form_finder.AUTOPILOT, "assisted": form_finder.ASSISTED,
              "byhand": form_finder.BY_HAND, "hand": form_finder.BY_HAND}
 SCOPE_BUTTONS = {"today": "Today", "week": "Last 3 days", "all": "Everything"}
@@ -712,6 +713,7 @@ class Desk:
         self.bills_table: Any = None  # REMIND-01
         # APPLY-25: (rows, company -> platform, progress) -> form_finder.Result; None: not here
         self.find_forms: Callable[..., form_finder.Result] | None = None
+        self._quick_kept: tuple[datetime, list[dict[str, str]], Any] | None = None
         self._ways: tuple[datetime, dict[str, dict[str, str]]] | None = None
         self.research_table: Any = None  # FETCH-43: "JD research", None: not written here
         self.audit_table: Any = None  # Weekly Audit (27 Oct); None: the audit is Telegram only
@@ -2545,12 +2547,19 @@ class Desk:
 
         config, country = self.deps.config(), values.get("Country")
         permits = self.s.apply_pack.get("countries") or {}
+        # APPLY-27 A: two Notion tables, read once and kept for a few minutes, so a word is
+        # answered at once. /answer reads them again.
+        now = self.now()
+        if self._quick_kept is None or now - self._quick_kept[0] > timedelta(
+                minutes=QUICK_KEEP_MINUTES):
+            self._quick_kept = (now, form_review.bank_answers(self.answer_bank),
+                                form_rules.load(self.form_rules_rows))
+        _at, bank, rules = self._quick_kept
         return quick.Source(
             profile=autofill.fields(self.s, config, values,
                                     salary=answers.saved_salary(self.state, country)),
-            saved=answers.for_country([*form_review.bank_answers(self.answer_bank),
-                                       *answers.items(self.state)], country),
-            facts=facts_mod.facts(self.s, config), rules=form_rules.load(self.form_rules_rows),
+            saved=answers.for_country([*bank, *answers.items(self.state)], country),
+            facts=facts_mod.facts(self.s, config), rules=rules,
             permit=" ".join(str((permits.get(str(country)) or {}).get("permit") or "").split()))
 
     @staticmethod
@@ -2628,6 +2637,7 @@ class Desk:
 
     def answer_command(self, args: str) -> list[Reply]:
         """/answer <question> = <answer>: kept for every later Apply pack (feature 10)."""
+        self._quick_kept = None
         return [Reply(answers.command(self.state, args, self.answer_bank, self.today()))]
 
     def answers_command(self, args: str = "") -> list[Reply]:
