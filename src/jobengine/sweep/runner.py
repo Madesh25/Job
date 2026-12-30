@@ -626,8 +626,11 @@ def _count(summary: SweepSummary, reason: str, jobs: list[Job] | None = None) ->
 
 
 def _job_key(dedupe_key: str) -> str:
-    """company|title without the city: the same job offered in several cities."""
-    return "|".join(dedupe_key.split("|")[:2])
+    """company|title without the city: the same job offered in several cities. FETCH-45 E (30
+    Dec, prod: "Recruitment Loop" in Poland, "RecruitmentLoop" in Krakow): the company without
+    spaces, as when two keys are compared (FETCH-20)."""
+    company, title, _place = key_parts(dedupe_key)
+    return f"{company}|{title}"
 
 
 def _one_per_job(
