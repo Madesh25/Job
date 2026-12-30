@@ -82,7 +82,7 @@ def system_of(url: str | None) -> str:
 
 
 def classify(url: str | None, *, platform: str = "", state: Any = None,
-             blocked: tuple[str, ...] = ()) -> Way:
+             blocked: tuple[str, ...] = (), postings: str = "") -> Way:
     """Who fills the form behind this link. `platform`: the system Target Companies or
     freehire.me names for the company."""
     from jobengine.apply import form_review, link
@@ -93,10 +93,11 @@ def classify(url: str | None, *, platform: str = "", state: Any = None,
         return Way(AUTOPILOT, f"{system} form")
     if url and form_review.site_key(url) == "JustJoin IT":  # APPLY-15: the bot fills its form
         return Way(AUTOPILOT, "JustJoin IT form")
-    site = (form_review.account_site(url) or refusing_site(url)) if url else ""
-    if site:
-        return Way(ASSISTED, f"{site} needs your own account" if form_review.account_site(
-            url or "") else f"{site} refuses the bot")
+    account = form_review.account_site(url or "", postings)
+    if account:
+        return Way(ASSISTED, f"{account} needs your own account")
+    if url and refusing_site(url):
+        return Way(ASSISTED, f"{refusing_site(url)} refuses the bot")
     named = NEEDS_YOU.get(platform.strip().casefold())
     if named:
         return Way(ASSISTED, f"{named} needs your own account or refuses the bot")
@@ -228,6 +229,13 @@ def marks(state: Any) -> dict[str, dict[str, str]]:
     return dict(((state.get(KEY) if state is not None else None) or {}).get("items") or {})
 
 
+def mark_of(items: Mapping[str, Any], page_id: str) -> Mapping[str, Any]:
+    """The mark of a page; a button carries its id without dashes."""
+    bare = page_id.replace("-", "")
+    return items.get(page_id) or next(
+        (v for k, v in items.items() if k.replace("-", "") == bare), {}) or {}
+
+
 def save(state: Any, new: Mapping[str, Way], today: date) -> None:
     if state is None or not new:
         return
@@ -240,12 +248,12 @@ def save(state: Any, new: Mapping[str, Way], today: date) -> None:
 
 
 def way_of(page_id: str, url: str | None, state: Any, saved: Mapping[str, Any] | None = None,
-           platform: str = "", blocked: tuple[str, ...] = ()) -> Way:
+           platform: str = "", blocked: tuple[str, ...] = (), postings: str = "") -> Way:
     """The mark of a job: what its link says now, else what the finder or a dry run learned."""
-    now = classify(url, platform=platform, blocked=blocked)
+    now = classify(url, platform=platform, blocked=blocked, postings=postings)
     if now.way != BY_HAND:
         return now
-    kept = (saved if saved is not None else marks(state)).get(page_id) or {}
+    kept = mark_of(saved if saved is not None else marks(state), page_id)
     if kept.get("way") in (AUTOPILOT, ASSISTED):
         return Way(kept["way"], str(kept.get("why") or ""))
     return now
@@ -296,7 +304,8 @@ def run(deps: Any, rows: Iterable[Any], blocked: tuple[str, ...],
             break
         out.looked += 1
         platform = platform_of(row.company)
-        way = classify(row.url, state=deps.state, blocked=blocked)
+        way = classify(row.url, state=deps.state, blocked=blocked,
+                       postings=row.posting_ids or "")
         if way.way == BY_HAND:  # the link itself is no form yet
             if progress is not None:
                 progress(f"Looking for the application form of {row.company}")
