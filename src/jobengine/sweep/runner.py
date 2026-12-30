@@ -414,14 +414,17 @@ def _description_rate(summary: SweepSummary, repo: Any, state: Any, today: date,
         return [pid for pid, _ in repo.query_rows(
             {"property": "First seen", "date": {"equals": day}})]
 
+    counted: set[str] = set()
     try:
-        moved = jd_rate.recount(state, today, new_rows, has_full)
-        if moved:
-            log.info("%d jobs with a teaser only were counted as described: corrected", moved)
+        counted = jd_rate.recount(state, today, new_rows, has_full)
+        if counted:
+            log.info("description rate: %s counted again from their jobs",
+                     ", ".join(sorted(counted)))
     except Exception:  # Notion did not answer: counted again at the next /fetch
         log.exception("the saved days were not counted again")
     jd_rate.recheck(state, today, has_full)
-    jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
+    if today.isoformat() not in counted:  # else this run's new jobs are in the count already
+        jd_rate.record(state, today, summary.new_full, summary.new_without_ids)
     summary.rate_full, summary.rate_total = jd_rate.counts(state, today)
 
 
