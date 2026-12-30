@@ -1344,7 +1344,8 @@ def run_sweep(
             deps.research(), repo, state, s.app_env, today,
             fulltext.Config.from_settings(s).full_min,
             {pid: f"{why}. {waiting_facts.get(pid, '')}".strip()
-             for pid, why in waiting_why.items()}, unreached))
+             for pid, why in waiting_why.items()}, unreached,
+            new_rows=bool(s.sweep.get("jd_research_new_rows", True))))
     high = sorted(label for label, risk in touched.values() if risk == "High")
     summary.high_ghost = len(high)
     summary.high_ghost_jobs = high

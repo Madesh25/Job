@@ -104,10 +104,13 @@ class Rows:
     def __init__(self, table: Any, state: Any, key: str, env: str, today: date,
                  status: str, open_: str, closed: str,
                  on_close: Callable[[Mapping[str, Any], list[Line]], dict[str, Any]]
-                 = lambda values, lines: {}, title: str = "Job"):
+                 = lambda values, lines: {}, title: str = "Job", new_rows: bool = True):
         self.table, self.state, self.key, self.env, self.today = table, state, key, env, today
         self.status, self.open, self.closed, self.on_close = status, open_, closed, on_close
         self.title = title  # the table's title column
+        self.new_rows = new_rows  # FETCH-45 D: DEV only joins rows that are there
+        self.columns: dict[str, dict[str, Any]] = {}  # row -> columns to change with its list
+        self._texts: dict[str, list[tuple[str, str]]] = {}  # row -> its page's lines, read once
         saved = (state.get(key) if state is not None else None) or {}
         # {job page id: {problem key: row page id}}
         self.jobs: dict[str, dict[str, str]] = {
@@ -142,6 +145,8 @@ class Rows:
         else:
             row = self._find(problem)
         if row is None:
+            if not self.new_rows:
+                return
             _problem, jobs = self.creates.setdefault(problem.key, (problem, []))
             if job.page_id not in {j.page_id for j in jobs}:
                 jobs.append(job)
@@ -165,6 +170,59 @@ class Rows:
         if row in self.values:
             self._edit(row, lambda lines: self._removed(lines, bare(page_id)),
                        lambda: self._back(page_id, key, row))
+
+    # -------------------------------------------- a job on the rows that are there (FETCH-45 C)
+
+    def open_rows(self, fits: Callable[[Mapping[str, Any]], bool]) -> list[str]:
+        return [row for row, (_pid, values) in self.values.items()
+                if values.get(self.status) != self.closed and fits(values)]
+
+    def lines_of(self, row: str) -> list[tuple[str, str]]:
+        if row not in self._texts:
+            self._texts[row] = list(self.table.lines(self.values[row][0]))
+        return self._texts[row]
+
+    def holds(self, row: str, job: JobRef) -> bool:
+        """`job` is on this row: in "Job row", in what the bot knows, or in a line of the page
+        (its link, or the same name on the other bot's list)."""
+        me, name = bare(job.page_id), job.label.casefold()
+        if row in (self.jobs.get(me) or {}).values():
+            return True
+        if me in str(self.values[row][1].get("Job row") or "").replace("-", "").lower():
+            return True
+        return any(me in text.replace("-", "").lower() or name in " ".join(
+            text.split()).casefold() for _block, text in self.lines_of(row))
+
+    def alone(self, row: str, job: JobRef) -> bool:
+        """No other job is open on this row."""
+        lines = [x for block, text in self.lines_of(row) if (x := read_line(block, text))]
+        return not any(not x.solved and x.job != bare(job.page_id)
+                       and x.label.casefold() != job.label.casefold() for x in lines)
+
+    def leave(self, row: str, job: JobRef) -> None:
+        """`job` leaves this row's list: it is on another one."""
+        known = self.jobs.get(bare(job.page_id)) or {}
+        keys = [k for k, r in known.items() if r == row]
+        for key in keys:
+            known.pop(key)
+        self._edit(row, lambda lines: self._removed(lines, bare(job.page_id), job.label),
+                   lambda: [self._back(job.page_id, k, row) for k in keys])
+
+    def stay(self, row: str, key: str, job: JobRef, columns: Mapping[str, Any]) -> None:
+        """`job` stays on this row; `columns`: what is clearer about it now."""
+        known = self.jobs.setdefault(bare(job.page_id), {})
+        listed = row in known.values()
+        for old in [k for k, r in known.items() if r == row and k != key]:
+            known.pop(old)
+        self.mine.add(row)
+        self._remember(job, key, row)
+        if columns:
+            self.columns.setdefault(row, {}).update(columns)
+        if listed and not columns:
+            self.touched.add(row)
+            return
+        self._edit(row, lambda lines: self._open(lines, job),
+                   lambda: self._forget(job.page_id, key))
 
     # ---------------------------------------------------------------- the writes
 
@@ -230,7 +288,8 @@ class Rows:
         props: dict[str, Any] = {
             COUNT: _count(lines), SEEN: self.today,
             self.status: self.open if is_open else self.closed,
-            ENVIRONMENT: sorted({*(values.get(ENVIRONMENT) or []), self.env})}
+            ENVIRONMENT: sorted({*(values.get(ENVIRONMENT) or []), self.env}),
+            **self.columns.get(row, {})}
         if was_open and not is_open:
             self.out.closed += 1
             props.update(self.on_close(values, lines))
@@ -265,8 +324,9 @@ class Rows:
                 line.solved, line.how = f"{self.today.day} {self.today:%b}", how
 
     @staticmethod
-    def _removed(lines: list[Line], job: str) -> None:
-        lines[:] = [line for line in lines if line.job != job]
+    def _removed(lines: list[Line], job: str, label: str = "") -> None:
+        lines[:] = [line for line in lines if line.job != job
+                    and (not label or line.label.casefold() != label.casefold())]
 
     @staticmethod
     def _own_job(values: Mapping[str, Any]) -> list[Line]:

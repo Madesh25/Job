@@ -5278,7 +5278,8 @@ class Desk:
             jd_research.note_run(lambda: jd_research.sync(
                 self.research_table, self.repo, self.state, self.s.app_env, self.today(),
                 int(self.s.screening.get("full_min_chars", FULL_MIN_CHARS)), {},
-                only=set(no_text)))
+                only=set(no_text), new_rows=bool(
+                    self.s.sweep.get("jd_research_new_rows", True))))
         return self._summary_text(summary) + self._find_forms(progress), summary
 
     # ----------------------------------------------- the form of each job (APPLY-25)
