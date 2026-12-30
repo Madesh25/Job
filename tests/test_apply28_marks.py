@@ -90,3 +90,20 @@ def test_a_mark_is_found_by_the_id_of_a_button():
     state_id = "4456edc2-b0d4-814d-9bdd-000b3c7f53a5"
     items = {state_id: {"way": ff.ASSISTED, "why": "x"}}
     assert ff.way_of(state_id.replace("-", ""), LINKEDIN, None, items).way == ff.ASSISTED
+
+
+def test_a_mark_that_changed_goes_to_the_column_too():
+    """Retest of 30 Dec: Capgemini was Assisted on the card and By hand in the table."""
+    d = desk([{"URL": f"{JOB}?utm_source=J2WRSS", ff.COLUMN: ff.BY_HAND},
+              {"URL": LINKEDIN, ff.COLUMN: ff.BY_HAND},
+              {"URL": FORM, ff.COLUMN: ff.AUTOPILOT, "Status": "Resume built"}])
+    looked = finder(d)
+    ff.save(d.state, {"p0": ff.Way(ff.BY_HAND), "p1": ff.Way(ff.BY_HAND),
+                      "p2": ff.Way(ff.AUTOPILOT)}, d.today())
+    d.repo.writes.clear()
+    d._find_forms()
+    assert d.repo.rows["p0"][ff.COLUMN] == ff.ASSISTED and looked == []
+    assert [pid for _kind, pid, _props in d.repo.writes] == ["p0"]
+    d.repo.writes.clear()
+    d._find_forms()
+    assert d.repo.writes == []  # once

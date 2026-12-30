@@ -504,6 +504,8 @@ PENDING_DEFAULT = "today"
 PENDING_SCOPES = {"today": "today", "week": "days7", "all": "all", "whole": "all"}
 PENDING_WEEK_DAYS = 7
 QUICK_KEEP_MINUTES = 5
+VERSIONS_KEY = "resume.versions"  # bot_state: {"items": {Resume Log id: [the job's tools named]}}
+MAX_VERSIONS = 80
 WAY_WORDS = {"autopilot": form_finder.AUTOPILOT, "assisted": form_finder.ASSISTED,
              "byhand": form_finder.BY_HAND, "hand": form_finder.BY_HAND}
 SCOPE_BUTTONS = {"today": "Today", "week": "Last 3 days", "all": "Everything"}
@@ -1349,7 +1351,7 @@ class Desk:
                 self.choose_country(self.chosen_country(), arg)
                 return self.pending(0)
             return self.scope_start(arg)
-        if action in ("ra", "rb", "cl", "rq", "ia", "na", "nr", "fg", "fc", "gp", "gt", "gr",
+        if action in ("ra", "ro", "rb", "cl", "rq", "ia", "na", "nr", "fg", "fc", "gp", "gt", "gr",
                       "gx", "mk") and arg:
             return self.resume_tap(action, arg)
         if action in ("rc", "lk", "rd") and arg:
@@ -1548,7 +1550,10 @@ class Desk:
             buttons.append((f"Add {len(terms)} keyword{'s' if len(terms) > 1 else ''}",
                             f"mk:{short_id(outcome.job_id)}"))
         # S8: the ATS check first (it may warn), then the keywords you have it leaves out.
-        extra = [x for x in (self.resume_ats(outcome), line) if x]
+        weaker = self.weaker_version(outcome)
+        if weaker is not None:  # RESUME-15: right after Approve resume
+            buttons.insert(1, weaker[1])
+        extra = [x for x in (weaker[0] if weaker else None, self.resume_ats(outcome), line) if x]
         if extra:
             text = resume_builder.with_lines(text, extra)
         return Reply(text, buttons, document=(name, outcome.pdf))
@@ -1679,6 +1684,45 @@ class Desk:
                               unticked=self.reference().unticked_words(words.missing
                                                                        + words.have))
 
+    def weaker_version(self, outcome: BuildOutcome) -> tuple[str, tuple[str, str]] | None:
+        """RESUME-15 (30 Dec, Kaizo: 87% to 67% after a plain Rebuild): this version names fewer
+        of the job's tools than an earlier one: (the line that says so, the button that
+        brings the earlier one back). None when it is as good. Never stops the card."""
+        if self.repo is None or self.resume is None or not outcome.pdf or not outcome.log_id:
+            return None
+        try:
+            jd, _kind = description(self.repo.read_body(outcome.job_id))
+            words = self.ranker().keywords(jd) if jd else None
+            if words is None:
+                return None
+            terms = [*words.have, *words.missing]
+            mine = cover.named_terms(terms, cover.pdf_text(outcome.pdf))
+            kept = dict((self.state.get(VERSIONS_KEY) or {}).get("items") or {})
+            older = [(pid, n) for pid, n in resume_builder.versions(self.resume, outcome.job_id)
+                     if n < (outcome.revision or 0)]
+            best: tuple[str, int, list[str]] | None = None
+            for pid, number in older:
+                names = kept.get(resume_builder.hex_id(pid))
+                if names is None and pid == older[-1][0]:  # from before this rule: read once
+                    names = cover.named_terms(terms, cover.pdf_text(
+                        resume_builder.version_pdf(self.resume, outcome.job_id, pid)))
+                    kept[resume_builder.hex_id(pid)] = names
+                if names and (best is None or len(names) >= len(best[2])):
+                    best = (pid, number, names)
+            kept[resume_builder.hex_id(outcome.log_id)] = mine
+            self.state.set(VERSIONS_KEY, {"items": dict(list(kept.items())[-MAX_VERSIONS:])})
+        except Exception:  # the card comes without this line
+            log.exception("the earlier versions of a resume were not compared")
+            return None
+        if best is None or len(best[2]) <= len(mine):
+            return None
+        pid, number, names = best
+        lost = [t for t in names if t not in mine]
+        more = f" and {len(lost) - 6} more" if len(lost) > 6 else ""
+        return (f"\u26a0\ufe0f Weaker than version {number}: that one names {len(names)} of the "
+                f"job's tools, this one {len(mine)} (not on it: {', '.join(lost[:6])}{more}).",
+                (f"Back to version {number}", f"ro:{resume_builder.hex_id(pid)}"))
+
     def resume_match(self, outcome: BuildOutcome) -> tuple[str | None, list[str]]:
         """(the match line, the job's keywords you have that the resume leaves out). Only
         skills in your Skills Inventory count (sweep/rank.py `have`), never one you lack."""
@@ -1781,6 +1825,17 @@ class Desk:
             if self.nudge_on():
                 return [Reply(reason), *self.nudge_card()]
             return [Reply(reason), *self.next_job()]
+        if action == "ro":  # RESUME-15: its own card and PDF, so Approve keeps the right file
+            try:
+                job_id, number = resume_builder.bring_back(self.resume, arg)
+                latest = resume_builder.preview_existing(self.resume, job_id)
+            except (resume_builder.PlanError, resume_builder.MasterError,
+                    resume_builder.SectionError, resume_builder.RenderError) as exc:
+                return [Reply(f"That version could not be brought back: {exc}")]
+            if latest is None:
+                return [Reply("That resume is no longer in Resume Log.")]
+            return [Reply(f"Version {number} is back, as version {latest.revision}. Check it and "
+                          "tap Approve resume."), self.preview(latest)]
         result = resume_builder.finalise(self.resume, arg)
         if result.status == "newer":
             latest = [self.preview(result.latest)] if result.latest else []
@@ -5372,13 +5427,32 @@ class Desk:
             # APPLY-28 A: first the jobs you approved already (BearingPoint, Kaizo, MORO)
             ready = [job_row(pid, v) for pid, v in self.repo.query_rows(
                 select_filter("Status", "Approved", "Resume built"))]
-            rows = [r for r in [*ready, *pending_rows(self.repo)] if r.page_id not in known]
+            everything = [*ready, *pending_rows(self.repo)]
+            self._column_follows([r for r in everything if r.page_id in known], known)
+            rows = [r for r in everything if r.page_id not in known]
             line = self.find_forms(rows, self._platform_of, progress).line() if rows else ""
             self._ways = None
         except Exception:
             log.exception("the application forms were not looked for")
             return "\nThe application forms could not be looked for (the Error Log says why)."
         return f"\n{line}" if line else ""
+
+    def _column_follows(self, rows: list[JobRow], known: dict[str, dict[str, str]]) -> None:
+        """APPLY-28, retest of 30 Dec: Capgemini said Assisted on the card and By hand in the
+        table. A mark that is another one now is saved and written to the column too."""
+        assert self.repo is not None
+        new: dict[str, form_finder.Way] = {}
+        for r in rows:
+            way = self.way_of(r.page_id, r.url, r.company, known, r.posting_ids or "")
+            if way.way == known[r.page_id].get("way"):
+                continue
+            try:
+                self.repo.update(r.page_id, {form_finder.COLUMN: way.way})
+            except Exception as exc:  # tried again after the next /screen
+                log.warning("could not correct the mark of %s: %s", r.company, exc)
+                continue
+            new[r.page_id] = way
+        form_finder.save(self.state, new, self.today())
 
     def look_for_form(self, page_id: str, values: dict[str, Any]) -> None:
         """APPLY-28 A: the form and the mark of one job, now. Never stops what you tapped."""
