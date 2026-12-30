@@ -174,6 +174,11 @@ def cover_line(terms: list[str], resume_text: str, limit: int = 6,
 ATS_MIN = 80
 
 
+def named_terms(terms: list[str], resume_text: str) -> list[str]:
+    """The job's tools the resume names, each once, as every line of the card counts them."""
+    return cover(list(dict.fromkeys(t for t in terms if t)), resume_text)[0]
+
+
 def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
              yours: list[str] | None = None,
              unticked: list[str] | None = None) -> str | None:
@@ -186,11 +191,11 @@ def ats_line(job_terms: list[str], resume_text: str, minimum: int = ATS_MIN,
     terms = list(dict.fromkeys(t for t in job_terms if t))
     if not terms or not resume_text:
         return None
-    named = [t for t in terms if _names(t, resume_text)]
+    named = named_terms(terms, resume_text)
     share = round(100 * len(named) / len(terms))
     line = (f"ATS check: the resume names {len(named)} of the {len(terms)} tools the job names "
             f"({share}%)")
-    more = [t for t in dict.fromkeys(yours or []) if t and not _names(t, resume_text)]
+    more = cover([t for t in dict.fromkeys(yours or []) if t], resume_text)[1]
     if share < minimum:
         line = f"⚠️ {line}, below {minimum}%: screening software may filter it out"
         owned = {_key(t) for t in yours or []}
