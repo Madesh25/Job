@@ -5372,13 +5372,32 @@ class Desk:
             # APPLY-28 A: first the jobs you approved already (BearingPoint, Kaizo, MORO)
             ready = [job_row(pid, v) for pid, v in self.repo.query_rows(
                 select_filter("Status", "Approved", "Resume built"))]
-            rows = [r for r in [*ready, *pending_rows(self.repo)] if r.page_id not in known]
+            everything = [*ready, *pending_rows(self.repo)]
+            self._column_follows([r for r in everything if r.page_id in known], known)
+            rows = [r for r in everything if r.page_id not in known]
             line = self.find_forms(rows, self._platform_of, progress).line() if rows else ""
             self._ways = None
         except Exception:
             log.exception("the application forms were not looked for")
             return "\nThe application forms could not be looked for (the Error Log says why)."
         return f"\n{line}" if line else ""
+
+    def _column_follows(self, rows: list[JobRow], known: dict[str, dict[str, str]]) -> None:
+        """APPLY-28, retest of 30 Dec: Capgemini said Assisted on the card and By hand in the
+        table. A mark that is another one now is saved and written to the column too."""
+        assert self.repo is not None
+        new: dict[str, form_finder.Way] = {}
+        for r in rows:
+            way = self.way_of(r.page_id, r.url, r.company, known, r.posting_ids or "")
+            if way.way == known[r.page_id].get("way"):
+                continue
+            try:
+                self.repo.update(r.page_id, {form_finder.COLUMN: way.way})
+            except Exception as exc:  # tried again after the next /screen
+                log.warning("could not correct the mark of %s: %s", r.company, exc)
+                continue
+            new[r.page_id] = way
+        form_finder.save(self.state, new, self.today())
 
     def look_for_form(self, page_id: str, values: dict[str, Any]) -> None:
         """APPLY-28 A: the form and the mark of one job, now. Never stops what you tapped."""
