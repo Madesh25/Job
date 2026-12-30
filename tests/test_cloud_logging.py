@@ -1,11 +1,13 @@
 """P17 / F25-16 (4 Dec, DEV on Cloud Run): the Logs Explorer "Warning+" filter showed nothing
 from the bot (plain text lines), and every start logged "sender=" with your full address."""
 
+import io
 import json
 import logging
 import re
 import sys
 
+import pytest
 from test_telegram_bot import settings
 
 from jobengine import logsetup
@@ -76,3 +78,43 @@ def test_a_dry_run_names_no_contact_in_the_log(tmp_path, caplog):
                  "would draft a follow-up for ***@"):
         assert any(line in m for m in said), line
     assert [m for m in said if FULL.search(m)] == []
+
+
+# LOG-22 (30 Dec): 1,017 lines in 4 minutes, most of them from the PDF tools.
+
+@pytest.fixture
+def cloud_lines(monkeypatch):
+    """The lines a bot on Cloud Run would write, with the loggers put back afterwards."""
+    root, names = logging.getLogger(), ("fontTools", "weasyprint", "pdfminer")
+    handlers, level = root.handlers[:], root.level
+    before = {n: (logging.getLogger(n).level, logging.getLogger(n).filters[:]) for n in names}
+    out = io.StringIO()
+    monkeypatch.setenv("K_SERVICE", "job-engine-prod")
+    monkeypatch.setattr(sys, "stderr", out)
+    logsetup.setup()
+    yield lambda: [json.loads(x) for x in out.getvalue().splitlines()]
+    root.handlers[:] = handlers
+    root.setLevel(level)
+    for name, (old, filters) in before.items():
+        logging.getLogger(name).setLevel(old)
+        logging.getLogger(name).filters[:] = filters
+
+
+def test_the_pdf_tools_write_only_warnings(cloud_lines):
+    logging.getLogger("fontTools.subset").info("glyf pruned")
+    logging.getLogger("weasyprint.progress").info("Step 1 - Fetching and parsing HTML")
+    logging.getLogger("weasyprint").warning(
+        'Using fontTools instead of HarfBuzz-Subset for font "%s".', "Lato")
+    logging.getLogger("weasyprint").warning("Ignored `colour: red` at 1:1, unknown property.")
+    logging.getLogger("fontTools.ttLib").error("bad table")
+    logging.getLogger("jobengine.resume.render").info("page full")
+    assert [x["message"] for x in cloud_lines()] == [
+        "Ignored `colour: red` at 1:1, unknown property.", "bad table", "page full"]
+
+
+@pytest.mark.render
+def test_a_real_pdf_writes_no_font_lines(cloud_lines):
+    from jobengine.resume.render import render_pdf
+
+    assert render_pdf("<p style='font-family:Lato'>DevOps Engineer</p>").startswith(b"%PDF")
+    assert [x for x in cloud_lines() if not x["logger"].startswith("jobengine")] == []
