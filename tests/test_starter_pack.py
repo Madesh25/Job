@@ -194,4 +194,5 @@ def test_the_apply_pack_and_the_autofill_use_your_saved_salary():
     data = autofill.decode(autofill.code(s, config, state, values))
     assert data["fields"]["expected_salary"] == "60000 EUR a year"
     poland = autofill.decode(autofill.code(s, config, state, {**values, "Country": "Poland"}))
-    assert poland["fields"]["expected_salary"].startswith("Open")
+    # APPLY-27 B: Poland has no visa minimum, so "at or above" it is no answer; you type yours
+    assert "expected_salary" not in poland["fields"]

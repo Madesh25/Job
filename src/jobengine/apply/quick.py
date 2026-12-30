@@ -67,6 +67,7 @@ class Value:
 
     text: str
     copies: tuple[tuple[str, str], ...] = ()
+    note: bool = False  # a line for you, nothing to copy
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,10 @@ def answer(key: str, source: Source) -> list[Value]:
         out = [value(text, f"{name}: {text}"[:60]) for name, text in found if text]
         return [*out, value(source.permit, "Work permit")] if source.permit else out
     text = _ask(WORDS[key].label, source)
+    if text is None and key == "address":  # APPLY-27 C: nothing is guessed; what is known
+        place = _ask(WORDS["city"].label, source)
+        return [Value(missing(WORDS[key].label) + " City and country:", note=True),
+                value(place, "City and country")] if place else []
     if text is None and key == "experience":
         text = source.facts.get("experience")
     return [value(text)] if text else []
@@ -131,8 +136,10 @@ def answer(key: str, source: Source) -> list[Value]:
 def _salary(source: Source) -> list[Value]:
     """The amount as text, with a button per year and per month, and the digits only."""
     text = _ask(WORDS["salary"].label, source)
-    if not text:
-        return []
+    if not text:  # APPLY-27 B: why there is no amount ("" is the usual "not saved")
+        why = source.profile.get("expected_salary_open") or ""
+        why = why.removeprefix("no answer yet: ")
+        return [Value(why[:1].upper() + why[1:] + ".", note=True)] if why else []
     copies = [("Copy", text)]
     for period in ("year", "month"):
         amount = source.profile.get(f"expected_salary_{period}")

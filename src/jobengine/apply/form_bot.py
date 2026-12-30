@@ -425,14 +425,14 @@ def salary_for(label: str, kind: str, values: Mapping[str, str]) -> tuple[str | 
         number = number or figure(values.get("expected_salary") or "")
         if number:
             return number, ""
-        return None, NO_SALARY_FIGURE
+        return None, values.get("expected_salary_open") or NO_SALARY_FIGURE
     if period and values.get(f"expected_salary_{period}"):
         return values[f"expected_salary_{period}"], ""
     words = values.get("expected_salary")
     if (period or asked or AMOUNT_ASKED.search(text)) and not figure(words or ""):
         # APPLY-07 third retest (21 Dec, BETBY on Workable): "What is your expected monthly
         # gross salary in EUR?" got your words with no figure, and the box cleared them.
-        return None, NO_SALARY_SET
+        return None, values.get("expected_salary_open") or NO_SALARY_SET
     return words, ""
 
 
@@ -1110,7 +1110,7 @@ def _plan(fields: Sequence[Field], values: Mapping[str, str],
         if value is None and _rule_key(f.label) == "expected_salary":
             # APPLY-07 retest (21 Dec, BETBY on Workable): with no salary figure the AI typed
             # an answer the box cleared ("the form cleared it"). The reason, never the AI.
-            out.append(Answer(f, note=NO_SALARY_SET))
+            out.append(Answer(f, note=values.get("expected_salary_open") or NO_SALARY_SET))
             continue
         if value is None and f.kind == "date" and START_WORDS.search(norm(f.label)):
             value, source = start_date(values) or None, "profile"  # APPLY-19: a start date

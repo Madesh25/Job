@@ -70,12 +70,17 @@ def fields(s: Settings, config: ConfigStore, values: dict[str, Any], *,
         value = answer(s, config, key)
         if value != MISSING.format(key=key):
             out[key] = value
-    # Your saved amount for this job's country wins (Phase 23 4-04); else FEAT-04's rules
-    # (the middle of a posted range, or your Config figure, never below the visa minimum
-    # plus 10%), with the amount per year, per month and as a number for the form bot.
+    # Your saved amount for this job's country wins (Phase 23 4-04); else the salary rules
+    # (apply/salary.py), with the amount per year, per month and as a number for the form bot.
     from jobengine.apply import salary as salary_rules
 
-    out.update(salary_rules.fields(salary_rules.expected(s, config, values), salary))
+    found = salary_rules.expected(s, config, values)
+    why_open = "" if salary else salary_rules.why_open(found, s, values.get("Country"))
+    if why_open:  # APPLY-27 B: "at or above the visa minimum" is no answer here; you decide
+        if not config.get("apply.expected_salary") or found is not None:
+            out.pop("expected_salary", None)
+        out["expected_salary_open"] = why_open
+    out.update(salary_rules.fields(found, salary))
     for name, key in PROFILE.items():
         if config.get(key):
             out[name] = " ".join(str(config.get(key)).split())

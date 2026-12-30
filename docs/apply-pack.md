@@ -11,9 +11,12 @@ No AI: every answer is yours.
   and the country's line (Poland: type A work permit; Netherlands: Highly Skilled Migrant with
   a recognised IND sponsor; Ireland: General Employment Permit, no labour market test because
   DevOps is on the Critical Skills Occupations List).
-- **Salary:** "Open, any range at or above the visa minimum", the visa minimum for that country
-  (Netherlands EUR 4,523 a month gross under 30 from 1 January 2027; Ireland EUR 36,605 a year; Poland none),
-  the salary the posting states, and "Current salary: Prefer not to say".
+- **Salary** (`apply/salary.py`, your rule of 29 Dec): the middle of the job's range; a middle below the
+  visa minimum asks you first; no range gives your Config figure (`apply.salary.<country>`), else the
+  visa minimum (Netherlands EUR 4,523 a month gross under 30 from 1 January 2027; Ireland EUR 40,904 a
+  year with a relevant degree). Poland has no minimum: without `apply.salary.poland` the question stays
+  open for you. The form bot, the quick answer `salary` and this pack say the same. Also "Current
+  salary: Prefer not to say".
 - **Notice and start:** 90 days, can be shortened to 30 to 40 days; start about 3 months after
   the offer, including the permit.
 - **About you:** experience, education, English (C1, only where a level is required), other

@@ -1,7 +1,7 @@
-"""FEAT-04 (your choices, 8 Dec): the expected salary for one job. A posted range gives its
-middle; no range gives your Notion Config figure for the country; never below the visa
-minimum plus 10% (the Netherlands, Ireland). Your saved /answer still wins. Test amounts
-only: yours are typed in Notion Config."""
+"""The expected salary for one job (FEAT-04, 8 Dec; your rule of 29 Dec, APPLY-27 B). A posted
+range gives its middle; a middle below the visa minimum asks you; no range gives your Notion Config
+figure for the country, else the visa minimum. Your saved /answer still wins. Test amounts only:
+yours are typed in Notion Config."""
 
 from datetime import date
 
@@ -32,17 +32,53 @@ def test_the_middle_of_a_posted_range():
     assert found.how == "the middle of the posted range (EUR 60,000 to 80,000 a year)"
 
 
-def test_no_range_takes_the_config_figure_and_never_below_the_visa_minimum():
+def test_no_range_takes_the_config_figure_else_the_visa_minimum():
     found = salary.expected(S, CONFIG, {"Country": "Poland"})
     assert (found.money.text(), found.how) == ("PLN 20,000 a month",
                                                "your Notion Config figure for Poland")
-    low = salary.expected(S, CONFIG, {"Country": "Netherlands",
-                                      "Salary": "40000 - 50000 EUR (Adzuna)"})
-    # EUR 4,523 a month (2027) x 12 x 1.1 = 59,704: rounded up
-    assert low.money.text() == "EUR 60,000 a year" and low.how.endswith("plus 10%")
-    assert salary.expected(S, CONFIG, {"Country": "Ireland"}) is None
-    assert salary.missing_figure(CONFIG, "Ireland") and not salary.missing_figure(CONFIG,
-                                                                                  "Poland")
+    found = salary.expected(S, CONFIG, {"Country": "Ireland"})  # no Config figure there
+    assert (found.money.text(), found.how) == ("EUR 40,904 a year",
+                                               "the visa minimum for Ireland")
+    found = salary.expected(S, ConfigStore.from_values({}), {"Country": "Netherlands"})
+    assert found.money.text() == "EUR 4,523 a month"  # 2027, under 30; as it is, no 10% more
+    low = ConfigStore.from_values({"apply.salary.netherlands": "EUR 40000 a year"})
+    found = salary.expected(S, low, {"Country": "Netherlands"})
+    assert (found.money.text(), found.how) == (
+        "EUR 54,276 a year",
+        "your Notion Config figure for Netherlands, raised to the visa minimum")
+
+
+def test_a_middle_below_the_visa_minimum_asks_you_first():
+    values = {"Company": "Acme", "Country": "Netherlands", "Salary": "40000 - 50000 EUR (Adzuna)"}
+    assert salary.expected(S, CONFIG, values).ask
+    # one a little above it is taken as it is
+    fine = salary.expected(S, CONFIG, {**values, "Salary": "50000 - 60000 EUR (Adzuna)"})
+    assert not fine.ask and fine.money.text() == "EUR 55,000 a year"
+    fields = autofill.fields(S, CONFIG, values)
+    assert "expected_salary" not in fields and "expected_salary_year" not in fields
+    for kind, label in (("text", "Expected salary"), ("number", "Expected salary per year"),
+                        ("text", "Expected monthly gross salary in EUR")):
+        [answer] = plan([Field("0", kind, label)], fields, [])
+        assert answer.value is None
+        assert "(EUR 45,000 a year) is below the visa minimum. You decide" in answer.note
+    # your saved answer decides it
+    fields = autofill.fields(S, CONFIG, values, salary="EUR 56000 a year")
+    assert fields["expected_salary_year_number"] == "56000"
+    assert "expected_salary_open" not in fields
+
+
+def test_poland_without_your_figure_says_so():
+    nothing = ConfigStore.from_values({})
+    assert salary.expected(S, nothing, {"Country": "Poland"}) is None
+    assert salary.missing_figure(nothing, "Poland", S)
+    assert not salary.missing_figure(nothing, "Ireland", S)  # it has a visa minimum
+    fields = autofill.fields(S, nothing, {"Company": "Acme", "Country": "Poland"})
+    [answer] = plan([Field("0", "text", "Expected salary")], fields, [])
+    assert answer.value is None and "your Config row apply.salary.poland is empty" in answer.note
+    # words you typed in Config yourself are kept
+    mine = ConfigStore.from_values({"apply.expected_salary": "Open to discuss"})
+    fields = autofill.fields(S, mine, {"Company": "Acme", "Country": "Poland"})
+    assert fields["expected_salary"] == "Open to discuss"
 
 
 def test_the_pack_says_how_and_a_saved_answer_wins():

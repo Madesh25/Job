@@ -34,14 +34,15 @@ def test_ai_gmail_salary_and_the_key_end():
     state.set(llm.CREDIT_KEY, {"at": "2026-12-08T07:00", "kind": "key", "reason": "HTTP 401"})
     state.set(todo_now.TOKENS_KEY, {"day": "2026-12-08", "problems": {"m02": "invalid_grant",
                                                                      "mm": None}})
-    config = ConfigStore.from_values({"apply.salary.poland": "PLN 20000 a month",
+    config = ConfigStore.from_values({"apply.salary.ireland": "EUR 60000 a year",
                                       todo_now.KEY_ENDS: "2026-12-12"})
     found = {i.key: i for i in todo_now.items(state, S, config, NOW)}
     assert set(found) == {"ai", "gmail.m02", "salary", "keyend"}
     assert found["ai"].urgent and "the Anthropic key was refused" in found["ai"].text
     assert "Gmail token m02 does not work (invalid_grant)" in found["gmail.m02"].text
-    assert "Netherlands, Ireland" in found["salary"].text and found["salary"].urgent
-    assert "apply.salary.netherlands" in found["salary"].text
+    # APPLY-27 B: only Poland has no visa minimum to use
+    assert "Config for Poland: add apply.salary.poland" in found["salary"].text
+    assert found["salary"].urgent
     assert not found["keyend"].urgent and "ends on 12 Dec" in found["keyend"].text
 
 

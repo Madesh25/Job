@@ -1883,18 +1883,19 @@ class Desk:
 
     def expected_salary(self, config: Any, values: dict[str, Any]) -> tuple[str | None,
                                                                             str | None]:
-        """FEAT-04 (your choices, 8 Dec): (the amount, how it was found) for this job. Your
-        saved /answer for the country wins; then the middle of a posted range or your Config
-        figure (apply.salary.<country>), never below the visa minimum plus 10%."""
+        """(the amount, how it was found) for this job. Your saved /answer for the country wins;
+        then apply/salary.py: the middle of a posted range, your Config figure, or the visa
+        minimum."""
         from jobengine.apply import salary as salary_rules
 
         saved = answers.saved_salary(self.state, values.get("Country"))
         if saved:
             return saved, "your saved /answer"
         found = salary_rules.expected(self.s, config, values)
-        if found is None:
-            return None, None
-        return found.money.text(), found.how
+        open_ = salary_rules.why_open(found, self.s, values.get("Country"))
+        if open_:
+            return "you decide", open_.removeprefix("no answer yet: ")
+        return (found.money.text(), found.how) if found is not None else (None, None)
 
     def apply_pack(self, job_id: str, resume_pdf: bytes | None = None) -> list[Reply]:
         """Ready answers for this job's portal form; also saved on the job's Notion page.
@@ -2564,6 +2565,8 @@ class Desk:
 
     @staticmethod
     def _value_reply(value: quick.Value) -> Reply:
+        if value.note:
+            return Reply(value.text)
         return Reply(value.text, copy=[(f"\U0001F4CB {a}", b) for a, b in value.copies], raw=True)
 
     def quick_waits(self) -> bool:
