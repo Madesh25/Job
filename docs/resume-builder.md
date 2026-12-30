@@ -190,6 +190,16 @@ rendering in a fallback font. The pure tests (gate, sections, master, builder wi
 renderer) run anywhere; the tests marked `render` are skipped when Pango or Lato is missing
 (CI runs them with `REQUIRE_RENDER=1`).
 
+## A rebuild is never silently worse (RESUME-15, 30 Dec)
+
+- The AI's long labels ("CI/CD (Continuous Integration / Continuous Delivery) Pipelines") are short
+  before the page is fitted, also with words behind the brackets, so they cost no skill. The full words
+  come back when there is room.
+- When a version names fewer of the job's tools than an earlier one, the card says so, names what is
+  not on it, and has the button "Back to version N". It makes that version the newest one again: the same
+  plan, no AI call, its own card and PDF. Then Approve resume works as always.
+- The ATS line speaks of "Add keywords" only when there is a keyword to add.
+
 ## Per-job header (PR 11)
 
 The headline and the relocation line change per job (your approved titles and

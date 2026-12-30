@@ -932,7 +932,9 @@ _LEVEL = re.compile(r"\s*\((?:production|hands-on|learning)\)\s*$", re.I)
 # fit without taking anything out.
 FULL_WORDS_TIP = re.compile(r"continuous (?:integration|delivery)|\(iac\)|full (?:words?|forms?|"
                             r"names?|terms?)|spell\w* out|abbreviation|acronym", re.I)
-_LONG_LABEL = re.compile(r"\s*\((?:continuous integration[^)]*|iac)\)\s*$", re.I)
+# RESUME-15 (30 Dec, Kaizo version 3): "CI/CD (Continuous Integration / Continuous Delivery)
+# Pipelines" has a word behind the brackets; it stayed long, and the full page lost six tools.
+_LONG_LABEL = re.compile(r"\s*\((?:continuous integration[^)]*|iac)\)", re.I)
 
 
 def wants_full_words(tips: list[str]) -> bool:
@@ -942,7 +944,7 @@ def wants_full_words(tips: list[str]) -> bool:
 
 def short_labels(plan: Plan) -> None:
     for row in plan.skills_main + plan.skills_also:
-        row.label = _LONG_LABEL.sub("", row.label) or row.label
+        row.label = " ".join(_LONG_LABEL.sub("", row.label).split()) or row.label
 
 
 NOT_FAMILIAR = re.compile(r"\b(?:remove|drop|delete|without|no|leave out|take out)\b[^.;]*"
@@ -1542,6 +1544,57 @@ def salvage(
 def on_resume_approved(job_page_id: str, resume_log_page_id: str) -> None:
     """Hook for Module 05 (contact lookup). For now it only logs."""
     log.info("resume approved: job %s, resume log %s", job_page_id, resume_log_page_id)
+
+
+def versions(deps: ResumeDeps, job_id: str) -> list[tuple[str, int]]:
+    """(log id, version number) of the job's resumes, the oldest first."""
+    if deps.resume_log is None:
+        return []
+    return [(pid, int(row.get("Revision") or 0)) for pid, row in _sorted_rows(deps, job_id)]
+
+
+def version_pdf(deps: ResumeDeps, job_id: str, log_id: str) -> bytes:
+    """An older version, rendered again from its stored plan."""
+    values, refused = _load_job(deps, job_id)
+    if values is None:
+        raise PlanError(refused or "the job is not there")
+    ctx = _context(deps, job_id, values)
+    return _render_checked(deps, ctx, stored_plan(deps, log_id, ctx.master))[1]
+
+
+def bring_back(deps: ResumeDeps, log_id: str) -> tuple[str, int]:
+    """RESUME-15: an older version becomes the newest one, with the same plan and no AI call: a
+    new Resume Log row, so everything that looks at the newest version finds it. Returns
+    (the job's id, the older version's number). A second tap adds no second row."""
+    log_id = notion_id(log_id)
+    row = deps.resume_log.get(log_id) if deps.resume_log is not None else None
+    if not row or not row.get("Job"):
+        raise PlanError("that resume is no longer in Resume Log")
+    job_id, number = notion_id(row["Job"][0]), int(row.get("Revision") or 0)
+    values, refused = _load_job(deps, job_id)
+    if values is None:
+        raise PlanError(refused or "the job is not there")
+    rows = _sorted_rows(deps, job_id)
+    ctx = _context(deps, job_id, values)
+    plan, newest = stored_plan(deps, log_id, ctx.master), rows[-1]
+    if hex_id(newest[0]) == hex_id(log_id) or stored_plan(
+            deps, newest[0], ctx.master).to_json() == plan.to_json():
+        return job_id, number
+    if not deps.write:
+        raise PlanError("the Resume Log is not written here")
+    revision = int(newest[1].get("Revision") or 0) + 1
+    name = str(row.get("Resume name") or "resume.pdf").rsplit(" r", 1)[0]
+    kept = {k: row[k] for k in ("Skills focus", "Experience focus", "Summary focus",
+                                "Diff score", "Page fill", "Engine version", "Evidence used")
+            if row.get(k)}
+    new_id = deps.resume_log.create({
+        **kept, "Resume name": f"{name} r{revision}", "Date": deps.today(), "Job": [job_id],
+        "Approved": False, "Revision": revision},
+        body_blocks(plan, gate.summarise(ctx.master, plan)))
+    assert deps.jobs is not None
+    deps.jobs.update(job_id, {"Resume": [*(values.get("Resume") or []), new_id]})
+    log.info("resume of %s: version %d is back as version %d", job_id, number, revision)
+    return job_id, number
 
 
 def finalise(deps: ResumeDeps, log_id: str) -> FinaliseOutcome:
