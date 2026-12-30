@@ -921,7 +921,8 @@ class Desk:
         if not way:
             return rows
         saved = self._marks()
-        return [r for r in rows if self.way_of(r.page_id, r.url, r.company, saved).way == way]
+        return [r for r in rows if self.way_of(r.page_id, r.url, r.company, saved,
+                                               r.posting_ids or "").way == way]
 
     def choose_country(self, country: str | None, scope: str | None = None,
                        way: str | None = None) -> None:
@@ -1006,6 +1007,8 @@ class Desk:
         rows = self.scoped(everything)
         if not everything:
             return [Reply("Nothing to review right now.")]
+        if not rows and self.chosen_way():  # APPLY-28 C: no country question for 0 jobs
+            return [self.empty_group(everything)]
         if len({r.country or REMOTE_EU for r in everything}) > 1:
             return [self.country_menu(rows)]  # 12 Nov: the country first, then the day
         if not rows:
@@ -1015,6 +1018,15 @@ class Desk:
                 text += " Older jobs wait:"
             return [Reply(text, more)]
         return self.pending(0, rows)
+
+    def empty_group(self, everything: list[JobRow]) -> Reply:
+        """/pending autopilot with no such job: the other groups as buttons."""
+        saved, counts = self._marks(), dict.fromkeys(form_finder.WAYS, 0)
+        for r in everything:
+            counts[self.way_of(r.page_id, r.url, r.company, saved, r.posting_ids or "").way] += 1
+        return Reply(f"No {self.chosen_way()} job waits for you.",
+                     [(f"{form_finder.MARK[w]} {w} ({n})", f"pw:{w.replace(' ', '').lower()}")
+                      for w, n in counts.items() if n])
 
     def pending_command(self, args: str = "", scope: str = "all") -> list[Reply]:
         """/pending: the country buttons when the jobs are in more than one country, else the
@@ -1147,7 +1159,8 @@ class Desk:
             *self.match_lines(row, body, counts),
         ]
         lines += language_line(body)
-        lines.append(self.way_of(row.page_id, row.url, row.company).line())  # APPLY-25
+        lines.append(self.way_of(row.page_id, row.url, row.company,
+                             postings=row.posting_ids or "").line())  # APPLY-25
         permits = self.irish_permits(row)
         if permits:
             lines.append(f"Irish permits: {permits[1]} issued to {permits[0]} (DETE list)")
@@ -1186,7 +1199,8 @@ class Desk:
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
                  f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
                  *language_line(body),
-                 self.way_of(row.page_id, row.url, row.company).line(),  # APPLY-25
+                 self.way_of(row.page_id, row.url, row.company,
+                             postings=row.posting_ids or "").line(),  # APPLY-25
                  *([ADZUNA_ONLY] if adzuna else []), *ghost]
         if row.url:
             lines.append(short_link(row.url) or row.url)
@@ -1312,6 +1326,8 @@ class Desk:
         """A button press: ap:<id>, sk:<id> or nx:<index>."""
         if data.startswith("bp:"):  # REMIND-01: Paid / renewed (needs no jobs table)
             return self.bill_paid(data)
+        if data.startswith("pw:"):  # APPLY-28 C: a group of /pending
+            return self.pending_command(data.removeprefix("pw:"))
         if data.startswith("qa:"):  # APPLY-24: a quick answer (needs no jobs table)
             return self.quick_tap(data.removeprefix("qa:"))
         if self.repo is None:
@@ -1444,6 +1460,7 @@ class Desk:
         if action in ("ap", "ab"):
             self.repo.update(page_id, {"Status": "Approved"})
             self.say(Reply(APPROVED_TEXT.format(job=job)))
+            self.look_for_form(page_id, values)
             hint = self.referral_hint(page_id, values)
             if hint:  # S7: ask a connection for a referral before you apply
                 self.say(Reply(hint[0], [hint[1]]))
@@ -1791,7 +1808,10 @@ class Desk:
         """APPLY-25: after Approve resume, who fills the form. An Assisted or By hand job
         comes at once with its link and the PDF; the words for quick answers are named."""
         values = (self.repo.get_values(result.job_id) if self.repo is not None else None) or {}
-        way = self.way_of(result.job_id, values.get("URL"), values.get("Company") or "")
+        self.look_for_form(result.job_id, values)  # APPLY-28 A: when it has no mark yet
+        values = (self.repo.get_values(result.job_id) if self.repo is not None else None) or {}
+        way = self.way_of(result.job_id, values.get("URL"), values.get("Company") or "",
+                          postings=str(values.get("Posting IDs") or ""))
         if way.bot_tries:
             return []  # the queue fills it; what it cannot fill comes as Apply by hand
         what = ("log in, let the autofill bookmark fill it, check it and submit"
@@ -2302,7 +2322,8 @@ class Desk:
         """APPLY-25 (your decision, 29 Dec): the queue takes the jobs whose form the bot can
         fill; the others came to you with the link and the resume after Approve resume."""
         values = (self.repo.get_values(job_id) if self.repo is not None else None) or {}
-        way = self.way_of(job_id, values.get("URL"), values.get("Company") or "")
+        way = self.way_of(job_id, values.get("URL"), values.get("Company") or "",
+                          postings=str(values.get("Posting IDs") or ""))
         if way.bot_tries:
             return True
         self._yours += 1
@@ -5301,10 +5322,11 @@ class Desk:
             found.careers_url or "") or ("" if name in ("Unknown", "Custom") else name)
 
     def way_of(self, page_id: str, url: str | None, company: str,
-               saved: dict[str, Any] | None = None) -> form_finder.Way:
+               saved: dict[str, Any] | None = None, postings: str = "") -> form_finder.Way:
         return form_finder.way_of(page_id, url, self.state,
                                   self._marks() if saved is None else saved,
-                                  self._platform_of(company), self._blocked())
+                                  self._platform_of(company), self._blocked(),
+                                  postings)
 
     def _marks(self) -> dict[str, dict[str, str]]:
         """The marks, read from Bot State once in a while: Next must stay quick."""
@@ -5333,13 +5355,27 @@ class Desk:
             return ""
         try:
             known = form_finder.marks(self.state)
-            rows = [r for r in pending_rows(self.repo) if r.page_id not in known]
+            # APPLY-28 A: first the jobs you approved already (BearingPoint, Kaizo, MORO)
+            ready = [job_row(pid, v) for pid, v in self.repo.query_rows(
+                select_filter("Status", "Approved", "Resume built"))]
+            rows = [r for r in [*ready, *pending_rows(self.repo)] if r.page_id not in known]
             line = self.find_forms(rows, self._platform_of, progress).line() if rows else ""
             self._ways = None
         except Exception:
             log.exception("the application forms were not looked for")
             return "\nThe application forms could not be looked for (the Error Log says why)."
         return f"\n{line}" if line else ""
+
+    def look_for_form(self, page_id: str, values: dict[str, Any]) -> None:
+        """APPLY-28 A: the form and the mark of one job, now. Never stops what you tapped."""
+        if self.find_forms is None or not values or form_finder.mark_of(
+                form_finder.marks(self.state), page_id):
+            return
+        try:
+            self.find_forms([job_row(page_id, values)], self._platform_of, None)
+            self._ways = None
+        except Exception:
+            log.exception("the application form of one job was not looked for")
 
     @staticmethod
     def _screen_failed(exc: Exception) -> str:
