@@ -2163,6 +2163,7 @@ READ_MORE = 6  # a form built by JavaScript after the page loads (Ashby): wait u
 
 
 RECRUITEE_JOB = re.compile(r"^(https://[^/]+/o/[^/?#]+)/?(?:[?#].*)?$")
+TEAMTAILOR_JOB = re.compile(r"^(https://[^/]+/(?:[a-z]{2}/)?jobs/\d{5,}-[^/?#]+)/?(?:[?#].*)?$")
 GH_JID = re.compile(r"[?&]gh_jid=(\d+)", re.I)
 GREENHOUSE_BOARD_IN_PAGE = re.compile(
     r"greenhouse\.io/(?:embed/job_board(?:/js)?\?for=|embed/job_app\?for=)([\w-]+)", re.I)
@@ -2174,14 +2175,17 @@ def form_page(url: str, html: str = "") -> str | None:
     """The application form's own address for a job page on a known board, else None.
     APPLY-02 (9 Dec): a Recruitee board on the company's own domain
     (jobs.onlinepaymentplatform.com/o/<job>, the page names Recruitee) has its form at
-    <job>/c/new; a company page of a Greenhouse job (?gh_jid=) has Greenhouse's embedded form
-    (the board from the page's Greenhouse script, else the site's name)."""
+    <job>/c/new, and Teamtailor's is <job>/applications/new; a company page of a Greenhouse job
+    (?gh_jid=) has Greenhouse's embedded form (the board from the page's Greenhouse script, else
+    the site's name)."""
     for pattern, form in FORM_PAGES:
         if pattern.match(url):
             return pattern.sub(form, url)
     lower = html.lower()
     if RECRUITEE_JOB.match(url) and "recruitee" in lower:
         return RECRUITEE_JOB.sub(r"\1/c/new", url)
+    if TEAMTAILOR_JOB.match(url) and "teamtailor" in lower:  # APPLY-30, the same for Teamtailor
+        return TEAMTAILOR_JOB.sub(r"\1/applications/new", url)
     job = GH_JID.search(url)
     if job:
         found = GREENHOUSE_BOARD_IN_PAGE.search(html)

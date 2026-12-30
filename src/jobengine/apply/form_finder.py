@@ -17,6 +17,10 @@ run, the rest next time). Where its link is no form yet:
 2. freehire.me names the form system of the posting (`source`); then the company is looked for on
    that system. Its own links are redirects and are never opened.
 
+A job page on the company's own address that looks like Recruitee (/o/<job>) or Teamtailor
+(/jobs/<number>-<job>) is read once: when the page names that system, the bot fills its form
+(APPLY-30, careers.isispace.nl). The same for a company whose system Target Companies names.
+
 Only the posting with the same title in the same city is taken, and only when it is the only one.
 No clear match changes nothing. The old link stays on the job's page. The bot never logs in,
 never makes an account, and never opens LinkedIn or a blocked host.
@@ -25,9 +29,10 @@ never makes an account, and never opens LinkedIn or a blocked host.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 from urllib.parse import urlsplit
@@ -53,12 +58,16 @@ MAX_SECONDS = 90
 MAX_SLUGS = 3  # names tried for a company on the system freehire.me names
 KEEP = 600
 UNTESTED = "company site, form not tested yet"
+ON_SITE = "form on the company's own site"
+OWN_ADDRESS = re.compile(r"^https://[^/]+/(?:o/[\w-]+|(?:[a-z]{2}/)?jobs/\d{5,}-[\w-]+)/?(?:[?#]|$)",
+                         re.I)
 
 
 @dataclass(frozen=True)
 class Way:
     way: str
     why: str = ""  # "Greenhouse form", "Workday needs your own account", "no form found"
+    read: bool = False  # the job's page was read for its form system: not again
 
     @property
     def bot_tries(self) -> bool:
@@ -108,7 +117,36 @@ def classify(url: str | None, *, platform: str = "", state: Any = None,
         return Way(AUTOPILOT, "company form, filled completely before")
     if done.get("blocked") and not done.get("complete") and not done.get("partly"):
         return Way(ASSISTED, "this site did not let the bot fill its form")
+    fills = FILLABLE.get(platform.strip().casefold())
+    if fills:  # APPLY-30: Target Companies names the system
+        return Way(AUTOPILOT, f"{fills} {ON_SITE}")
     return Way(BY_HAND, UNTESTED)
+
+
+def to_read(url: str | None, way: Way, mark: Mapping[str, Any] | None = None) -> bool:
+    """A company page whose address looks like Recruitee or Teamtailor and was not read yet."""
+    return bool(way.why == UNTESTED and url and OWN_ADDRESS.match(url)
+                and not (mark or {}).get("read"))
+
+
+def own_site(deps: Any, url: str) -> Way | None:
+    """What the job's own page says: Recruitee or Teamtailor on the company's own address, or a
+    page of another kind. None when it did not answer (tried again after the next /screen)."""
+    from jobengine import http
+    from jobengine.sweep.sources import ats
+
+    try:
+        final, page = deps.page(url)
+    except http.HttpError as exc:
+        log.info("form finder: job page not read %s: %s", _host(url), exc)
+        refused = exc.status is not None and exc.status < 500
+        return Way(BY_HAND, UNTESTED, read=True) if refused else None
+    if _host(final) != _host(url) or not OWN_ADDRESS.match(final):
+        return Way(BY_HAND, UNTESTED, read=True)  # moved: not this job's page any more
+    board = ats.own_domain_board(final, f'{page}"{final}"')
+    if board is None:
+        return Way(BY_HAND, UNTESTED, read=True)
+    return Way(AUTOPILOT, f"{FILLABLE[board.ats]} {ON_SITE}", read=True)
 
 
 def _tally(state: Any, url: str) -> Mapping[str, Any]:
@@ -241,7 +279,8 @@ def save(state: Any, new: Mapping[str, Way], today: date) -> None:
         return
     items = marks(state)
     for page_id, way in new.items():
-        items[page_id] = {"way": way.way, "why": way.why, "day": today.isoformat()}
+        items[page_id] = {"way": way.way, "why": way.why, "day": today.isoformat(),
+                          **({"read": "1"} if way.read else {})}
     if len(items) > KEEP:
         items = dict(sorted(items.items(), key=lambda kv: kv[1].get("day", ""))[-KEEP:])
     state.set(KEY, {"items": items})
@@ -251,7 +290,7 @@ def way_of(page_id: str, url: str | None, state: Any, saved: Mapping[str, Any] |
            platform: str = "", blocked: tuple[str, ...] = (), postings: str = "") -> Way:
     """The mark of a job: what its link says now, else what the finder or a dry run learned."""
     now = classify(url, platform=platform, blocked=blocked, postings=postings)
-    if now.way != BY_HAND:
+    if now.way != BY_HAND and not now.why.endswith(ON_SITE):
         return now
     kept = mark_of(saved if saved is not None else marks(state), page_id)
     if kept.get("way") in (AUTOPILOT, ASSISTED):
@@ -288,6 +327,14 @@ class Result:
         return text + "."
 
 
+def look_again(row: Any, mark: Mapping[str, Any], platform_of: Callable[[str], str],
+               blocked: tuple[str, ...]) -> bool:
+    """A job marked By hand whose page may name a form system the bot fills (APPLY-30)."""
+    return mark.get("way") == BY_HAND and to_read(row.url, classify(
+        row.url, platform=platform_of(row.company), blocked=blocked,
+        postings=row.posting_ids or ""), mark)
+
+
 def run(deps: Any, rows: Iterable[Any], blocked: tuple[str, ...],
         platform_of: Callable[[str], str], write: bool = True,
         clock: Callable[[], float] = time.monotonic,
@@ -298,7 +345,8 @@ def run(deps: Any, rows: Iterable[Any], blocked: tuple[str, ...],
     end = clock() + MAX_SECONDS
     known = marks(deps.state)
     for row in rows:
-        if row.page_id in known:
+        again = row.page_id in known
+        if again and not look_again(row, known[row.page_id], platform_of, blocked):
             continue
         if out.looked >= MAX_JOBS or clock() > end:
             break
@@ -306,7 +354,12 @@ def run(deps: Any, rows: Iterable[Any], blocked: tuple[str, ...],
         platform = platform_of(row.company)
         way = classify(row.url, state=deps.state, blocked=blocked,
                        postings=row.posting_ids or "")
-        if way.way == BY_HAND:  # the link itself is no form yet
+        if to_read(row.url, way):  # APPLY-30: its own page may name the system
+            own = own_site(deps, row.url)
+            if own is None and again:
+                continue
+            way = own or way
+        if way.way == BY_HAND and not again:  # the link itself is no form yet
             if progress is not None:
                 progress(f"Looking for the application form of {row.company}")
             try:
@@ -320,7 +373,11 @@ def run(deps: Any, rows: Iterable[Any], blocked: tuple[str, ...],
                 _save_link(deps.repo, row, link, write)
                 out.found.append(f"{row.company}, {row.role} ({system_of(link)})")
             else:
-                way = classify(row.url, platform=system, state=deps.state, blocked=blocked)
+                way = replace(classify(row.url, platform=system, state=deps.state,
+                                       blocked=blocked), read=way.read)
+        if again and way.way == known[row.page_id].get("way"):
+            save(deps.state, {row.page_id: way}, deps.today)  # read once, and nothing new
+            continue
         out.ways[row.page_id] = way
         if write:
             try:
