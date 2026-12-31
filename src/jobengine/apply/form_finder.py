@@ -274,6 +274,13 @@ def mark_of(items: Mapping[str, Any], page_id: str) -> Mapping[str, Any]:
         (v for k, v in items.items() if k.replace("-", "") == bare), {}) or {}
 
 
+def own_system(items: Mapping[str, Any], page_id: str) -> str:
+    """The form system a job's page named on the company's own address ("Recruitee"), or ""."""
+    why = str(mark_of(items, page_id).get("why") or "")
+    name = why.removesuffix(f" {ON_SITE}")
+    return name if name != why and name in FILLABLE.values() else ""
+
+
 def save(state: Any, new: Mapping[str, Way], today: date) -> None:
     if state is None or not new:
         return
