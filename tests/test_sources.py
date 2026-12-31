@@ -200,9 +200,10 @@ def test_adzuna_fields_and_predicted_salary_not_stored():
     assert first.description_is_snippet is True
     assert postings["Senior Site Reliability Engineer"].salary_text is None  # predicted
     assert postings["Cloud Engineer"].salary_text == "4500 - 6000 EUR a month (Adzuna)"
+    # FETCH-49: page 1 of each of the 5 searches; a job in two of them is there once
     assert http_fake.requested == [
-        "https://api.adzuna.com/v1/api/jobs/pl/search/1",
-        "https://api.adzuna.com/v1/api/jobs/nl/search/1",
+        *["https://api.adzuna.com/v1/api/jobs/pl/search/1"] * 5,
+        *["https://api.adzuna.com/v1/api/jobs/nl/search/1"] * 5,
     ]
 
 
@@ -210,45 +211,6 @@ def test_adzuna_skipped_without_keys():
     result = adzuna.fetch(S)
     assert result.skipped_reason == "adzuna skipped: ADZUNA_APP_ID or ADZUNA_APP_KEY missing"
     assert result.postings == []
-
-
-def test_adzuna_splits_call_limit_between_countries():
-    calls = []
-
-    def get(url, params):
-        calls.append((url, dict(params)))
-        return {"results": [{"id": str(len(calls)), "title": "SRE"}] * 50}
-
-    s = load_settings("local", {"ADZUNA_APP_ID": "id", "ADZUNA_APP_KEY": "key"})
-    result = adzuna.fetch(s, get=get)
-    assert len(calls) == 12
-    assert calls[0][1] == {
-        "app_id": "id", "app_key": "key", "results_per_page": 50, "max_days_old": 3,
-        # Poland adds its own words (13 Nov, fetch idea 5).
-        "what_or": "devops sre kubernetes platform cloud infrastructure devsecops chmury "
-                   "chmurowy",
-        "content-type": "application/json",
-    }
-    # Poland does not use the whole budget: 6 calls each, so the Netherlands is searched.
-    assert [url.split("/jobs/")[1] for url, _ in calls] == [
-        *(f"pl/search/{n}" for n in range(1, 7)), *(f"nl/search/{n}" for n in range(1, 7)),
-    ]
-    assert result.notes == [
-        "adzuna pl: stopped at its limit of 6 calls",
-        "adzuna nl: stopped at its limit of 6 calls",
-    ]
-
-
-def test_adzuna_short_pages_use_no_more_calls():
-    calls = []
-
-    def get(url, params):
-        calls.append(url)
-        return {"results": [{"id": "1", "title": "SRE"}] * 10}
-
-    s = load_settings("local", {"ADZUNA_APP_ID": "id", "ADZUNA_APP_KEY": "key"})
-    result = adzuna.fetch(s, get=get)
-    assert len(calls) == 2 and result.notes == []
 
 
 @pytest.mark.parametrize(

@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -105,39 +106,115 @@ def fetch(s: Settings, get: Getter | None = None) -> SourceResult:
         def get(url: str, params: Mapping[str, Any]) -> Any:
             return http.get_json(url, params=params, s=s)
 
-    per_page = int(cfg.get("results_per_page", 50))
     max_calls = int(cfg.get("max_calls_per_run", 6))
     countries = list(cfg.get("countries") or [])
+    parts = []
     for cc, budget in zip(countries, split_budget(max_calls, len(countries)), strict=True):
-        currency = (cfg.get("currency") or {}).get(cc, "")
-        page = 1
-        more = True
-        while more:
-            if page > budget:
-                result.notes.append(f"adzuna {cc}: stopped at its limit of {budget} calls")
-                break
-            params = {
-                "app_id": s.adzuna_app_id or "",
-                "app_key": s.adzuna_app_key or "",
-                "results_per_page": per_page,
-                "max_days_old": int(cfg.get("max_days_old", 3)),
-                # 13 Nov (fetch idea 5): plus the country's own words (Polish "chmury")
-                "what_or": " ".join(w for w in (cfg.get("what_or", ""),
-                                                (cfg.get("what_or_local") or {}).get(cc, ""))
-                                    if w),
-                "content-type": "application/json",
-            }
-            try:
-                data = get(SEARCH_URL.format(cc=cc, page=page), params)
-            except http.HttpError as exc:
-                result.notes.append(f"adzuna {cc}: {exc}")
-                break
-            results = data.get("results") or []
-            log.info("adzuna %s page %d: %d postings", cc, page, len(results))
-            result.postings.extend(to_posting(item, currency) for item in results)
-            more = len(results) >= per_page
-            page += 1
+        parts.append(_country(s, cfg, cc, budget, get, result))
+    result.read_line = "Adzuna: " + ", ".join(p for p in parts if p) if any(parts) else ""
     return result
+
+
+# FETCH-49 (31 Dec, prod): all six runs read exactly 600 results, and 254 of them were the same
+# job in another city. One search asked for "cloud", "platform" and so on anywhere in the advert,
+# in Adzuna's own order. Now each word is asked for in the title, newest first, with one search in
+# the whole text for the rare words. `title_only`, `sort_by` and `sort_dir` as Adzuna's API
+# description has them. Adzuna's free plan gives 25 calls a minute, 250 a day, 1,000 a week and
+# 2,500 a month, for DEV and prod together: the calls stay at 12 a run.
+COUNTRY_NAMES = {"pl": "Poland", "nl": "Netherlands"}
+STOPS = (401, 403, 429)  # Adzuna refuses the key or the number of calls: no more in this run
+
+
+@dataclass
+class _Search:
+    param: str  # "title_only" or "what_or"
+    words: str
+    page: int = 0  # the last page read
+    read: int = 0
+    count: int = 0  # Adzuna's own number of results
+    done: bool = False
+
+    @property
+    def unread(self) -> int:
+        return 0 if self.done else max(0, self.count - self.read)
+
+
+def searches_of(cfg: Mapping[str, Any], cc: str) -> list[_Search]:
+    """The searches of a country, from sweep.adzuna.searches; without it the one broad search."""
+    local = str((cfg.get("what_or_local") or {}).get(cc) or "")
+    out = []
+    for one in cfg.get("searches") or [{"any": cfg.get("what_or", "")}]:
+        if one.get("title"):
+            out.append(_Search("title_only", str(one["title"])))
+        elif one.get("any"):  # 13 Nov (fetch idea 5): plus the country's own words
+            out.append(_Search("what_or", " ".join(w for w in (str(one["any"]), local) if w)))
+    return out
+
+
+def _country(s: Settings, cfg: Mapping[str, Any], cc: str, budget: int, get: Getter,
+             result: SourceResult) -> str:
+    """Page 1 of each search, then the rest of the calls where most is left. Returns "Poland 210
+    of 480 read (limit of 6 calls)"."""
+    per_page = int(cfg.get("results_per_page", 50))
+    currency = (cfg.get("currency") or {}).get(cc, "")
+    searches = searches_of(cfg, cc)
+    seen: set[str] = set()
+    calls = 0
+    broad = " ".join(w for w in (str(cfg.get("what_or") or ""), str(
+        (cfg.get("what_or_local") or {}).get(cc) or "")) if w)
+    while calls < budget:
+        ahead = next((x for x in searches if x.page == 0 and not x.done), None) or max(
+            (x for x in searches if x.unread), key=lambda x: x.unread, default=None)
+        if ahead is None:
+            titles = [x for x in searches if x.param == "title_only"]
+            if broad and titles and not any(x.read for x in titles):
+                # The title searches gave nothing at all: the search of before, so that a
+                # change at Adzuna never empties the /fetch.
+                searches = [_Search("what_or", broad)]
+                broad = ""
+                continue
+            break
+        calls += 1
+        params = {
+            "app_id": s.adzuna_app_id or "",
+            "app_key": s.adzuna_app_key or "",
+            "results_per_page": per_page,
+            "max_days_old": int(cfg.get("max_days_old", 3)),
+            ahead.param: ahead.words,
+            "sort_by": "date",
+            "sort_dir": "down",
+            "content-type": "application/json",
+        }
+        try:
+            data = get(SEARCH_URL.format(cc=cc, page=ahead.page + 1), params)
+        except http.HttpError as exc:
+            result.notes.append(f"adzuna {cc}: {exc}")
+            ahead.done = True
+            if exc.status in STOPS or exc.status is None:
+                break
+            continue
+        results = data.get("results") or []
+        ahead.page += 1
+        ahead.read += len(results)
+        ahead.count = max(int(data.get("count") or 0), ahead.read)
+        ahead.done = len(results) < per_page
+        if not data.get("count") and not ahead.done:
+            ahead.count += 1  # no number given: a full page says that there may be more
+        log.info("adzuna %s %s=%r page %d: %d of %s", cc, ahead.param, ahead.words, ahead.page,
+                 len(results), data.get("count"))
+        for item in results:
+            posting = to_posting(item, currency)
+            key = posting.posting_id if item.get("id") else f"no id, {len(seen)}"
+            if key not in seen:  # "Cloud Platform Engineer" is in two searches
+                seen.add(key)
+                result.postings.append(posting)
+    left = sum(x.unread for x in searches) + sum(1 for x in searches if x.page == 0 and not x.done)
+    if left and calls >= budget:
+        result.notes.append(f"adzuna {cc}: stopped at its limit of {budget} calls")
+    total = len(seen) + sum(x.unread for x in searches)
+    name = COUNTRY_NAMES.get(cc, cc)
+    return f"{name} {len(seen)} of about {total} read" + (
+        f" (limit of {budget} calls)" if left and calls >= budget else "") if calls else ""
 
 
 def split_budget(max_calls: int, countries: int) -> list[int]:
