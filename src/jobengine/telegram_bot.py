@@ -554,10 +554,14 @@ class TelegramClient:
             raise TelegramError("file download failed: no file came back")
         return data
 
-    def answer_callback(self, callback_id: str, text: str | None = None) -> None:
+    def answer_callback(self, callback_id: str, text: str | None = None,
+                        alert: bool = False) -> None:
+        """The note on a tapped button; `alert`: a small window that stays until OK."""
         payload: dict[str, Any] = {"callback_query_id": callback_id}
         if text:
             payload["text"] = text
+        if alert:
+            payload["show_alert"] = True
         self._call("answerCallbackQuery", payload)
 
     def pin_message(self, chat_id: str, message_id: int) -> None:
@@ -754,23 +758,73 @@ def _stale_command(update: dict[str, Any], started: float | None) -> str | None:
     return command if sent is not None and int(sent) < int(started) else None
 
 
-def answer_tap_now(client: TelegramClient, s: Settings, update: dict[str, Any]) -> None:
+class WaitingTaps:
+    """BOT-02 (31 Dec): the taps that wait behind a running job. The same button of the same
+    message runs once, however often it is tapped meanwhile."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._waiting: set[tuple[Any, str]] = set()
+        self._told = ""  # the running job whose first waiting tap got the window
+
+    @staticmethod
+    def _key(query: dict[str, Any]) -> tuple[Any, str]:
+        return (query.get("message") or {}).get("message_id"), str(query.get("data") or "")
+
+    def add(self, query: dict[str, Any]) -> bool:
+        """False when this very button waits already."""
+        with self._lock:
+            key = self._key(query)
+            if key in self._waiting:
+                return False
+            self._waiting.add(key)
+            return True
+
+    def starts(self, query: dict[str, Any]) -> None:
+        with self._lock:
+            self._waiting.discard(self._key(query))
+
+    def first_for(self, job: str) -> bool:
+        with self._lock:
+            new, self._told = self._told != job, job
+            return new
+
+
+WAITING_TAPS = WaitingTaps()
+
+
+def answer_tap_now(client: TelegramClient, s: Settings, update: dict[str, Any],
+                   busy: bool = False) -> bool:
     """A button press is answered the moment it arrives, before it waits its turn (LOG-05,
     24 Nov: an Approve tapped while another job ran was answered minutes later and Telegram
-    said "query is too old"). The toast says when it waits for a running /fetch."""
+    said "query is too old"). BOT-02 (31 Dec): the note that it waits was at the end of a line
+    that is gone after a few seconds, and a Rebuild during /fetch looked dead. The first tap
+    that waits for a job now gets a small window that stays until OK, the next ones the short
+    note. `busy`: the bot does something without a name (it builds a resume). True when the
+    tap is a second one on a button that waits already: it is not run again."""
     query = update.get("callback_query")
     if not isinstance(query, dict) or query.get("_answered"):
-        return
+        return False
     if str((query.get("from") or {}).get("id", "")) != str(s.telegram_chat_id):
-        return  # handle_callback logs and ignores it
+        return False  # handle_callback logs and ignores it
     text = TAP_TOASTS.get(str(query.get("data") or "").partition(":")[0], TAP_DEFAULT)
-    if CONTROL.running:
-        text = f"{text} (after the running {CONTROL.running})"
+    job, window, again = CONTROL.running, False, False
+    if job or busy:
+        since = f", started {CONTROL.started}" if job and CONTROL.started else ""
+        after = f"{job}{since}" if job else "what the bot does now"
+        again = not WAITING_TAPS.add(query)
+        text = (f"It waits already: it runs once, after {after}." if again
+                else f"Waiting: this runs after {after}.")
+        window = bool(job) and not again and WAITING_TAPS.first_for(after)
     query["_answered"] = True
     try:
-        client.answer_callback(str(query.get("id", "")), text)
+        if window:
+            client.answer_callback(str(query.get("id", "")), text, alert=True)
+        else:
+            client.answer_callback(str(query.get("id", "")), text)
     except TelegramError as exc:
         log.warning("answerCallbackQuery failed: %s", exc)
+    return again
 
 
 def end_reply(desk: Desk | None = None) -> str:
@@ -951,7 +1005,8 @@ def poll_once(
             if beside is not None:  # APPLY-27 A: not behind the running job
                 threading.Thread(target=beside, name="jobengine-quick", daemon=True).start()
                 continue
-            answer_tap_now(client, s, update)  # LOG-05: before it waits its turn
+            if answer_tap_now(client, s, update):  # LOG-05: before it waits its turn
+                continue  # BOT-02: this button waits already
             dispatch(update)
         else:
             handle_one(client, s, update, fetch, desk)
@@ -1401,6 +1456,7 @@ def handle_callback(
         log.warning("Ignoring button press from unknown user %s", sender)
         return
     data = str(query.get("data") or "")
+    WAITING_TAPS.starts(query)  # BOT-02: from now on a tap on this button is a new one
     if not query.get("_answered"):  # long polling and the webhook answered it on arrival
         try:
             # Answer at once so the button stops spinning, with a short note of what happens.
