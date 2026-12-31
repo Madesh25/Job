@@ -60,6 +60,7 @@ class Job:
     # for example "full page, careers.example.com" (sweep/fulltext.py).
     description_origin: str = ""
     experience: str | None = None  # as posted: "2-3 years", "5+ years"
+    via: str = ""  # FETCH-50: the job site that passed the employer's job on
 
 
 @dataclass(frozen=True)

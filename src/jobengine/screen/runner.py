@@ -806,6 +806,54 @@ def free_rules_again(s: Settings, deps: ScreenDeps, today: date) -> list[str]:
             for what, names in (("Skip", skipped), ("Needs review", reviewed)) if names]
 
 
+# FETCH-50 (31 Dec): the rows a job site passed on before the bot knew the site (JSON Resume and
+# MexicoDev, both LINKIT's Platform Engineer). Each is read once: a copy of a saved job is skipped
+# with a note, else the row gets its real employer.
+SITE_ROWS_KEY = "screen.job_site_rows"  # bot_state: {"read": [page ids]}
+
+
+def real_employers(s: Settings, deps: ScreenDeps, today: date) -> list[str]:
+    """The waiting jobs whose Company is a job site, for the summary."""
+    from jobengine.sweep import normalize
+
+    assert deps.repo is not None
+    if not deps.write or deps.state is None:
+        return []
+    rules = normalize.Rules.from_config(s.sweep)
+    read = list((deps.state.get(SITE_ROWS_KEY) or {}).get("read") or [])
+    out, before = [], len(read)
+    for row in pending_rows(deps.repo):
+        if row.page_id in read or not normalize.is_job_site(
+                normalize.canon_company(row.company), rules):
+            continue
+        read.append(row.page_id)
+        text = "\n".join(deps.repo.read_body(row.page_id))
+        employer = normalize.employer_in_text(text, row.role, rules)
+        if not employer:
+            continue
+        same = [(pid, v) for pid, v in deps.repo.query_rows(
+                    {"property": "Company", "title": {"contains": employer}})
+                if pid != row.page_id and v.get("Country") == row.country
+                and normalize.near_company(str(v.get("Company")), employer)
+                and (normalize.canon_title(str(v.get("Role"))) == normalize.canon_title(row.role)
+                     or normalize.one_of_the_titles(row.role, str(v.get("Role"))))]
+        if len(same) == 1:
+            label = f"{same[0][1].get('Company')}, {same[0][1].get('Role')}"
+            deps.repo.update(row.page_id, {"Screen verdict": "Skip", "Skip reason": "Other"})
+            note = (f"{row.company} is a job board, not the employer: the same job as the row "
+                    f"\"{label}\". Skipped here; the other row keeps the job.")
+            out.append(f"{row.company} is a copy of {label}: skipped")
+        else:
+            deps.repo.update(row.page_id, {"Company": employer, "Dedupe key": normalize.dedupe_key(
+                employer, row.role, row.city, row.country or "")})
+            note = f"{row.company} is a job board, not the employer: the text names {employer}."
+            out.append(f"{row.company} is {employer}: {row.role}")
+        deps.repo.append_body(row.page_id, [f"Employer check ({today.isoformat()}): {note}"])
+    if len(read) > before:
+        deps.state.set(SITE_ROWS_KEY, {"read": read[-200:]})
+    return out
+
+
 def screen_pending(
     s: Settings, deps: ScreenDeps, today: date, progress: Callable[[str], None] | None = None,
     limit: int | None = None, scope: str = SCOPE_ALL,
@@ -824,6 +872,7 @@ def screen_pending(
     again: list[JobRow] = _clean_up(lambda: remote_rescreen(deps)) or []
     _clean_up(lambda: clean_skip_reasons(deps))
     summary.errors += _clean_up(lambda: free_rules_again(s, deps, today)) or []
+    summary.errors += _clean_up(lambda: real_employers(s, deps, today)) or []
     every = unscreened_rows(deps, today)
     first = {r.page_id for r in again}
     full = described(deps.state)

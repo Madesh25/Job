@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from jobengine.sweep.models import Job, RawPosting, Skipped
@@ -810,6 +810,40 @@ def is_job_site(company: str, rules: Rules) -> bool:
     return _site_name(company) in {_site_name(site) for site in rules.job_sites}
 
 
+# FETCH-50 (31 Dec, prod): JSON Resume and MexicoDev passed on one advert of LINKIT. Its text says
+# whose it is: "LINKIT | Platform Engineer / SRE / DevOps Engineer | Utrecht, Hybrid (NL)".
+_BLOCK_TAG = re.compile(r"</?(?:h[1-6]|p|div|br|li|ul)\b[^>]*>|^\s*h[1-6](?=\w)", re.I | re.M)
+MAX_EMPLOYER = 60
+
+
+def employer_in_text(text: str | None, title: str, rules: Rules) -> str:
+    """The employer a text names in a line "Employer | the job's own title | place", or "". The
+    title must be the posting's own, so a menu or another list with "|" says nothing."""
+    want = canon_title(title)
+    if not text or not want:
+        return ""
+    for line in re.split(r"[\n\u201c\u201d]", _BLOCK_TAG.sub("\n", text)):
+        parts = [p.strip() for p in line.replace("\\|", "|").split("|")]
+        if len(parts) < 3 or canon_title(parts[1]) != want:
+            continue
+        name = parts[0].strip(" -*#\"'")
+        key = canon_company(name)
+        if (2 <= len(name) <= MAX_EMPLOYER and name[:1].isalnum() and key != want
+                and title_scope(name, rules) is not None  # "DevOps Engineer | ..." is no name
+                and not is_job_site(key, rules) and not reposter(name, rules)
+                and place(name, rules, ())[0] is None):
+            return name
+    return ""
+
+
+def one_of_the_titles(long: str, short: str) -> bool:
+    """`short` is one of the titles of "Platform Engineer / SRE / DevOps Engineer" (two words or
+    more). Only for one advert that a job site passed on under a longer title."""
+    parts = [canon_title(p) for p in re.split(r"\s*[/|]\s*", long or "")]
+    want = canon_title(short)
+    return len(parts) > 1 and len(want.split()) > 1 and want in parts
+
+
 def normalize(
     raw: RawPosting, rules: Rules, active_countries: Iterable[str]
 ) -> Job | Skipped:
@@ -820,8 +854,13 @@ def normalize(
     if reposter(raw.company, rules):
         return Skipped(raw, REPOSTER)
     company = canon_company(raw.company or "")
+    via = ""
     if company and is_job_site(company, rules):
-        return Skipped(raw, JOB_SITE)
+        employer = employer_in_text(raw.description, raw.title, rules)
+        if not employer:
+            return Skipped(raw, JOB_SITE)
+        via, raw = raw.company.strip(), replace(raw, company=employer)
+        company = canon_company(employer)
     other_trade = _has_term(canon_title(raw.title), rules.exclude_at.get(company, ()))
     if other_trade:
         return Skipped(raw, f"title excluded ({other_trade}, at {raw.company.strip()})")
@@ -862,6 +901,7 @@ def normalize(
         description_is_snippet=raw.description_is_snippet,
         description_origin=raw.description_origin,
         experience=experience(raw.description),
+        via=via,
     )
 
 

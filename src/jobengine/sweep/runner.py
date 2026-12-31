@@ -66,6 +66,7 @@ from jobengine.sweep.normalize import (
     key_parts,
     near_company,
     normalize,
+    one_of_the_titles,
     parse_active_countries,
     place,
     place_allowed,
@@ -852,6 +853,16 @@ def run_sweep(
                 if same_job_titles(other, title)}
         return next(iter(hits.values())) if len(hits) == 1 else None
 
+    def passed_on(job: Job) -> IndexRow | None:
+        """FETCH-50: the employer's own row of a job that a job site passed on under a longer
+        title, when exactly one row fits."""
+        if not job.via:
+            return None
+        firm, _title, where = key_parts(job.dedupe_key)
+        hits = {id(row): row for other, row in by_place.get((firm, where), [])
+                if one_of_the_titles(job.role, other)}
+        return next(iter(hits.values())) if len(hits) == 1 else None
+
     by_where: dict[str, list[tuple[str, set[str], IndexRow]]] = {}
 
     def same_job_named_apart(job: Job) -> IndexRow | None:
@@ -1104,7 +1115,7 @@ def run_sweep(
                        else None)
                    or by_variant.get(variant_key(outcome.dedupe_key))
                    or same_titled(outcome.dedupe_key)
-                   or same_job_named_apart(outcome))
+                   or same_job_named_apart(outcome) or passed_on(outcome))
             old = row is None and too_old(outcome, today,
                                           age_limit(outcome.source, max_age, ats_age))
             if outcome.source == gmail_alerts.SOURCE and row is None:
