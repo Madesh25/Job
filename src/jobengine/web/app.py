@@ -366,7 +366,9 @@ def create_app(
         if beside is not None:  # APPLY-27 A: a quick answer never waits behind a job
             quick.submit(beside)
             return JSONResponse({"ok": True})
-        tb.answer_tap_now(client, s, update)  # LOG-05: a button before it waits its turn
+        # LOG-05: a button before it waits its turn. BOT-02: one that waits already runs once
+        if tb.answer_tap_now(client, s, update, busy=worker.busy()):
+            return JSONResponse({"ok": True})
         tb.waiting_now(client, s, update)  # BOT-01: a command behind a running /fetch
         # Answer Telegram at once; the worker runs the (possibly long) handler.
         worker.submit(lambda: tb.handle_one(client, s, update, fetch, desk))
