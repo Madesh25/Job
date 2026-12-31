@@ -613,8 +613,10 @@ def _count(summary: SweepSummary, reason: str, jobs: list[Job] | None = None) ->
         summary.too_senior += n
     elif reason == fit.B2B_ONLY:
         summary.b2b_only += n
-    elif reason == fit.NO_SPONSORSHIP:
+    elif reason in (fit.NO_SPONSORSHIP, fit.RESIDENTS):
         summary.no_sponsorship += n
+    elif reason == fit.GRADUATES:
+        summary.for_graduates += n
     elif reason == fit.FULLY_REMOTE:
         summary.fully_remote += n
     elif reason == LOW_MATCH:

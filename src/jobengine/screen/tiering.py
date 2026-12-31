@@ -10,6 +10,7 @@ from jobengine.reference import Backing, Reference, term_keys
 from jobengine.screen import visa
 from jobengine.screen.gates import unbacked_tools
 from jobengine.screen.models import Extraction, JobRow, MatrixItem, Requirement
+from jobengine.sweep import fit
 
 TIERS = ("Needs review", "Apply low", "Apply normal", "Apply high")  # lowest first
 LARGE_TIERS = frozenset({1, 2, 3, 4, 6})
@@ -20,6 +21,8 @@ SNIPPET_NOTE = "snippet only, paste the full JD with /jd"
 # MIN_REQUIREMENTS named (skills and requirements, requirement_count) is no evidence of a
 # fit: you read it yourself.
 MIN_REQUIREMENTS = 2
+EARLY_CAREER_NOTE = "a programme for starters by its title, check first if you may apply"
+SALARY_TOP_NOTE = "the whole posted salary is below the visa minimum: a candidate for Skip"
 FEW_REQUIREMENTS_NOTE = "no requirements found in the description, read it yourself"
 # Freshest first (28 Oct, your OK): the first applicants get the most replies, so a job
 # posted today or in the FRESH_DAYS before ranks above an older one of the same tier.
@@ -198,6 +201,7 @@ def tier(
     matrix: list[MatrixItem],
     flags: list[str],
     description_kind: str,
+    salary_too_low: bool = False,
 ) -> Tiering:
     """Section 6.2: base tier from gaps, employer and contract, then the three adjustments."""
     # A required tool you do not have is a gap (gate 4 no longer skips it, 1 Oct).
@@ -230,6 +234,12 @@ def tier(
     elif requirement_count(ext) < MIN_REQUIREMENTS:
         verdict = "Needs review"
         notes.append(FEW_REQUIREMENTS_NOTE)
+    if fit.early_career(row.role):  # SCREEN-22: never Apply high
+        verdict = "Needs review"
+        notes.append(EARLY_CAREER_NOTE)
+    if salary_too_low:  # its top is below the visa minimum: no permit on that pay
+        verdict = "Needs review"
+        notes.append(SALARY_TOP_NOTE)
     return Tiering(verdict, bottom, employer, gaps, tuple(added), tuple(notes))
 
 

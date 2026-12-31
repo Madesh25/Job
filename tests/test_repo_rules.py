@@ -459,6 +459,22 @@ def test_the_form_bot_never_presses_a_button_or_submits():
     assert "/(^|\\.)justjoin\\.it$/.test(location.hostname)" in mark
     assert mark.count("/^attach a message( for the employer)?$/i") == 2
     assert "target.type === 'submit' || target.closest('a[href]')" in mark
+    # APPLY-31 (31 Dec, your rule APPLY-16: a mandatory consent is ticked): the eighth, one real
+    # click on the drawn box of a hidden checkbox or radio button (Recruitee), as the last try to
+    # tick it. DRAWN_BOX_JS marks it and presses nothing; never a link, a button or a label.
+    start = rest.index("def _press_drawn_box(")
+    end = rest.index("\ndef ", start)
+    drawn, rest = rest[start:end], rest[:start] + rest[end:]
+    assert FORM_BOT_FORBIDDEN.findall(drawn) == [".click("]
+    assert "drawn.first.click(" in drawn and "@data-je-box" in drawn
+    assert drawn.index("if not found:") < drawn.index(".click(")
+    assert rest.count("_press_drawn_box(") == 1  # only _tick uses it
+    finder = rest[rest.index('DRAWN_BOX_JS = r"""'):rest.index("def _tick(")]
+    assert "!/^(checkbox|radio)$/.test(el.type)" in finder and "aria-labelledby" in finder
+    assert "const OTHER = 'a, button, input, select, textarea, label," in finder
+    assert finder.count(".closest(OTHER)") == 2 and "!e.querySelector(OTHER)" in finder
+    assert rest.count("force=True") == 1  # never on a link or a button that lies there
+    assert "box.evaluate(FREE_SPOT_JS) and box.check(force=True" in rest
     start = rest.index('OPEN_JS = r"""')
     end = rest.index('"""', start + len('OPEN_JS = r"""')) + 3
     opener, rest = rest[start:end], rest[:start] + rest[end:]

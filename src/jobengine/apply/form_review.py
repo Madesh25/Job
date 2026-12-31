@@ -82,7 +82,17 @@ def account_site(url: str, posting_ids: str = "") -> str:
 GH_JID = re.compile(r"[?&]gh_jid=\d+")
 
 
+# APPLY-31: the address of an application form on the company's own domain names its system: only
+# Recruitee has /o/<job>/c/new, only Teamtailor /jobs/<number>-<job>/applications/new.
+OWN_FORMS = ((re.compile(r"^/(?:[a-z]{2}/)?o/[^/]+/c/new/?$"), "Recruitee"),
+             (re.compile(r"^/(?:[a-z]{2}/)?jobs/\d{5,}-[^/]+/applications/new/?$"), "Teamtailor"))
+
+
 def form_type(url: str) -> str:
+    path = urlsplit(url).path
+    for pattern, name in OWN_FORMS:
+        if pattern.match(path):
+            return name
     host = (urlsplit(url).hostname or "").lower()
     return next((name for part, name in FORMS if part in host), "Other")
 
@@ -117,6 +127,13 @@ def _one_name(key: str) -> str:
 
 
 BY_SITE_KEY = "dryrun.approved_by_site"  # bot_state: {"counts": {"Workday": 4, ...}}
+
+
+def counted_url(url: str, opened: str) -> str:
+    """The address a dry run counts under: the form it opened when only that one names the form
+    system (careers.isispace.nl/o/<job> opened /c/new: Recruitee), else the job's link."""
+    known = {name for _part, name in FORMS}
+    return opened if opened and site_key(url) not in known and site_key(opened) in known else url
 
 
 def approved_for(state: Any, key: str) -> int:
