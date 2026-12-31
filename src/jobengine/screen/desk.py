@@ -2095,6 +2095,8 @@ class Desk:
         if submit and row is not None:
             runs = (self.state.get(form_review.KEY) or {}).get("items") or []
             site = form_review.site_key(url)
+            if row is not None:  # APPLY-31: "Recruitee form on the company's own site"
+                site = form_finder.own_system(self._marks(), row.page_id) or site
             closed = queue.submit_block(
                 self.s, config, form_review.approved_count(self.state),
                 sum(1 for r in runs[-10:] if r.get("status") == "wrong"),
@@ -2168,7 +2170,8 @@ class Desk:
         buttons: list[tuple[str, str]] = []
         if not result.stopped and result.submitted != form_submit.UNCLEAR:
             run_id = form_review.record(self.state, job=job, job_id=row.page_id if row else "",
-                                        url=url, shot=result.screenshot,
+                                        url=form_review.counted_url(url, result.opened),
+                                        shot=result.screenshot,
                                         answers=result.answers, now=now)
             buttons = form_review.buttons(run_id)
         from jobengine.track import run_log

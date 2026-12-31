@@ -2374,6 +2374,55 @@ async (el, looks) => {
 }
 """
 UNTICKED = "the box stayed unticked"
+# APPLY-31 (31 Dec, Isispace on Recruitee): the real consent box is 1 x 1 px, clipped to nothing,
+# and has no label. The box you see is drawn in the next element, which the real one names with
+# aria-labelledby. This finds the drawn box and marks it; it presses nothing. Never a link, a
+# button or another field. "box": its square, "edge": the left edge of the named element.
+DRAWN_BOX_JS = r"""
+el => {
+  document.querySelectorAll('[data-je-box]').forEach(e => e.removeAttribute('data-je-box'));
+  if (el.tagName !== 'INPUT' || !/^(checkbox|radio)$/.test(el.type)) { return ''; }
+  const OTHER = 'a, button, input, select, textarea, label, [role=button], [role=link]';
+  const small = e => { const r = e.getBoundingClientRect();
+    return r.width >= 8 && r.height >= 8 && r.width <= 48 && r.height <= 48; };
+  for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)) {
+    const named = document.getElementById(id);
+    if (!named || named.closest('a, button, [role=button]')) { continue; }
+    named.scrollIntoView({block: 'center'});
+    const square = [...named.querySelectorAll('div, span, svg, i')].find(e => small(e) &&
+      !(e.textContent || '').trim() && !e.closest(OTHER) && !e.querySelector(OTHER));
+    if (square) { square.setAttribute('data-je-box', ''); return 'box'; }
+    const r = named.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + 6, r.top + Math.min(12, r.height / 2));
+    if (hit && named.contains(hit) && !hit.closest(OTHER)) {
+      named.setAttribute('data-je-box', ''); return 'edge'; }
+  }
+  return '';
+}
+"""
+
+
+# A forced tick is a mouse click on the box's place. A box clipped to nothing can lie on a link or
+# a button, and that would be pressed instead (found by a test, 31 Dec): then it is left out.
+FREE_SPOT_JS = r"""
+el => {
+  el.scrollIntoView({block: 'center'});
+  const r = el.getBoundingClientRect();
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return !hit || hit === el || !hit.closest('a, button, [role=button], [role=link], ' +
+    'input[type=submit], input[type=button], input[type=image]');
+}
+"""
+
+
+def _press_drawn_box(box: Any) -> None:
+    """One real mouse click on the drawn box of a checkbox or radio button (APPLY-31)."""
+    found = box.evaluate(DRAWN_BOX_JS)
+    if not found:
+        return
+    drawn = box.locator("xpath=ancestor::*[last()]//*[@data-je-box]")
+    where = {"position": {"x": 6, "y": 6}} if found == "edge" else {}
+    drawn.first.click(timeout=3_000, **where)
 
 
 def _tick(box: Any) -> None:
@@ -2382,14 +2431,16 @@ def _tick(box: Any) -> None:
     box that never comes. Its own label is ticked instead (the browser ticks the box the label
     names), then the box itself without that wait. A tick, never a button. APPLY-29: after each
     try the state is read, and the first one that worked is the last (a second press would
-    untick a checkbox); a box that is on already is left alone."""
+    untick a checkbox); a box that is on already is left alone. APPLY-31: last, the drawn box
+    that the real one names (Recruitee)."""
     if box.evaluate(IS_ON_JS, 0):
         return
     ident = (box.get_attribute("id", timeout=3_000) or "").replace("'", "")
     label = box.locator(f"xpath=(ancestor::label | ancestor::*[last()]//label[@for='{ident}'])"
                         if ident else "xpath=ancestor::label").first
     for press in (lambda: box.check(timeout=3_000), lambda: label.check(timeout=3_000),
-                  lambda: box.check(force=True, timeout=3_000)):
+                  lambda: box.evaluate(FREE_SPOT_JS) and box.check(force=True, timeout=3_000),
+                  lambda: _press_drawn_box(box)):
         try:
             press()
         except Exception as exc:  # not visible, or its own `checked` did not move: read below
