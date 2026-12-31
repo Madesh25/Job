@@ -70,8 +70,25 @@ def canon_company(name: str | None) -> str:
     return value
 
 
+# FETCH-47 A (31 Dec, SLTN): "DevOpsEngineer" was "title not in scope". A role word that is
+# written together with the word before it is split off: at its capital letter, or, in small
+# letters, only after one of these words.
+_ROLE = r"(?:Engineer|Specialist|Consultant|Administrator|Developer|Architect|Manager)s?"
+_ONE_WORD = re.compile(rf"(?<=[a-z]{{2}})(?={_ROLE}\b)|(?<=\bSRE)(?={_ROLE}\b)"
+                       r"|(?<=\bSite)(?=Reliability)")
+_ONE_SMALL_WORD = re.compile(
+    rf"\b(devops|devsecops|sre|mlops|cloud|platform|infrastructure|infra|kubernetes|reliability|"
+    rf"systems)({_ROLE})\b", re.I)
+
+
+def open_words(title: str) -> str:
+    """"DevOpsEngineer" as "DevOps Engineer", "SiteReliabilityEngineer" as three words."""
+    return _ONE_SMALL_WORD.sub(r"\1 \2", _ONE_WORD.sub(" ", title))
+
+
 def clean_title(title: str) -> str:
     """Title without gender markers and bracketed extras, original casing kept."""
+    title = open_words(title)
     title = _BRACKETED_MARKER.sub(" ", title)
     title = _BARE_GENDER.sub(" ", title)
     return re.sub(r"\s+", " ", title).strip(" -|,")
@@ -302,7 +319,7 @@ def saved_role(title: str, company: str | None, city: str | None = None,
     the job's own city or country at the end (FETCH-14), and a lead-in such as "De
     Rijksoverheid zoekt:" (FETCH-16)."""
     title = without_place(without_lead_in(without_cut(without_pay(without_counter(
-        " ".join((title or "").split()))))), city, country)
+        " ".join(open_words(title or "").split()))))), city, country)
     found = re.search(r"\s+@\s+(.+)$", title)
     if not found or not company:
         return title
