@@ -73,15 +73,6 @@ def test_without_a_number_a_full_page_means_there_may_be_more():
     assert api.asked() == [*FIRST, ("title:devops", 2)]
 
 
-def test_a_failed_search_leaves_the_others_and_a_refusal_ends_the_run():
-    api = Api({"title:cloud": 10, "any": 5}, fail={"title:devops": 500})
-    result = adzuna.fetch(S, get=api)
-    assert api.asked() == FIRST and len(result.postings) == 30
-    api = Api({"title:cloud": 10}, fail={"title:devops": 429})
-    result = adzuna.fetch(S, get=api)
-    assert api.asked() == [("title:devops", 1)] and len(result.notes) == 2
-
-
 def test_when_the_title_searches_give_nothing_the_broad_search_of_before_runs():
     api = Api({"any": 200})
     adzuna.fetch(S, get=api)

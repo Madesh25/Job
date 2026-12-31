@@ -101,6 +101,7 @@ class SourceResult:
     alert_mails: dict[str, list[tuple[str, str, bool]]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     emails: int | None = None  # gmail only: alert emails read
+    problems: list[str] = field(default_factory=list)  # for "For you" in the report (FETCH-51)
     read_line: str = ""  # Adzuna only (FETCH-49): results read and how many there are
     workday_line: str = ""  # ATS only (LOG-08): Workday sites read now and left for later
     teasers: list[Teaser] = field(default_factory=list)  # freehire only (FETCH-33 B)
@@ -450,7 +451,8 @@ class SweepSummary:
                      f"\U0001F6AB Not for you: {self.not_for_you()}")
         if self.workday_line:
             lines.append(f"\U0001F3E2 {self.workday_line}")
-        if "limit of" in self.adzuna_line:  # only when jobs were left unread
+        # only when jobs were left unread or something was refused
+        if any(w in self.adzuna_line for w in ("limit of", "refused", "no answer")):
             lines.append(f"\U0001F50E {self.adzuna_line}")
         todo = []
         if self.new_without:  # FETCH-18 step 3: each with its reason in the Run Log page

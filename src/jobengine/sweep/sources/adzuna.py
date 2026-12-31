@@ -109,9 +109,22 @@ def fetch(s: Settings, get: Getter | None = None) -> SourceResult:
     max_calls = int(cfg.get("max_calls_per_run", 6))
     countries = list(cfg.get("countries") or [])
     parts = []
+    run = _Run()
     for cc, budget in zip(countries, split_budget(max_calls, len(countries)), strict=True):
-        parts.append(_country(s, cfg, cc, budget, get, result))
+        parts.append(_country(s, cfg, cc, budget, get, result, run))
     result.read_line = "Adzuna: " + ", ".join(p for p in parts if p) if any(parts) else ""
+    if run.new_refused:
+        log.warning("adzuna: the new searches were refused (%s), the search of before is used",
+                    run.new_refused)
+        result.read_line += f"; the new searches were refused ({run.new_refused})"
+    if run.failed and not result.postings:
+        problem = f"Adzuna gave no answer ({run.failed}): no Adzuna jobs in this run"
+        if run.failed == LIMIT:
+            problem = ("Adzuna's limit of calls is used up (HTTP 429): no Adzuna jobs in this run")
+        log.warning("adzuna: %s", problem)
+        result.problems.append(problem)
+    elif run.failed:
+        log.warning("adzuna: stopped early (%s)", run.failed)
     return result
 
 
@@ -122,13 +135,24 @@ def fetch(s: Settings, get: Getter | None = None) -> SourceResult:
 # description has them. Adzuna's free plan gives 25 calls a minute, 250 a day, 1,000 a week and
 # 2,500 a month, for DEV and prod together: the calls stay at 12 a run.
 COUNTRY_NAMES = {"pl": "Poland", "nl": "Netherlands"}
-STOPS = (401, 403, 429)  # Adzuna refuses the key or the number of calls: no more in this run
+LIMIT = "HTTP 429"
+
+
+@dataclass
+class _Run:
+    """FETCH-51 (31 Dec, prod): the first live run of the new searches gave 0 jobs, twice, and no
+    log line or report said why. The first refusal now switches to exactly the request that gave
+    600 jobs before (`what_or` alone, no sorting), for the rest of the run."""
+
+    new_refused: str = ""  # why the new searches are not used: "HTTP 400"
+    failed: str = ""  # why Adzuna gave nothing (more): "HTTP 410", "no answer"
 
 
 @dataclass
 class _Search:
     param: str  # "title_only" or "what_or"
     words: str
+    newest_first: bool = True  # False: the request of before FETCH-49, without any sorting
     page: int = 0  # the last page read
     read: int = 0
     count: int = 0  # Adzuna's own number of results
@@ -139,39 +163,55 @@ class _Search:
         return 0 if self.done else max(0, self.count - self.read)
 
 
+def without_key(text: str, s: Settings) -> str:
+    """An error text (the address in it has no query, but Adzuna's answer is quoted) without
+    the app id and the key."""
+    for secret in (s.adzuna_app_key, s.adzuna_app_id):
+        if secret and len(str(secret)) > 3:
+            text = text.replace(str(secret), "(hidden)")
+    return text
+
+
+def broad_search(cfg: Mapping[str, Any], cc: str) -> _Search:
+    """The one search of before FETCH-49, as it was sent on 31 Dec 12:11 (600 results)."""
+    local = str((cfg.get("what_or_local") or {}).get(cc) or "")
+    return _Search("what_or", " ".join(w for w in (str(cfg.get("what_or") or ""), local) if w),
+                   newest_first=False)
+
+
 def searches_of(cfg: Mapping[str, Any], cc: str) -> list[_Search]:
     """The searches of a country, from sweep.adzuna.searches; without it the one broad search."""
     local = str((cfg.get("what_or_local") or {}).get(cc) or "")
     out = []
-    for one in cfg.get("searches") or [{"any": cfg.get("what_or", "")}]:
+    for one in cfg.get("searches") or []:
         if one.get("title"):
             out.append(_Search("title_only", str(one["title"])))
         elif one.get("any"):  # 13 Nov (fetch idea 5): plus the country's own words
             out.append(_Search("what_or", " ".join(w for w in (str(one["any"]), local) if w)))
-    return out
+    return out or [broad_search(cfg, cc)]
 
 
 def _country(s: Settings, cfg: Mapping[str, Any], cc: str, budget: int, get: Getter,
-             result: SourceResult) -> str:
+             result: SourceResult, run: _Run) -> str:
     """Page 1 of each search, then the rest of the calls where most is left. Returns "Poland 210
     of 480 read (limit of 6 calls)"."""
     per_page = int(cfg.get("results_per_page", 50))
     currency = (cfg.get("currency") or {}).get(cc, "")
-    searches = searches_of(cfg, cc)
+    name = COUNTRY_NAMES.get(cc, cc)
+    if run.failed:  # the same key: the second country gets the same answer
+        return f"{name} not asked"
+    searches = [broad_search(cfg, cc)] if run.new_refused else searches_of(cfg, cc)
     seen: set[str] = set()
     calls = 0
-    broad = " ".join(w for w in (str(cfg.get("what_or") or ""), str(
-        (cfg.get("what_or_local") or {}).get(cc) or "")) if w)
     while calls < budget:
         ahead = next((x for x in searches if x.page == 0 and not x.done), None) or max(
             (x for x in searches if x.unread), key=lambda x: x.unread, default=None)
         if ahead is None:
             titles = [x for x in searches if x.param == "title_only"]
-            if broad and titles and not any(x.read for x in titles):
+            if titles and not any(x.read for x in titles):
                 # The title searches gave nothing at all: the search of before, so that a
                 # change at Adzuna never empties the /fetch.
-                searches = [_Search("what_or", broad)]
-                broad = ""
+                searches = [broad_search(cfg, cc)]
                 continue
             break
         calls += 1
@@ -181,18 +221,24 @@ def _country(s: Settings, cfg: Mapping[str, Any], cc: str, budget: int, get: Get
             "results_per_page": per_page,
             "max_days_old": int(cfg.get("max_days_old", 3)),
             ahead.param: ahead.words,
-            "sort_by": "date",
-            "sort_dir": "down",
+            **({"sort_by": "date", "sort_dir": "down"} if ahead.newest_first else {}),
             "content-type": "application/json",
         }
         try:
             data = get(SEARCH_URL.format(cc=cc, page=ahead.page + 1), params)
         except http.HttpError as exc:
-            result.notes.append(f"adzuna {cc}: {exc}")
-            ahead.done = True
-            if exc.status in STOPS or exc.status is None:
-                break
-            continue
+            why = f"HTTP {exc.status}" if exc.status else "no answer"
+            said = without_key(str(exc), s)
+            result.notes.append(f"adzuna {cc}: {said}")
+            log.warning("adzuna %s %s=%r page %d: %s", cc, ahead.param, ahead.words,
+                        ahead.page + 1, said)
+            if ahead.newest_first and why != LIMIT:
+                # Refused, whatever the number: once more with the request that worked before.
+                run.new_refused = why
+                searches = [broad_search(cfg, cc)]
+                continue
+            run.failed = why
+            break
         results = data.get("results") or []
         ahead.page += 1
         ahead.read += len(results)
@@ -211,8 +257,9 @@ def _country(s: Settings, cfg: Mapping[str, Any], cc: str, budget: int, get: Get
     left = sum(x.unread for x in searches) + sum(1 for x in searches if x.page == 0 and not x.done)
     if left and calls >= budget:
         result.notes.append(f"adzuna {cc}: stopped at its limit of {budget} calls")
+    if run.failed and not seen:
+        return f"{name} no answer ({run.failed})"
     total = len(seen) + sum(x.unread for x in searches)
-    name = COUNTRY_NAMES.get(cc, cc)
     return f"{name} {len(seen)} of about {total} read" + (
         f" (limit of {budget} calls)" if left and calls >= budget else "") if calls else ""
 
