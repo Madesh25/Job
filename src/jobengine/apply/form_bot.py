@@ -1240,8 +1240,8 @@ def report(result: Result, job: str = "", short: bool = False) -> str:
                   f"/answer {_short(question(open_questions[0].field.label))} = <your answer>"]
     unnamed = [a.field for a in result.answers if a.field.kind == "file" and a.field.context]
     if unnamed and not short:  # APPLY-20 B: what the page holds, for the next fix
-        lines += ["", "🔎 Upload boxes named only by a button word (what is around each, for "
-                  "the next fix):"]
+        lines += ["", "🔎 Upload boxes named only by a button word (what is around each, and "
+                  "the page's own data):"]
         lines += [f"- {_short(f.label) or '(no name)'}: {_short(f.context, 1500)}"
                   for f in unnamed]
     if result.blocked:
@@ -1438,6 +1438,40 @@ READ_JS = r"""
     }
     return out.slice(0, 16).join(' > ');
   };
+  // APPLY-20 part B, third step (31 Dec, Egnyte on Jobvite): the page itself knows which box is
+  // for what. Jobvite's menu is made by its directive jvAddAttachment, whose scope holds
+  // `attachmentLabel` and `config` (its public script); the number in "file-input-0" is only a
+  // counter. Read from the box upwards, only these two names; nothing is changed.
+  const pageData = el => {
+    const out = [];
+    try {
+      const wrapped = window.angular && window.angular.element(el);
+      let s = wrapped && ((wrapped.isolateScope && wrapped.isolateScope()) || wrapped.scope());
+      for (let d = 0; s && d < 12 && !out.length; s = s.$parent, d++) {
+        const own = k => Object.prototype.hasOwnProperty.call(s, k) ? s[k] : undefined;
+        const label = own('attachmentLabel'), config = own('config');
+        if (typeof label === 'string' && label.trim()) { out.push(['attachmentLabel', label]); }
+        if (typeof config === 'string' && config.trim()) { out.push(['config', config]); }
+        if (config && typeof config === 'object') {
+          for (const k of Object.keys(config).slice(0, 20)) {
+            const v = config[k];
+            if (/^(label|name|type|title|kind|attachmentType)$/i.test(k) &&
+                typeof v === 'string' && v.trim()) { out.push(['config.' + k, v]); }
+          }
+        }
+      }
+    } catch (e) { return []; }
+    return out.map(([k, v]) => [k, v.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\s]+/g, ' ')
+      .trim().slice(0, 60)]);
+  };
+  // "Resume" or "Cover letter" only when the page's own words say one of them and not the other.
+  const namedByPage = el => {
+    const words = pageData(el).map(p => p[1]).join(' ');
+    const resume = /\b(resume|r\u00e9sum\u00e9|cv|curriculum vitae)\b/i.test(words);
+    const cover = /\bcover\b|\bmotivation letter\b/i.test(words);
+    return resume === cover ? '' : (resume ? 'Resume' : 'Cover letter') +
+      ' (named by the page\'s own data)';
+  };
   // APPLY-21 (Picnic): the name of an upload is the legend beside it, in a fieldset hidden from
   // screen readers; only a legend in a box with no other field.
   const legendBeside = (el, skip) => {
@@ -1470,7 +1504,7 @@ READ_JS = r"""
       label = parts.filter(Boolean).find(p => !GENERIC_FILE.test(p)) ||
         legendBeside(el, GENERIC_FILE) ||
         (GENERIC_FILE.test(boxed) || UPLOAD_FROM.test(boxed) ? '' : boxed) ||
-        headingBefore(el, GENERIC_FILE) || label;
+        namedByPage(el) || headingBefore(el, GENERIC_FILE) || label;
     }
     const asked = el.type === 'radio' ? groupQuestion(el) : '';
     if (asked) {
@@ -1595,8 +1629,11 @@ READ_JS = r"""
         if (shownValue) { options = text(shownValue) ? [text(shownValue)] : []; break; }
       }
     }
-    const context = kind === 'file' && (!label || BUTTON_ONLY.test(label)) ?
-        '{' + attrsOf(el) + '} in ' + around(el) : '';
+    const data = kind === 'file' ? pageData(el) : [];
+    const context = kind === 'file' && (!label || BUTTON_ONLY.test(label) || data.length) ?
+        '{' + attrsOf(el) + '} ' + (data.length ? 'page data {' + data.map(p => p[0] + '="' +
+        p[1] + '"').join(' ') + '} ' : window.angular ? 'page data {none} ' : '') +
+        'in ' + around(el) : '';
     fields.push({ref: ref, kind: kind, label: label, options: options, required: required,
       hint: hint, context: context});
   }
