@@ -943,6 +943,7 @@ def run_sweep(
             summary.not_checked.append(
                 f"Job boards that were busy (HTTP 429), read at the next /fetch: "
                 f"{', '.join(result.busy)}")
+        summary.not_checked.extend(result.problems)
         if result.read_line:
             summary.adzuna_line = result.read_line
             loss.notes.append(result.read_line)
