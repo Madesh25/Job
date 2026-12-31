@@ -1,5 +1,9 @@
 # Branching model
 
+**Since 31 Dec 2026 (the owner's decision):** a new change is cut from `main`, and its pull request goes
+straight into `main`, which deploys to prod after green CI. `develop` and the DEV bot are not part of the
+way any more. The table and the steps below describe the way before that date.
+
 | Branch | What it is for | Deploys to |
 |---|---|---|
 | `main` | Production code. Changes arrive only as reviewed merges from `develop` (a release, tagged `vX.Y.Z`). | Cloud Run `job-engine-prod` (after green CI) |

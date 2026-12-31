@@ -74,11 +74,11 @@ def canon_company(name: str | None) -> str:
 # written together with the word before it is split off: at its capital letter, or, in small
 # letters, only after one of these words.
 _ROLE = r"(?:Engineer|Specialist|Consultant|Administrator|Developer|Architect|Manager)s?"
-_ONE_WORD = re.compile(rf"(?<=[a-z]{{2}})(?={_ROLE}\b)|(?<=\bSRE)(?={_ROLE}\b)"
+_ONE_WORD = re.compile(rf"(?<=[a-z]{{2}})(?={_ROLE}\b)|(?<=\b(?:SRE|AWS|GCP))(?={_ROLE}\b)"
                        r"|(?<=\bSite)(?=Reliability)")
 _ONE_SMALL_WORD = re.compile(
     rf"\b(devops|devsecops|sre|mlops|cloud|platform|infrastructure|infra|kubernetes|reliability|"
-    rf"systems)({_ROLE})\b", re.I)
+    rf"systems|azure|aws|gcp|linux|openshift|terraform|observability)({_ROLE})\b", re.I)
 
 
 def open_words(title: str) -> str:
