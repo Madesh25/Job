@@ -413,7 +413,8 @@ class SweepSummary:
         return jd_rate.line(self.new_full, self.new_checked, self.rate_full, self.rate_total)
 
     def wait_for_jd(self) -> int:
-        """New alert jobs whose page the bot could not read: they wait for /jd."""
+        """Jobs looked up in this run, new or older, whose page the bot could not read: they
+        wait for /jd."""
         return self.not_on_site_yet + self.site_unchecked
 
     def short_text(self) -> str:
@@ -455,8 +456,10 @@ class SweepSummary:
             todo.append(f"{len(self.new_without)} new job(s) without a full description wait "
                         "for /jd: the Run Log page lists each with its reason")
         elif self.wait_for_jd():
-            todo.append(f"{self.wait_for_jd()} new job(s) wait for /jd (the bot could not "
-                        "read their page)")
+            # LOG-23 (31 Dec): "27 new job(s) wait for /jd" under "New jobs: 0". These are the
+            # jobs looked up in this run, also the older ones; the new ones have the line above.
+            todo.append(f"{self.wait_for_jd()} job(s) were looked up and still wait for /jd "
+                        "(the bot could not read their page)")
         if self.not_written:
             todo.append(f"{len(self.not_written)} job(s) could not be saved to Notion")
         if self.alert_emails == 0:
