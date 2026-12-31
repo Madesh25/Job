@@ -646,9 +646,24 @@ def _careers_pick(texts: Sequence[str]) -> int | None:
 NOT_ABLE = re.compile(r"\b(unable|not able|cannot|can t)\b")
 
 
+# APPLY-32 (31 Dec, your decision D14: always UoP): the names of an employment contract. An option
+# that also names B2B ("UoP or B2B") is never chosen for it.
+UOP = re.compile(r"\buop\b|\bumow[aey] o prac|\bemployment contract\b|\bcontract of employment\b"
+                 r"|\bpermanent (?:employment|contract|agreement)\b", re.I)
+B2B = re.compile(r"\bb ?2 ?b\b", re.I)
+UOP_WORDS = ("Umowa o pracę", "Employment contract", "Contract of employment",
+             "Permanent employment", "Permanent contract")
+
+
+def only_uop(value: str | None) -> bool:
+    return bool(UOP.search(value or "")) and not B2B.search(value or "")
+
+
 def choice(options: Sequence[str], value: str) -> int | None:
     """The option that matches the answer: the same text, then one starting with it, then
     Yes or No by the answer's first word ("No, I need sponsorship" picks "No")."""
+    if only_uop(value):
+        options = ["" if B2B.search(o or "") else o for o in options]
     texts = [norm(o) for o in options]
     want = norm(value)
     for i, text in enumerate(texts):
@@ -815,6 +830,8 @@ def alternatives(label: str, value: str) -> list[str]:
             out += ["Bachelor's Degree", "Bachelor's", "Bachelor"]
     elif SCHOOL_FIELD.search(text):
         out += ["Other"]
+    if only_uop(value):  # APPLY-32: "UoP" is "Employment contract" on an English form
+        out += UOP_WORDS
     if GENDER_FIELD.search(text):  # APPLY-14: "Male" is "Man" on Mistral's Ashby form
         out += GENDER_WORDS.get(want, [])
     return [a for a in out if norm(a) != want]
@@ -993,6 +1010,10 @@ def _rule_answer(f: Field, rule: Any, values: Mapping[str, str],
     if f.kind == "number":
         digits = value if re.fullmatch(r"\d+(?:\.\d+)?", value) else figure(value)
         return Answer(f, value=digits, source=src, **tag) if digits else None
+    if f.kind == "checkbox":  # APPLY-32: "Yes" was in the report and the box stayed empty
+        yes = norm(value).split(" ")[0] == "yes"
+        return Answer(f, value="yes" if yes else "no (left unticked)", option=0 if yes else None,
+                      source=src, **tag)
     if f.kind in ("select", "radio"):
         index = choice(f.options, value)
         for other in alternatives(f.label, value) if index is None else []:
@@ -1718,7 +1739,13 @@ async ({ref, value, permit, alts, list}) => {
     if (el.tagName === 'INPUT' && el.getAttribute('role') === 'combobox') { el.click(); }
   };
   /* The other ways to say the answer (C1: Fluent, Advanced, Proficient), from alternatives(). */
-  const pick = texts => {
+  /* APPLY-32: for an employment contract (UoP) never an option that also names B2B, as in
+     choice() of the Python code */
+  const UOP = new RegExp('\\buo ?p\\b|\\bumow[aey] o prac|\\bemployment contract\\b|' +
+    '\\bcontract of employment\\b|\\bpermanent (employment|contract|agreement)\\b');
+  const onlyUop = UOP.test(norm(value)) && !/\bb2b\b/.test(norm(value));
+  const pick = all => {
+    const texts = onlyUop ? all.map(t => /\bb2b\b/.test(t) ? '' : t) : all;
     for (const v of [value, ...(alts || [])]) {
       const i = choice(texts, v);
       if (i >= 0) { return i; }
