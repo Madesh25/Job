@@ -206,7 +206,23 @@ def test_the_short_fetch_message_has_only_what_happened_and_what_needs_you():
         "\U0001F9F9 Closed jobs taken off your list: 32",
         "\U0001F501 Seen before: 67 · \U0001F6AB Not for you: 903", "",
         "⚠️ For you:",
-        "- 11 new job(s) wait for /jd (the bot could not read their page)"]
+        "- 11 job(s) were looked up and still wait for /jd (the bot could not read their "
+        "page)"]
     assert "LSEG" in s.friendly_text()  # the full report keeps every detail
     quiet = SweepSummary(new=0, countries=["Poland"], alert_emails=0).short_text()
     assert "- no alert email was read: check the Gmail labels and /health" in quiet
+
+
+def test_older_jobs_that_were_looked_up_again_are_not_called_new():
+    """LOG-23 (prod, 31 Dec, /runnow check): "New jobs: 0" and "27 new job(s) wait for /jd"."""
+    from jobengine.sweep.models import SweepSummary
+
+    text = SweepSummary(new=0, countries=["Poland"], not_on_site_yet=20, site_unchecked=7,
+                        direct_links_tried=27, alert_emails=3).short_text()
+    assert "New jobs: 0" in text and "27 job(s) were looked up and still wait for /jd" in text
+    assert "new job(s)" not in text
+    # really new ones keep their own line
+    text = SweepSummary(new=2, countries=["Poland"], new_without=["a", "b"], site_unchecked=9,
+                        alert_emails=3).short_text()
+    assert "2 new job(s) without a full description wait for /jd" in text
+    assert "looked up and still" not in text

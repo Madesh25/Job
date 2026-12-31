@@ -598,8 +598,27 @@ sweep:
     - mlops
     # FETCH-26 D (24 Dec): "Azure Cloud / AKS Engineers" (AKS is Azure's Kubernetes).
     - aks
+    # FETCH-47 B (31 Dec, your yes, D13): titles that fit and were dropped as "title not
+    # DevOps-type" (Reperio's Azure Engineer, Terma's Infrastructure Automation Engineer).
+    # Left out on purpose: automation engineer, system administrator, operations engineer, cloud
+    # developer, cloud data engineer. They bring too many other jobs.
+    - azure engineer
+    - aws engineer
+    - gcp engineer
+    - openshift
+    - terraform
+    - infrastructure automation
+    - cloud automation
+    - cloud operations
+    - cloud administrator
+    - linux engineer
+    - linux administrator
+    - observability engineer
+    - reliability engineer
   # FETCH-26 C (24 Dec): job boards that alerts name as the company. A new job of theirs is
   # not saved ("a job board, not the employer" in /fetchreport); saved rows stay.
+  # FETCH-50 (31 Dec): when its text names the employer ("LINKIT | title | place"), the job is
+  # saved as that employer's.
   job_sites: [Consultancy, Arbeitnow, Global Roles, ROM Utrecht Region, DOU Polska, DOU,
               OverheidZZP,
               # FETCH-42 A (29 Dec, checked in prod): Bulldogjob's row was a job of DXC Luxoft;
