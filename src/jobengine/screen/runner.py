@@ -56,6 +56,7 @@ from jobengine.screen.models import (
     join_gaps,
 )
 from jobengine.screen.tiering import (
+    EARLY_CAREER_NOTE,
     FEW_REQUIREMENTS_NOTE,
     build_matrix,
     contract_type,
@@ -570,9 +571,11 @@ class _Run:
                 result.visa_flags = [visa.agency_flag(row.country)]
         else:
             register = self.register() if self.needs_register(row) else None
-            checks = visa.visa_checks(row, ext, self.ref, self.config, register)
+            checks = visa.visa_checks(row, ext, self.ref, self.config, register, self.s)
             flags = checks.flags
-            tiering = tier(row, ext, self.ref, matrix, flags, prepared.kind)
+            low = visa.below_minimum(self.s, row.country, ext.salary_text.value, self.config)
+            tiering = tier(row, ext, self.ref, matrix, flags, prepared.kind,
+                           salary_too_low=low is not None and low[0] == visa.TOP)
             result.verdict = "Needs review" if listed else tiering.verdict  # SCREEN-21
             result.notes += [listed] if listed else []
             result.bottom = tiering.bottom
@@ -762,6 +765,47 @@ def clean_skip_reasons(deps: ScreenDeps) -> int:
     return cleaned
 
 
+# SCREEN-22 (31 Dec): the jobs that wait in /pending were screened before the rules for
+# residents, graduates and starters. They are read once more with these free rules only (no AI):
+# the other rules had their say, and a job you brought back yourself is not skipped again.
+FREE_AGAIN_KEY = "screen.free_again"  # bot_state: {"done": "SCREEN-22"}
+FREE_AGAIN = "SCREEN-22"
+
+
+def free_rules_again(s: Settings, deps: ScreenDeps, today: date) -> list[str]:
+    """Once: what changed among the waiting jobs, for the summary."""
+    assert deps.repo is not None
+    if not deps.write or deps.state is None or (deps.state.get(FREE_AGAIN_KEY) or {}).get(
+            "done") == FREE_AGAIN:
+        return []
+    skipped, reviewed = [], []
+    full_min = int(s.screening.get("full_min_chars", FULL_MIN_CHARS))
+    for row in pending_rows(deps.repo):
+        jd, _kind = description(deps.repo.read_body(row.page_id), full_min)
+        label = (fit.RESIDENTS if fit.residents_only(jd, row.country)
+                 else fit.GRADUATES if fit.graduates_only(jd) else "")
+        if label:
+            result = ScreenResult(page_id=row.page_id, verdict="Skip",
+                                  skip_reason=fit.skip_reason(label), llm_used=False,
+                                  notes=[f"{label} (read again with the new free rules, no AI "
+                                         "used)"])
+            deps.repo.update(row.page_id, {"Screen verdict": "Skip",
+                                           "Skip reason": result.skip_reason})
+            skipped.append(_label(row))
+        elif fit.early_career(row.role) and row.screen_verdict != "Needs review":
+            result = ScreenResult(page_id=row.page_id, verdict="Needs review", llm_used=False,
+                                  notes=[EARLY_CAREER_NOTE])
+            deps.repo.update(row.page_id, {"Screen verdict": "Needs review"})
+            reviewed.append(_label(row))
+        else:
+            continue
+        deps.repo.append_body(row.page_id, [
+            f"Screening check ({today.isoformat()}): {result.verdict}. {result.notes[0]}"])
+    deps.state.set(FREE_AGAIN_KEY, {"done": FREE_AGAIN})
+    return [f"New free rules, waiting jobs now {what}: {'; '.join(names)}"
+            for what, names in (("Skip", skipped), ("Needs review", reviewed)) if names]
+
+
 def screen_pending(
     s: Settings, deps: ScreenDeps, today: date, progress: Callable[[str], None] | None = None,
     limit: int | None = None, scope: str = SCOPE_ALL,
@@ -779,6 +823,7 @@ def screen_pending(
     room = limit if limit is not None else max(0, daily.daily_limit(s) - used)
     again: list[JobRow] = _clean_up(lambda: remote_rescreen(deps)) or []
     _clean_up(lambda: clean_skip_reasons(deps))
+    summary.errors += _clean_up(lambda: free_rules_again(s, deps, today)) or []
     every = unscreened_rows(deps, today)
     first = {r.page_id for r in again}
     full = described(deps.state)

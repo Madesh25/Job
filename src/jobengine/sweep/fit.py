@@ -6,7 +6,8 @@ screening spends tokens. Pure functions, no I/O.
   Polish or Dutch (even when it also asks for English: the team works in that language).
 - Contract: a job in Poland that offers only a B2B contract.
 - Visa: the posting says there is no visa sponsorship or relocation, or that the right to
-  work in the EU (or the country) is required.
+  work in the EU (or the country) is required, or that you live in the country now.
+- Graduates: the posting is only for people who graduated just now (SCREEN-22).
 - Fully remote (23 Oct, you want office or hybrid only): "fully remote", "100% remote",
   "w pelni zdalna" and no hybrid or office wording.
 
@@ -300,6 +301,82 @@ def no_sponsorship(description: str | None) -> bool:
     return bool(_NO_SPONSORSHIP.search(text))
 
 
+# SCREEN-22 (31 Dec, Rabobank's Early Career Program, Apply high): "You currently live in the
+# Netherlands" and "Recently graduated ..., and after that no more than 2 years of work
+# experience" were must-haves. You live abroad and have more years than that.
+RESIDENTS = "Only for people who live there already"
+GRADUATES = "For recent graduates"
+_COUNTRY_NAMES = {"Netherlands": r"(?:the\s+)?(?:netherlands|nederland|holland)",
+                  "Poland": r"(?:poland|polsce)",
+                  "Ireland": r"(?:the\s+)?(?:republic\s+of\s+)?ireland"}
+_NOW = r"(?:currently|already|at\s+present|presently)"
+_LIVING = r"(?:living|residing|based|located|resident)"
+# {c}: the job's country. "You will be based in" is where the work is, not where you live now.
+_LIVES = (
+    rf"\b(?:you|candidates?|applicants?)\s+(?:(?:must|should|need\s+to|have\s+to|are\s+required"
+    rf"\s+to)\s+)?(?:{_NOW}\s+)?(?:live|reside)\s+(?:{_NOW}\s+)?in\s+{{c}}\b",
+    rf"\b(?:you\s+are|you're|you\s+must\s+be|candidates\s+must\s+be|applicants\s+must\s+be)\s+"
+    rf"(?:{_NOW}\s+{_LIVING}|living|residing|resident)\s+in\s+{{c}}\b",
+    r"\b(?:you\s+are|you're)\s+(?:based|located)\s+in\s+{c}\b",
+    rf"^\W*(?:{_NOW}\s+{_LIVING}|(?:must\s+)(?:{_NOW}\s+)?(?:live|reside))\s+in\s+{{c}}\b",
+    r"\b(?:je|jij|u)\s+(?:woont|bent\s+woonachtig)\s+(?:\w+\s+)?in\s+{c}\b",
+    r"\bwoonachtig\s+in\s+{c}\b",
+)
+# A question, a condition, or a line that also takes people who move there.
+_MAY_MOVE = re.compile(r"\bif\s+you\b|\bdo\s+you\b|\bwhether\b|\bwhen\s+you\b|\bonce\s+you\b"
+                       r"|\brelocat|\bwilling\b|\bmove\s+to\b|\bmoving\b|\bverhui[sz]|\bals\s+je\b"
+                       r"|\bnot\s+(?:have|need|required)\b|\bunless\b")
+# The posting helps you to come: the AI judges it.
+_HELPS_YOU_MOVE = re.compile(
+    r"\b(?:we|wij)\s+(?:\w+\s+){0,3}(?:offer|provide|support|help|arrange|sponsor|cover)\w*\s+"
+    r"(?:\w+\s+){0,5}(?:relocat\w*|visas?|sponsorship|work\s+permits?)\b"
+    r"|\b(?:relocation|visa)\s+(?:support|assistance|package|help|sponsorship)\s+"
+    r"(?:is\s+)?(?:available|provided|offered|included|possible)\b")
+
+
+def residents_only(description: str | None, country: str | None) -> bool:
+    """The posting asks that you live in the job's country now."""
+    name = _COUNTRY_NAMES.get(country or "")
+    if not description or name is None or _HELPS_YOU_MOVE.search(description.lower()):
+        return False
+    patterns = [re.compile(p.replace("{c}", name)) for p in _LIVES]
+    return any(p.search(seg) for seg in _required_segments(description)
+               if not _MAY_MOVE.search(seg) for p in patterns)
+
+
+_FEW = r"(?:one|two|1|2)"
+_KIND = r"(?:(?:relevant|work(?:ing)?|professional|job|practical|prior|full[\s-]time)\s+){0,3}"
+_FOR_GRADUATES = re.compile(
+    r"^\W*(?:you(?:\s+have|\s+are|'ve|'re)?\s+)?(?:an?\s+)?recent(?:ly)?\s+(?:graduated?\b)"
+    r"|\byou(?:\s+have|\s+are|'ve|'re)\s+(?:an?\s+)?recent(?:ly)?\s+graduated?\b"
+    r"|\b(?:only|exclusively)\s+(?:for|open\s+to)\s+recent\s+graduates\b"
+    r"|\b(?:open|intended|meant|designed)\s+(?:for|to)\s+recent\s+graduates\s+only\b"
+    rf"|\b(?:no|not)\s+more\s+than\s+{_FEW}\s+years?['\u2019]?\s+(?:of\s+)?{_KIND}experience\b"
+    rf"|\b(?:at\s+most|a?\s*maximum(?:\s+of)?|max\.?|up\s+to)\s+{_FEW}\s+years?['\u2019]?\s+"
+    rf"(?:of\s+)?{_KIND}experience\b"
+    rf"|\bgraduated\s+(?:\w+\s+){{0,6}}(?:in|within)\s+the\s+(?:last|past)\s+"
+    rf"(?:{_FEW}\s+)?(?:years?|\d+\s+months)\b")
+_NOT_ONLY_GRADUATES = re.compile(
+    r"\bnot\s+(?:be\s+)?considered\b|\bor\s+(?:more|experienced|(?:an?\s+)?experienced)\b"
+    r"|\bas\s+well\s+as\b|\bminimum\b|\bat\s+least\b|\bwhether\b|\bif\s+you\b")
+
+
+def graduates_only(description: str | None) -> bool:
+    """The posting is for people who graduated just now, with at most two years of work."""
+    return bool(description) and any(
+        _FOR_GRADUATES.search(seg) for seg in _required_segments(str(description))
+        if not _NOT_ONLY_GRADUATES.search(seg))
+
+
+# A title that says it is a programme for starters: you look yourself, never Apply high.
+_EARLY_CAREER = re.compile(r"\bearly\s+careers?\b|\bgraduate\b|\btrainee(?:ship)?\b"
+                           r"|\byoung\s+(?:professional|talent)s?\b")
+
+
+def early_career(title: str | None) -> bool:
+    return bool(_EARLY_CAREER.search(canon(title)))
+
+
 # "This is not a fully remote role" is not a remote job; "hybrid" or an office anywhere keeps it.
 _FULLY_REMOTE = re.compile(
     r"(?<!not )(?<!not a )\b(?:fully|completely|100\s*%)[\s-]*remote\b|\bremote[\s-]only\b"
@@ -425,6 +502,10 @@ def cannot_take(country: str | None, description: str | None, salary: str | None
         return FREELANCE_ONLY
     if no_sponsorship(description):
         return NO_SPONSORSHIP
+    if residents_only(description, country):
+        return RESIDENTS
+    if graduates_only(description):
+        return GRADUATES
     if not remote_ok and fully_remote(description):
         return FULLY_REMOTE
     return None
@@ -437,7 +518,7 @@ def skip_reason(label: str) -> str:
     """The Job Opportunities "Skip reason" option for a cannot_take() label: the language,
     B2B and no-sponsorship options exist, anything else is "Other" (the schema is never
     changed here: the "No sponsorship" option is added to the column by hand)."""
-    if label == NO_SPONSORSHIP:
+    if label in (NO_SPONSORSHIP, RESIDENTS):  # residents only is no sponsorship for you
         return NO_SPONSORSHIP_REASON
     # SCREEN-02 (9 Dec, Dot Collective): a remote job's Skip reason was "Other".
     return label if label in (*LANGUAGE_REASONS, B2B_ONLY, FULLY_REMOTE, LOCATION) else "Other"
