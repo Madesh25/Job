@@ -5429,7 +5429,8 @@ class Desk:
                 select_filter("Status", "Approved", "Resume built"))]
             everything = [*ready, *pending_rows(self.repo)]
             self._column_follows([r for r in everything if r.page_id in known], known)
-            rows = [r for r in everything if r.page_id not in known]
+            rows = [r for r in everything if r.page_id not in known or form_finder.look_again(
+                r, known[r.page_id], self._platform_of, self._blocked())]
             line = self.find_forms(rows, self._platform_of, progress).line() if rows else ""
             self._ways = None
         except Exception:
