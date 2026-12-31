@@ -85,7 +85,7 @@ KEY = "sweep.job_links"
 # Bumped when the lookup itself gets better (4 Nov: JavaScript pages, job systems, Google's
 # copy): the jobs and companies not found before are looked up again once, not 3 or 14
 # days later. Ghost-job counts ("misses") are kept.
-LOOKUP_VERSION = 21  # 9: a list the browser could not open is no check; 10: FETCH-18;
+LOOKUP_VERSION = 22  # 9: a list the browser could not open is no check; 10: FETCH-18;
 # 11: FETCH-19 (a job list counts only with jobs of your kind on it); 12: FETCH-22 A;
 # 13: FETCH-22 B (a search after a careers page that gave nothing, guessed careers hosts);
 # 14: FETCH-22 C (names without branch words; a site found by name must name the company);
@@ -95,7 +95,8 @@ LOOKUP_VERSION = 21  # 9: a list the browser could not open is no check; 10: FET
 # 18: FETCH-25 (Teamtailor and Recruitee on a company's own domain, Traffit);
 # 19: FETCH-36 (another address of the company, its short name, job cards);
 # 20: FETCH-39 (a title that names the city in another spelling);
-# 21: FETCH-46 ("Vacature" before the title, a row without a city, a longer title in the sitemap)
+# 21: FETCH-46 ("Vacature" before the title, a row without a city, a longer title in the sitemap);
+# 22: FETCH-48 (the title that Adzuna's own text names)
 RETRY_DAYS = 3  # until 10 Nov a job not found was looked up again after this
 ONCE_DAYS = 120  # 10 Nov: a job is looked up once; kept this long (postings close sooner)
 DESCRIBED = "described"  # rows not looked up because their description is on the page
@@ -533,6 +534,45 @@ def names_city(text: str | None, city: str | None) -> bool:
     return home in words or f" {canon(city)} " in f" {canon(text)} "
 
 
+# FETCH-48 (31 Dec): Adzuna's title for Flowable was "Cloud Reliability Engineer, Azure &
+# Kubernetes", its own text says "Flowable is seeking a Site Reliability Engineer to operate ...",
+# and that is the title on Flowable's site. The row was called a likely ghost job.
+_ASKS_FOR = re.compile(
+    r"\b(?:(?:is|are|'re|\u2019re)\s+(?:currently\s+|now\s+|actively\s+)?"
+    r"(?:seeking|hiring|recruiting|looking\s+for|searching\s+for|looking\s+to\s+hire)"
+    r"|(?:zoekt|zoeken)(?:\s+(?:wij|we))?(?:\s+(?:nu|momenteel|per\s+direct))?)\s+"
+    r"(?:(?:an?|our|the|its|een|onze|next|new|nieuwe)\s+){0,2}", re.I)
+_TITLE_WORD = re.compile(r"[\s,]*(?:[-\u2013/&]\s*)?([^\W\d_][\w.+#]*(?:[-/][^\W_][\w.+#]*)*)")
+MAX_TITLE_WORDS = 6
+FIRST_WORDS = 600  # the first sentences of the text
+
+
+def title_in_text(text: str | None, rules: Any) -> str:
+    """The job title that the first sentences of an advert name ("is seeking a Site Reliability
+    Engineer to ..."): the words with a capital letter, only when they are a title in scope."""
+    start = " ".join((text or "").split())[:FIRST_WORDS]
+    for asked in _ASKS_FOR.finditer(start):
+        words: list[str] = []
+        at = asked.end()
+        while len(words) < MAX_TITLE_WORDS and (m := _TITLE_WORD.match(start, at)):
+            word = m.group(1)
+            if not word[0].isupper():
+                if words or not re.fullmatch(r"[a-z-]+", word) or at != asked.end():
+                    break
+                at = m.end()  # one plain word before it: "an experienced DevOps Engineer"
+                continue
+            if words and "," in start[at:m.start(1)]:
+                break
+            words.append(word.rstrip("."))
+            at = m.end()
+            if word.endswith("."):
+                break
+        title = " ".join(words)
+        if len(words) >= 2 and normalize.title_scope(title, rules) is None:
+            return title
+    return ""
+
+
 def loose_on() -> bool:
     return bool(getattr(_LOOSE, "on", False))
 
@@ -666,6 +706,17 @@ def names_company(url: str, html: str, company: str, site: str = "") -> bool:
         return True
     return bool(name) and any(a in host for a in ATS_HOSTS) and f" {name} " in (
         f" {canon(BeautifulSoup(html, 'html.parser').get_text(' '))} ")
+
+
+def may_be_theirs(url: str, company: str) -> bool:
+    """FETCH-36 (30 Dec): the address itself names the company, or is a job system's. The AI
+    search gave stripe.jhu.edu for Fitexa and spacedaily.com for Axient. Such a page was never
+    taken (names_company), but it was opened, and its refusal counted as "the company's job list
+    did not answer": a wrong note, two more look-ups and sometimes one more AI search."""
+    host = (urlsplit(url).hostname or "").lower()
+    return employer_page(url, company) and (
+        name_in_host(host, canon_company(search_name(company)))
+        or any(a in host for a in ATS_HOSTS) or bool(SHARDLESS_WORKDAY.match(url)))
 
 
 # ---------------------------------------------------------------- step 1: job board
@@ -2075,7 +2126,12 @@ def find_site(deps: Deps, company: str, country: str | None, key: str,
     raw = raw or {}
     answers = [str(raw.get(k) or "").strip() for k in ("board", "careers", "website")]
     refused: list[str] = []
-    for url in list(dict.fromkeys(u for u in [*answers, *sources] if u))[:MAX_CANDIDATES]:
+    found_urls = list(dict.fromkeys(u for u in [*answers, *sources] if u))
+    theirs = [u for u in found_urls if may_be_theirs(u, company)]
+    if len(theirs) < len(found_urls):
+        log.info("careers page search for %s: %d addresses of others not opened", company,
+                 len(found_urls) - len(theirs))
+    for url in theirs[:MAX_CANDIDATES]:
         found = _checked(deps, url, company, refused)
         if found:
             log.info("careers page for %s: %s", company, found)
@@ -2135,7 +2191,7 @@ def from_search(deps: Deps, company: str, role: str, city: str | None,
     answer = first_url((raw or {}).get("url"))
     candidates = list(dict.fromkeys(u for u in [answer, *sources] if u))
     full_min = _full_min(deps)
-    for url in [u for u in candidates if employer_page(u, company)][:MAX_CANDIDATES]:
+    for url in [u for u in candidates if may_be_theirs(u, company)][:MAX_CANDIDATES]:
         if SHARDLESS_WORKDAY.match(url):
             found = _from_workday(deps, url, company, role, city, country, {}, "web search")
             if found is not None:
@@ -2579,6 +2635,23 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
     elsewhere: set[str] = set()  # companies whose other addresses were tried (FETCH-36 B)
     careers_seen: dict[str, str] = {}  # page id -> the careers page this lookup used (P5)
 
+    def second_title(page_id: str, role: str, city: str | None, country: str | None) -> str:
+        """FETCH-48: for an Adzuna row, the title its own text names when it is another one."""
+        if not loose_on():
+            return ""
+        try:
+            blocks_now = [text for _id, text in deps.repo.body_blocks(page_id)]
+        except Exception as exc:  # the title of the row is enough
+            log.info("direct job links: page %s not read: %s", page_id, exc)
+            return ""
+        text = " ".join(t for t in blocks_now if not t.startswith((
+            DESCRIPTION_HEADER, NOTE, EARLIER)))
+        title = title_in_text(text, normalize.Rules.from_config(deps.s.sweep))
+        if not title or same_title(title, role, city, country):
+            return ""
+        log.info("Adzuna calls it %r, its text %r: both are looked for", role, title)
+        return title
+
     def lookup(page_id: str, values: dict[str, Any]) -> str | None:
         """One job: its link on the company's site, written to Notion. The label or None."""
         # "DevOps Engineer @ Scalo" (Adzuna) is searched for as "DevOps Engineer"
@@ -2589,6 +2662,9 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
         _LOOSE.on = str(values.get("Board") or "") == "Adzuna"  # FETCH-23 A
         learned_board(company, role)
         found = from_board(deps, company, role, city, country, job_boards, no_board)
+        second = second_title(page_id, role, city, country) if found is None else ""
+        if second:
+            found = from_board(deps, company, second, city, country, job_boards, no_board)
         if found is None:
             careers = careers_page(company, country, page_id)
             if careers:
@@ -2596,6 +2672,10 @@ def run(deps: Deps, boards: tuple[str, ...], with_body: set[str] | None = None,
                 better: list[str] = []
                 found = from_site(deps, careers, company, role, city, country, job_boards,
                                   better)
+                if (found is None and second and not _not_opened(careers)
+                        # a site that refused the bot is never asked again
+                        and not getattr(_CHECK, "refused", None)):
+                    found = from_site(deps, careers, company, second, city, country, job_boards)
                 key = company_key(company)
                 if better and key not in deps.careers:  # FETCH-18 step 1.6: not the homepage
                     with lock:

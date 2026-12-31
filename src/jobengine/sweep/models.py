@@ -100,6 +100,7 @@ class SourceResult:
     alert_mails: dict[str, list[tuple[str, str, bool]]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     emails: int | None = None  # gmail only: alert emails read
+    read_line: str = ""  # Adzuna only (FETCH-49): results read and how many there are
     workday_line: str = ""  # ATS only (LOG-08): Workday sites read now and left for later
     teasers: list[Teaser] = field(default_factory=list)  # freehire only (FETCH-33 B)
 
@@ -139,6 +140,7 @@ class LossReport:
 
     by_source: dict[str, dict[str, int]] = field(default_factory=dict)
     dropped: list[tuple[str, str, str]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # FETCH-49: how much of Adzuna was read
 
     def add(self, source: str, bucket: str, job: str = "") -> None:
         counts = self.by_source.setdefault(source, {})
@@ -179,7 +181,8 @@ class LossReport:
     @classmethod
     def from_state(cls, value: dict[str, Any]) -> LossReport:
         return cls(by_source={k: dict(v) for k, v in (value.get("by_source") or {}).items()},
-                   dropped=[tuple(item) for item in value.get("dropped") or []])
+                   dropped=[tuple(item) for item in value.get("dropped") or []],
+                   notes=[str(n) for n in value.get("notes") or []])
 
     def overview_text(self, labels: dict[str, str], when: str, reasons: int = 8) -> str:
         """/fetchreport without a word (23 Nov, your ask: the report was too long to read):
@@ -197,6 +200,7 @@ class LossReport:
             lines += ["", "New jobs per source:"]
             lines += [f"- {labels.get(src, src)}: {self.by_source[src].get(SAVED, 0)} of "
                       f"{self.read(src)}" for src in order]
+        lines += self.notes
         top = self.reasons()
         if top:
             lines += ["", "Left out, biggest first:"]
@@ -231,7 +235,8 @@ class LossReport:
         head = (f"Last /fetch ({when}), where the postings went (only the sources with "
                 f"{word.strip()!r}; /fetchreport for all):" if words
                 else f"Last /fetch ({when}), where the postings went:")
-        lines = [head, *self._lines_of(labels, shown_sources)]
+        lines = [head, *self._lines_of(labels, shown_sources),
+                 *(n for n in self.notes if not words or any(w in n.lower() for w in words))]
         groups: dict[str, list[tuple[str, str]]] = {}
         for source, reason, job in self.dropped:
             name = labels.get(source, source)
@@ -280,7 +285,7 @@ class LossReport:
 
     def to_state(self, today: str) -> dict[str, Any]:
         return {"at": today, "by_source": self.by_source,
-                "dropped": [list(item) for item in self.dropped]}
+                "dropped": [list(item) for item in self.dropped], "notes": self.notes}
 
 
 # An alert sender is named as "mostly old jobs" from this many new jobs on (13 Nov).
@@ -324,6 +329,7 @@ class SweepSummary:
     blocked_sites: list[str] = field(default_factory=list)  # "Name (HTTP 403)"
     no_board_sites: list[str] = field(default_factory=list)
     own_site_count: int = 0  # companies with their own job site, covered by alerts
+    adzuna_line: str = ""  # FETCH-49: "Adzuna: Poland 210 of about 480 read (limit of 6 calls)"
     workday_line: str = ""  # LOG-08: "Workday: 10 of 35 sites read; 25 in the next runs"
     full_tried: int = 0
     linkedin_filled: list[str] = field(default_factory=list)  # sweep/crossmatch.py
@@ -442,6 +448,8 @@ class SweepSummary:
                      f"\U0001F6AB Not for you: {self.not_for_you()}")
         if self.workday_line:
             lines.append(f"\U0001F3E2 {self.workday_line}")
+        if "limit of" in self.adzuna_line:  # only when jobs were left unread
+            lines.append(f"\U0001F50E {self.adzuna_line}")
         todo = []
         if self.new_without:  # FETCH-18 step 3: each with its reason in the Run Log page
             todo.append(f"{len(self.new_without)} new job(s) without a full description wait "
@@ -602,6 +610,7 @@ class SweepSummary:
             lines += ["", "\U0001F4CA Where the postings went (per source; /fetchreport "
                           "lists the dropped jobs):"]
             lines.extend(self.loss.lines(self.labels))
+            lines.extend(self.loss.notes)
         if self.high_ghost_jobs:
             lines += ["", f"\u26A0\uFE0F Possible ghost jobs (listed for a long time): "
                           f"{self.high_ghost}"]

@@ -923,10 +923,22 @@ sweep:
       nl: EUR
     results_per_page: 50
     max_days_old: 3
+    # FETCH-49 (31 Dec): one search per word in the title, newest first, and one in the whole
+    # text for the rare words. First page 1 of each, then the calls that are left go where most
+    # is unread. Delete `searches` to go back to the one broad search of `what_or`.
+    searches:
+      - title: devops
+      - title: cloud
+      - title: platform
+      - title: infrastructure
+      - any: "devops sre kubernetes devsecops reliability"
+    # The broad search: only when `searches` is not there, or its title searches give nothing.
     what_or: "devops sre kubernetes platform cloud infrastructure devsecops"
-    # 13 Nov (fetch idea 5): the country's own words, added to what_or for that country.
+    # 13 Nov (fetch idea 5): the country's own words, added to the search in the whole text.
     what_or_local:
       pl: "chmury chmurowy"
+    # Adzuna's free plan: 25 calls a minute, 250 a day, 1,000 a week, 2,500 a month, for DEV and
+    # prod together (the same key).
     max_calls_per_run: 12
   ats:
     # Company career sites list only jobs that are still open: their new jobs are saved when
