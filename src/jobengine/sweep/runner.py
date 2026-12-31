@@ -932,6 +932,9 @@ def run_sweep(
             summary.not_checked.append(
                 f"Job boards that were busy (HTTP 429), read at the next /fetch: "
                 f"{', '.join(result.busy)}")
+        if result.read_line:
+            summary.adzuna_line = result.read_line
+            loss.notes.append(result.read_line)
         if result.workday_line:
             summary.workday_line = result.workday_line
         # Companies, not rows: Infosys, Infosys (IE) and Infosys (NL) count once (43 rows

@@ -36,7 +36,8 @@ def test_adzuna_adds_the_polish_words_in_poland_only():
     asked = {}
 
     def get(url, params):
-        asked[url] = params["what_or"]
+        if "what_or" in params:  # FETCH-49: the search in the whole text
+            asked[url] = params["what_or"]
         return {"results": []}
 
     adzuna.fetch(s, get)
