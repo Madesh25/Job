@@ -668,6 +668,17 @@ def names_company(url: str, html: str, company: str, site: str = "") -> bool:
         f" {canon(BeautifulSoup(html, 'html.parser').get_text(' '))} ")
 
 
+def may_be_theirs(url: str, company: str) -> bool:
+    """FETCH-36 (30 Dec): the address itself names the company, or is a job system's. The AI
+    search gave stripe.jhu.edu for Fitexa and spacedaily.com for Axient. Such a page was never
+    taken (names_company), but it was opened, and its refusal counted as "the company's job list
+    did not answer": a wrong note, two more look-ups and sometimes one more AI search."""
+    host = (urlsplit(url).hostname or "").lower()
+    return employer_page(url, company) and (
+        name_in_host(host, canon_company(search_name(company)))
+        or any(a in host for a in ATS_HOSTS) or bool(SHARDLESS_WORKDAY.match(url)))
+
+
 # ---------------------------------------------------------------- step 1: job board
 
 # JD-02 (14 Dec): EY's "Junior Cloud Engineer/DevOps" (Katowice) was public on careers.ey.com
@@ -2075,7 +2086,12 @@ def find_site(deps: Deps, company: str, country: str | None, key: str,
     raw = raw or {}
     answers = [str(raw.get(k) or "").strip() for k in ("board", "careers", "website")]
     refused: list[str] = []
-    for url in list(dict.fromkeys(u for u in [*answers, *sources] if u))[:MAX_CANDIDATES]:
+    found_urls = list(dict.fromkeys(u for u in [*answers, *sources] if u))
+    theirs = [u for u in found_urls if may_be_theirs(u, company)]
+    if len(theirs) < len(found_urls):
+        log.info("careers page search for %s: %d addresses of others not opened", company,
+                 len(found_urls) - len(theirs))
+    for url in theirs[:MAX_CANDIDATES]:
         found = _checked(deps, url, company, refused)
         if found:
             log.info("careers page for %s: %s", company, found)
@@ -2135,7 +2151,7 @@ def from_search(deps: Deps, company: str, role: str, city: str | None,
     answer = first_url((raw or {}).get("url"))
     candidates = list(dict.fromkeys(u for u in [answer, *sources] if u))
     full_min = _full_min(deps)
-    for url in [u for u in candidates if employer_page(u, company)][:MAX_CANDIDATES]:
+    for url in [u for u in candidates if may_be_theirs(u, company)][:MAX_CANDIDATES]:
         if SHARDLESS_WORKDAY.match(url):
             found = _from_workday(deps, url, company, role, city, country, {}, "web search")
             if found is not None:
