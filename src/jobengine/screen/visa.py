@@ -1,13 +1,15 @@
 """Country rules (spec section 7, V16 section 13): Visa flags from facts only.
 
-Salary thresholds come from Config (`visa.salary_threshold.<country>`,
-`visa.ie_lower_band_max`) and are never hardcoded: when a key is missing nothing is flagged.
+Salary thresholds come from Config (`visa.salary_threshold.<country>`, `visa.ie_lower_band_max`).
+Without the first key the visa minimum of config/base.yaml counts (SCREEN-22, 31 Dec: there was no
+such row, so no job ever got the flag); a country without a minimum (Poland) is never flagged.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from typing import Any
 
 from jobengine.config_store import ConfigStore
 from jobengine.ind_register import IndRegister
@@ -85,6 +87,63 @@ def annual_amount(text: str | None) -> float | None:
     return lowest * 12 if monthly else lowest
 
 
+def posted_range(text: str | None) -> tuple[float, float] | None:
+    """The lowest and the highest yearly amount of a posted salary, with its period stated."""
+    if annual_amount(text) is None:
+        return None
+    monthly = re.search(MONTH_WORDS, str(text).lower()) is not None
+    amounts = [a * 12 if monthly else a for a in _amounts(str(text).lower()) if a >= 100]
+    low, high = amounts[0], (amounts + amounts[:1])[1]
+    # The second amount is the range's end, or something else ("and EUR 1,400 budget").
+    return (low, high) if low <= high <= 3 * low else (low, low)
+
+
+def visa_minimum(s: Any, country: str | None, config: ConfigStore | None = None) -> float | None:
+    """The least yearly pay for the country's permit: Config, else base.yaml."""
+    from jobengine.apply.salary import visa_floor
+
+    own = config_amount(config, f"visa.salary_threshold.{str(country or '').lower()}") \
+        if config is not None else None
+    if own is not None:
+        return own
+    floor = visa_floor(s, country)
+    return floor.per("year").amount if floor is not None else None
+
+
+TOP, MIDDLE, START = "top", "middle", "start"
+
+
+def below_minimum(s: Any, country: str | None, salary: str | None,
+                  config: ConfigStore | None = None) -> tuple[str, float] | None:
+    """(which part of the posted salary is below the visa minimum: its top, its middle or only
+    its start, the minimum a year), or None. Another currency than the minimum's is not
+    compared."""
+    from jobengine.apply.salary import _currency
+
+    least, found = visa_minimum(s, country, config), posted_range(salary)
+    if least is None or found is None or _currency(str(salary)) not in (None, "EUR"):
+        return None
+    low, high = found
+    if low >= least:
+        return None
+    return (TOP if high < least else MIDDLE if (low + high) / 2 < least else START), least
+
+
+def salary_warning(s: Any, country: str | None, salary: str | None,
+                   config: ConfigStore | None = None) -> str:
+    """The line for the card, or ""."""
+    found = below_minimum(s, country, salary, config)
+    if found is None:
+        return ""
+    part, least = found
+    money = f"EUR {round(least):,} a year, EUR {round(least / 12):,} a month"
+    said = {TOP: "The posted salary is below the visa minimum, also its top",
+            MIDDLE: "The posted salary starts below the visa minimum, and its middle is below it "
+                    "too",
+            START: "The posted salary starts below the visa minimum; its middle is above it"}[part]
+    return f"{said} ({money})."
+
+
 def config_amount(config: ConfigStore, key: str) -> float | None:
     """A threshold from Config. A bare number is a yearly amount."""
     value = config.get(key)
@@ -128,6 +187,7 @@ def visa_checks(
     ref: Reference,
     config: ConfigStore,
     register: IndRegister | None,
+    s: Any = None,
 ) -> VisaResult:
     """Visa flags for one row. `register` None means the IND register could not be loaded."""
     result = VisaResult()
@@ -151,9 +211,10 @@ def visa_checks(
         result.add(agency_flag(country))
 
     salary = annual_amount(ext.salary_text.value)
-    threshold = config_amount(config, f"visa.salary_threshold.{country.lower()}")
-    if salary is not None and threshold is not None and salary < threshold:
+    warning = salary_warning(s, country, ext.salary_text.value, config)
+    if warning:
         result.add(SALARY_LOW)
+        result.notes.append(warning)
     if country == "Ireland" and salary is not None:
         lower_band = config_amount(config, "visa.ie_lower_band_max")
         if lower_band is not None and salary <= lower_band:

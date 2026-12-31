@@ -316,6 +316,7 @@ class SweepSummary:
     ats_age_days: int | None = None  # company career sites (sweep.ats.max_posted_age_days)
     needs_language: int = 0  # needs a language other than English (sweep/fit.py)
     b2b_only: int = 0  # Poland, B2B contract only (sweep/fit.py)
+    for_graduates: int = 0  # only for recent graduates (sweep/fit.py, SCREEN-22)
     no_sponsorship: int = 0  # no visa sponsorship or relocation stated (sweep/fit.py)
     fully_remote: int = 0  # the description says fully remote (sweep/fit.py, 23 Oct)
     low_match: int = 0  # below sweep.min_skill_match of your tools (sweep/runner.py)
@@ -395,7 +396,8 @@ class SweepSummary:
     def not_for_you(self) -> int:
         """Postings left out: wrong title, place, years, age, language, contract, skills."""
         return (self.skipped + self.not_kept + self.too_senior + self.too_old
-                + self.needs_language + self.b2b_only + self.no_sponsorship + self.fully_remote
+                + self.needs_language + self.b2b_only + self.no_sponsorship
+                + self.for_graduates + self.fully_remote
                 + self.low_match + self.other_cities)
 
     def rate_line(self) -> str:
@@ -501,6 +503,9 @@ class SweepSummary:
                          f"{self.needs_language}")
         if self.b2b_only:
             lines.append(f"\U0001F4DD B2B contract only (not saved): {self.b2b_only}")
+        if self.for_graduates:
+            lines.append("Skipped, only for recent graduates: "
+                         f"{self.for_graduates}")
         if self.no_sponsorship:
             lines.append(f"\U0001F6C2 No visa sponsorship or relocation (not saved): "
                          f"{self.no_sponsorship}")

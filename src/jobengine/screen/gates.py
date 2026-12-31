@@ -72,7 +72,8 @@ def pre_gate(row: JobRow, jd_years: int | None, limit: int = MAX_YEARS,
     label = fit.cannot_take(row.country, jd, row.salary, row.role, remote_ok)
     if label:
         gate = (3 if label in (fit.B2B_ONLY, fit.FREELANCE_ONLY)
-                else 7 if label == fit.NO_SPONSORSHIP
+                else 1 if label == fit.GRADUATES
+                else 7 if label in (fit.NO_SPONSORSHIP, fit.RESIDENTS)
                 else 8 if label == fit.FULLY_REMOTE else 2)
         return GateHit(gate, fit.skip_reason(label), label)
     abroad = fit.onsite_abroad(jd, row.country, row.city)

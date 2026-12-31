@@ -1163,6 +1163,7 @@ class Desk:
             *self.match_lines(row, body, counts),
         ]
         lines += language_line(body)
+        lines += self._salary_line(row)
         lines.append(self.way_of(row.page_id, row.url, row.company,
                              postings=row.posting_ids or "").line())  # APPLY-25
         permits = self.irish_permits(row)
@@ -1177,6 +1178,13 @@ class Desk:
             if self.chosen_country():
                 keys.append(("Change country", "pc:menu"))
         return Reply("\n".join(lines), keys)
+
+    def _salary_line(self, row: JobRow) -> list[str]:
+        """SCREEN-22: the posted salary against the visa minimum, also for a job screened before."""
+        from jobengine.screen.visa import salary_warning
+
+        line = salary_warning(self.s, row.country, row.salary)
+        return [f"\u26a0\ufe0f {line}"] if line else []
 
     def _short_card(self, row: JobRow, index: int, total: int, body: list[str],
                     buttons: bool) -> Reply:
@@ -1202,7 +1210,7 @@ class Desk:
                  "job): the autopilot leaves it to you."] if ghost_note(body) else []
         lines = [f"[{index + 1}/{total}] {row.screen_verdict}",
                  f"{row.company}, {plain_role(row.role, row.company)}", f"📍 {place}", *match,
-                 *language_line(body),
+                 *language_line(body), *self._salary_line(row),
                  self.way_of(row.page_id, row.url, row.company,
                              postings=row.posting_ids or "").line(),  # APPLY-25
                  *([ADZUNA_ONLY] if adzuna else []), *ghost]

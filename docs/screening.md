@@ -263,11 +263,18 @@ replies; the /pending card marks these jobs 🆕), posted 3 to 7 days ago +1.
   it even when a skip rule fires (1 Oct: Verks Recruitment and VERITA HR were skipped
   unmarked). Either way the outreach planner and `/fetchcontacts` send no cold mails and spend no
   credits on it (apply through the agency); `/contacts <job>` still works if you want.
-- Salary: `Salary below visa minimum` only when the text states a salary with a clear period
-  (per year or per month) and Config has `visa.salary_threshold.<country>`. Ireland also gets
-  `IE lower band - degree risk` when Config has `visa.ie_lower_band_max`. Thresholds are never
-  hardcoded; without the Config keys nothing is flagged. Hourly or daily pay, or text without
-  a period, is ambiguous and ignored.
+- Salary: `Salary below visa minimum` when the text states a salary with a clear period (per year or
+  per month) that starts below the visa minimum: Config `visa.salary_threshold.<country>`, else the
+  minimum of `config/base.yaml` (`apply_pack.countries.<country>.visa_min`; SCREEN-22, 31 Dec: there
+  was no Config row, so the flag never came). The card says whether the start, the middle or also the
+  top is below it. A top below it is `Needs review`, never an Apply. Poland has no minimum. Ireland
+  also gets `IE lower band - degree risk` when Config has `visa.ie_lower_band_max`. Hourly or daily
+  pay, another currency, or text without a period is ignored.
+- Residents and graduates (SCREEN-22, Rabobank): "You currently live in the Netherlands" is a Skip
+  (`No sponsorship`), unless the posting helps you to come. "Recently graduated" or "no more than 2
+  years of work experience" is a Skip (`Other`, "For recent graduates" in the note). A title with Early
+  Career, Graduate or Trainee is at most `Needs review`. The jobs that waited in /pending are read once
+  more with these rules, without AI.
 
 ## What gets written
 
